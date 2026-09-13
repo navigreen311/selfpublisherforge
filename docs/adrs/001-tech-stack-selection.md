@@ -106,3 +106,38 @@ We will use the following technology stack:
 - **App Router maturity**: Next.js 14 App Router introduced breaking changes from the Pages Router. Some third-party libraries and patterns have not fully adapted, occasionally requiring workarounds.
 - **Redis as single point of failure**: Redis serves four critical roles. A Redis outage would impact caching, rate limiting, event delivery, and background task processing simultaneously. This is mitigated in production by using AWS ElastiCache with multi-AZ failover.
 - **SQLAlchemy learning curve**: SQLAlchemy 2.0's dual legacy/modern API can confuse developers new to the library. The async session pattern requires care around lazy loading and session lifecycle.
+
+---
+
+## Audit — 2026-09-13 (T-029b)
+
+Re-read against the code as built. The decision stands; three statements in it
+describe intent rather than what exists.
+
+**Verified.** FastAPI + SQLAlchemy 2.0 async + Alembic; PostgreSQL 16
+(`postgres:16-alpine` in `docker-compose.yml`); Redis 7; TanStack Query,
+Zustand (`frontend/src/lib/store.ts`), Tailwind and shadcn/ui; the
+`shared/types/` contracts.
+
+**Drifted.** The stack says **Next.js 14**; the repo is on **15.5.25**, raised
+during P-00 Phase A to clear two critical npm advisories. React is 18.3 as
+stated. This ADR was not amended at the time.
+
+**Intent recorded as decision.**
+
+* *"React Server Components reduce client-side JavaScript for data-heavy
+  dashboard pages"* — 94 of the 96 `page.tsx` files under `frontend/src/app/`
+  begin with `"use client"`. Whatever the App Router is buying here, it is not
+  the RSC benefit this rationale rests on.
+* *"SSR is essential for public-facing pages (book landing pages, marketing
+  site)"* — no public route exists. `frontend/src/app/` contains `(auth)`,
+  `(dashboard)` and `vote`. The pages this justification is about have never
+  been built.
+* *"Redis Streams provide durable, ordered event delivery with consumer groups,
+  replacing the need for a separate message broker for inter-module events"* —
+  true of the code in `app/core/events.py`, and nothing uses it. See the audit
+  note on ADR-003.
+
+None of this argues for a different stack. It means the rationale is doing
+less work than it appears to: a reader deciding whether to keep the App Router
+would be weighing an RSC benefit the codebase is not taking.

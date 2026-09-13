@@ -229,6 +229,47 @@ positive case measures nothing. The negative assertion is the test.
 | P-00 Phase A+B | open, PR #28 | — | `ai-feature/p00-green-ci` |
 | P-18 … P-26 | not started | — | — |
 
+### Documentation truthfulness (T-028, T-029b)
+
+Findings a package should know before building on the claims they correct.
+
+**Listing sync does not reach any platform (T-028).**
+`_SUPPORTED_PLATFORM_APIS` in `app/tasks/publishing_ops.py` is an empty set, so
+every sync takes the branch that marks the listing `sync_pending` and says so.
+The code is honest — it has a comment reading *"rather than falsely reporting
+success"* — and the README, `docs/api-reference.md` and `docs/architecture.md`
+were the things overclaiming. Corrected. For KDP this is not a scheduling
+matter: Amazon publishes no public write API for KDP titles, so P-23 and
+anything else touching distribution should not plan around one appearing.
+
+**Market intelligence serves synthetic data by default.**
+`get_amazon_client()` returns a real `LiveAmazonClient` (PA-API 5.0) only when
+`AMAZON_PAAPI_ACCESS_KEY`, `AMAZON_PAAPI_SECRET_KEY` and
+`AMAZON_PAAPI_PARTNER_TAG` are all set. Otherwise it silently falls back to
+`MockAmazonClient`, whose BSR, price, rating and review counts are seeded
+random numbers. The fallback is announced only in an INFO log — nothing
+user-visible marks a figure as generated. Documented in the README; **surfacing
+it in the UI is unclaimed work**, and P-24's forecasting would otherwise
+project revenue from invented BSR.
+
+**ADR audit (T-029b).** Audit sections appended to ADRs 001, 003 and 004.
+The load-bearing findings:
+
+* **ADR-003 Layer 2 is dead code.** `app/core/events.py` implements Redis
+  Streams properly, and is imported by nothing in `app/` — only by its own two
+  unit tests. No module publishes a domain event. The ADR's worked example
+  describes a `books` module that does not exist. A package wanting
+  inter-module events has a working bus and no precedent; it will be the first.
+* **ADR-003's task inventory is wrong.** `ai_writing.py` does not exist, and no
+  Celery task is defined outside `app/tasks/`. Manuscript generation — the
+  first motivating example in the ADR's own Context — is not a background task.
+* **ADR-004's `llm_usage` table does not exist.** `CostTracker.record_usage`
+  writes to Redis and an in-process list. Billing or usage reporting cannot
+  query a table that was never created.
+* **ADR-001 says Next.js 14**; the repo is on 15.5.25 since P-00 Phase A. Its
+  RSC rationale is also unrealised — 94 of 96 `page.tsx` files are
+  `"use client"` — and the public pages its SSR argument rests on do not exist.
+
 ### Open decisions
 
 * **D-1 — `specialty_books/` disposition.** Nineteen tables have two or three

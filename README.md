@@ -20,7 +20,7 @@ AI-powered, end-to-end self-publishing platform for independent authors, small p
 
 ### Publishing & Distribution
 - **Production Pipeline** -- Workflow engine for EPUB and PDF generation with configurable formatting templates
-- **Publishing Operations** -- Multi-platform publishing support (KDP, IngramSpark, Draft2Digital) with listing sync and export management
+- **Publishing Operations** -- Listing and metadata management for KDP, IngramSpark and Draft2Digital, plus export management. Listings are tracked, versioned and exported here; they are **not** pushed to the platforms. No outbound platform adapter is implemented, so a sync request records the listing locally and marks it `sync_pending`. For KDP specifically this is not a scheduling matter: Amazon publishes no public write API for KDP titles, so uploading a listing there is a manual step in KDP's own dashboard.
 - **KDP Validation** -- Compliance scanning covering print specs, ebook validation, cover dimensions, content policy rules, and full-featured validation dashboard with pre-flight checks
 
 ### Marketing & Sales
@@ -34,7 +34,7 @@ AI-powered, end-to-end self-publishing platform for independent authors, small p
 ### Analytics & Intelligence
 - **Revenue & Royalty Tracking** -- Multi-platform royalty import, revenue aggregation, and custom report builder
 - **Portfolio Economics** -- Backlist analysis, audience DNA profiling, greenlight scoring for new titles, seasonal trend calendars, and full-featured dashboard with opportunity detection
-- **Market Intelligence Engine** -- Niche analysis, BSR tracking, competitor scoring, and Amazon marketplace data via API
+- **Market Intelligence Engine** -- Niche analysis, BSR tracking, competitor scoring, and Amazon product data via the Product Advertising API (PA-API 5.0). **Without `AMAZON_PAAPI_ACCESS_KEY`, `AMAZON_PAAPI_SECRET_KEY` and `AMAZON_PAAPI_PARTNER_TAG` the engine falls back to `MockAmazonClient`, which returns deterministic synthetic figures** — the BSR, price and review counts you see are generated, not measured. The fallback is announced only in the application log, so treat any market figure as sample data until those three variables are set.
 
 ### AI & Automation
 - **Agent System** -- Autonomous agent framework with workflow engine, governance rules, audit logging, task execution, and 10 pre-built marketplace templates
@@ -258,7 +258,7 @@ selfpublisherforge/
 │   │   │   ├── pricing_automation/  # Dynamic pricing, KU calculator, simulation
 │   │   │   ├── product_page_lab/    # A/B testing, blurb gen, mobile checks
 │   │   │   ├── production_pipeline/ # EPUB + PDF workflow engine
-│   │   │   ├── publishing_ops/      # Multi-platform publish, listing sync
+│   │   │   ├── publishing_ops/      # Listing/metadata management, export (no platform push)
 │   │   │   ├── realtime/           # WebSocket manager, Redis pub/sub events
 │   │   │   ├── review_intelligence/ # Sentiment analysis, velocity, alerts
 │   │   │   ├── storage/            # S3/R2 uploads, presigned URLs

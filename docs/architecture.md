@@ -306,7 +306,7 @@ Background tasks are organized by feature domain in `backend/app/tasks/`:
 | `portfolio_economics.py` | Backlist analysis, audience profiling, seasonal scoring |
 | `pricing_automation.py` | Price strategy execution, KU calculations, simulation |
 | `production_pipeline.py` | EPUB/PDF generation, format conversion |
-| `publishing_ops.py` | Platform sync, listing updates, distribution |
+| `publishing_ops.py` | Listing updates and export. `task_sync_listing` gates on `_SUPPORTED_PLATFORM_APIS`, which is empty, so every sync resolves to `sync_pending` |
 | `review_intelligence.py` | Sentiment analysis, velocity tracking, alert evaluation |
 | `style_cloning.py` | Voice fingerprint extraction, style profile generation |
 | `dead_letter.py` | Failed task retry, dead letter queue management |
