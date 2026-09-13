@@ -334,5 +334,69 @@ def _register_routers(app: FastAPI):
 
     app.include_router(photo_router, prefix=prefix, tags=["specialty-photo"])
 
+    # --- Parallel-build slots -------------------------------------------
+    #
+    # Every router below is an empty skeleton, mounted now so that the package
+    # that builds it never has to edit this file. This whole function is
+    # frozen for the duration of the parallel run: a package adds routes to
+    # its own module, not a registration here.
+    #
+    # The reason is merge mechanics, not tidiness. A shared file that every
+    # package appends to produces a conflict for every package after the
+    # first, on a file none of them own, discovered at merge time. The April
+    # backlog hit exactly this — twelve PRs, every one of them editing
+    # main.py.
+    #
+    # Guarded by tests/unit/test_main_router_registration_is_frozen.py, which
+    # fails if the set of registered prefixes changes.
+
+    from app.modules.privacy.router import router as privacy_router  # P-13
+
+    app.include_router(privacy_router, prefix=f"{prefix}/privacy", tags=["privacy"])
+
+    from app.modules.preferences.router import router as preferences_router  # P-13
+
+    app.include_router(preferences_router, prefix=f"{prefix}/preferences", tags=["preferences"])
+
+    from app.modules.webhooks.router import router as webhooks_router  # P-18
+
+    app.include_router(webhooks_router, prefix=f"{prefix}/webhooks", tags=["webhooks"])
+
+    from app.modules.reviews_public.router import router as reviews_public_router  # P-19
+
+    app.include_router(reviews_public_router, prefix=f"{prefix}/public/reviews", tags=["reviews-public"])
+
+    from app.modules.pen_names.router import router as pen_names_router  # P-20
+
+    app.include_router(pen_names_router, prefix=f"{prefix}/pen-names", tags=["pen-names"])
+
+    from app.modules.team.router import router as team_router  # P-21
+
+    app.include_router(team_router, prefix=f"{prefix}/team", tags=["team"])
+
+    from app.modules.royalties.router import router as royalties_router  # P-22
+
+    app.include_router(royalties_router, prefix=f"{prefix}/royalties", tags=["royalties"])
+
+    from app.modules.tax.router import router as tax_router  # P-22
+
+    app.include_router(tax_router, prefix=f"{prefix}/tax", tags=["tax"])
+
+    from app.modules.proof_orders.router import router as proof_orders_router  # P-23
+
+    app.include_router(proof_orders_router, prefix=f"{prefix}/proof-orders", tags=["proof-orders"])
+
+    from app.modules.forecast.router import router as forecast_router  # P-24
+
+    app.include_router(forecast_router, prefix=f"{prefix}/forecast", tags=["forecast"])
+
+    from app.modules.series_analytics.router import router as series_analytics_router  # P-25
+
+    app.include_router(series_analytics_router, prefix=f"{prefix}/series", tags=["series-analytics"])
+
+    from app.modules.bulk_ops.router import router as bulk_ops_router  # P-26
+
+    app.include_router(bulk_ops_router, prefix=f"{prefix}/bulk", tags=["bulk-ops"])
+
 
 app = create_app()

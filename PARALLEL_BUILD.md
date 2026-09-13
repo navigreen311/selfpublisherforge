@@ -150,6 +150,78 @@ gets crossed in a single request.
 
 ---
 
+## Scaffolding (T-036)
+
+Three things that every package would otherwise collide on have been settled
+up front. All three are enforced, not merely documented.
+
+### 1. Migrations — pre-allocated slots, never `alembic revision`
+
+`026_parallel_build_baseline` is a schema no-op that anchors the chain.
+`027_slot_01` … `032_slot_06` follow it in a fixed line, each already carrying
+its `revision` and `down_revision`.
+
+Two branches choosing the same `down_revision` is not a text conflict — git
+merges both files cleanly — it is two alembic heads, and `alembic upgrade head`
+then fails with "Multiple head revisions are present". It surfaces at merge
+time, on someone else's branch. The April backlog produced exactly this:
+twelve PRs claiming 021, 022, 023, 023, 024, 024, 025, 027, 028, 029.
+
+So: **do not run `alembic revision`.** Fill in the slot you were assigned.
+Keep `revision` and `down_revision` exactly as they are; rename the file if you
+like, since alembic identifies a revision by the string, not the filename. An
+unclaimed slot is a harmless no-op. CI runs `upgrade head` → `downgrade base` →
+`upgrade head`, so a `downgrade()` that does not reverse its `upgrade()` fails
+the build.
+
+| Slot | Revision | Claimed by |
+|---|---|---|
+| 01 | `027_slot_01` | unclaimed |
+| 02 | `028_slot_02` | unclaimed |
+| 03 | `029_slot_03` | unclaimed |
+| 04 | `030_slot_04` | unclaimed |
+| 05 | `031_slot_05` | unclaimed |
+| 06 | `032_slot_06` | unclaimed |
+
+Slots are assigned by the coordinator and recorded here, so two packages
+cannot take the same one. Need a seventh? Ask — appending `033` to the chain
+is a coordinator change, not a package one.
+
+### 2. `app/main.py` — frozen
+
+`_register_routers` mounts all 64 routers, including **empty skeletons for
+twelve modules that have not been built yet**:
+
+`privacy` · `preferences` · `webhooks` · `reviews_public` · `pen_names` ·
+`team` · `royalties` · `tax` · `proof_orders` · `forecast` ·
+`series_analytics` · `bulk_ops`
+
+Each is already mounted at its final prefix with its final tag. **Add routes
+to your module's router; do not touch `main.py`.** A shared file that every
+package appends to produces a conflict for every package after the first, on a
+file none of them own.
+
+`tests/unit/test_main_router_registration_is_frozen.py` fails if the set of
+registrations changes, and names what was added or removed. If a mount is
+genuinely missing, that is a coordinator change.
+
+### 3. Tenancy fixtures — `org_a` and `org_b`
+
+Two real organizations, each with a real owner and a bearer token the app's own
+dependency accepts: `tenant.org_id`, `tenant.user_id`, `tenant.headers`.
+
+Every package adds tenant-scoped tables, and the test that matters for each is
+the same: **can org B reach org A's row?** That cannot be written against one
+org, and the pre-existing `org_id` fixture is a bare placeholder UUID with no
+`Organization` behind it.
+
+`tests/unit/test_two_org_fixtures.py` is the worked example to copy. Note which
+half of it is load-bearing: "org A can read its own row" passes just as well
+against a query with **no** org filter at all, so a test asserting only the
+positive case measures nothing. The negative assertion is the test.
+
+---
+
 ## Status
 
 | Package | State | Owner | Branch |

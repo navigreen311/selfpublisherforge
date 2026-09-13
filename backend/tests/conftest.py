@@ -316,3 +316,86 @@ def pytest_sessionfinish(session, exitstatus):
     import asyncio
 
     asyncio.run(engine.dispose())
+
+
+# ---------------------------------------------------------------------------
+# Two-org fixtures for the parallel build
+# ---------------------------------------------------------------------------
+#
+# Every package in the run adds tenant-scoped tables, and the test that
+# actually matters for each of them is the same one: can org B reach org A's
+# row? That test is impossible to write against a single org, and the existing
+# `org_id` fixture is a bare placeholder UUID with no Organization behind it —
+# fine for a unit test that only needs a value to filter on, useless for
+# proving isolation.
+#
+# So: two real orgs, a real owner in each, and a bearer token per user that
+# the app's own dependency will accept. Nothing here is specific to a package.
+#
+# The negative case is the point. A test that only checks "org A can read its
+# own row" passes just as well against a query with no org filter at all,
+# which is exactly the bug it was supposed to catch.
+
+
+@pytest_asyncio.fixture
+async def org_a(db_session):
+    """An organization, with an owner. Use together with `org_b`."""
+    return await _make_org(db_session, "Org A", "org-a")
+
+
+@pytest_asyncio.fixture
+async def org_b(db_session):
+    """A second, unrelated organization. Nothing in it belongs to `org_a`."""
+    return await _make_org(db_session, "Org B", "org-b")
+
+
+async def _make_org(session, name: str, slug: str):
+    """Create an organization and its owner, and return both plus a token."""
+    from app.core.security import create_access_token, hash_password
+    from app.models.organization import Organization
+    from app.models.user import User
+
+    org = Organization(id=uuid.uuid4(), name=name, slug=slug)
+    session.add(org)
+    await session.flush()
+
+    user = User(
+        id=uuid.uuid4(),
+        org_id=org.id,
+        email=f"owner@{slug}.test",
+        password_hash=hash_password("not-a-real-password"),
+        name=f"{name} Owner",
+        role="owner",
+        is_active=True,
+    )
+    session.add(user)
+    await session.flush()
+
+    token = create_access_token({"sub": str(user.id), "org_id": str(org.id), "role": "owner"})
+    return _Tenant(org=org, user=user, token=token)
+
+
+class _Tenant:
+    """An org, its owner, and an Authorization header that works for them."""
+
+    __slots__ = ("org", "token", "user")
+
+    def __init__(self, org, user, token):
+        self.org = org
+        self.user = user
+        self.token = token
+
+    @property
+    def org_id(self) -> uuid.UUID:
+        return self.org.id
+
+    @property
+    def user_id(self) -> uuid.UUID:
+        return self.user.id
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"}
+
+    def __repr__(self) -> str:
+        return f"<Tenant {self.org.slug} org_id={self.org.id}>"
