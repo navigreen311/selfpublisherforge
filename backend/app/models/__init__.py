@@ -50,8 +50,9 @@ from app.modules.analytics.models import AnalyticsEvent, PortfolioMetricSnapshot
 # Imported for their side effect on Base.metadata: these modules declare tables
 # that were missing from the barrel, so `alembic check` compared the database
 # against an incomplete picture and autogenerate would have proposed dropping
-# every table they own. `specialty_books/` is deliberately still absent — it is
-# unreachable from main.py and its disposition is decision D-1.
+# every table they own. The live specialty tables are mapped in
+# `app.modules.specialty.models`; the duplicate `specialty_books/` tree was
+# deleted under decision D-1 (2026-12-02).
 from app.modules.audiobook import models as _audiobook_models  # noqa: F401
 from app.modules.billing import models as _billing_models  # noqa: F401
 from app.modules.competitor_finder.models import (

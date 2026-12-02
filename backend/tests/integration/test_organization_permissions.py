@@ -328,5 +328,5 @@ class TestAuthorizedAccess:
             headers=_auth_headers(token),
         )
         assert resp.status_code == 200
-        data = resp.json()
-        assert isinstance(data, list)
+        # The route's response_model is InvitationListResponse, an envelope.
+        assert resp.json() == {"invitations": [], "total": 0}
