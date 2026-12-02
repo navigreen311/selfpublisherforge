@@ -12,7 +12,7 @@ pydantic-settings==2.5.0
 # has no fix at all, and it hard-depends on `ecdsa`, whose Minerva timing
 # advisory (PYSEC-2026-1325) the maintainers have declined to fix. PyJWT covers
 # the HS256 signing this codebase actually uses.
-pyjwt==2.13.0
+pyjwt==2.15.0
 cryptography==50.0.1
 passlib[bcrypt]==1.7.4
 celery[redis]==5.4.0
@@ -37,9 +37,9 @@ langchain>=0.3.7
 # every knowledge-vault request dies on
 # "You must have 'aiohttp' installed to use AiohttpHttpNode".
 elasticsearch==8.15.0
-aiohttp==3.14.3
+aiohttp==3.14.4
 sendgrid==6.11.0
-pillow==12.3.0
+pillow==13.0.0
 python-barcode==0.15.1
 python-docx==1.1.0
 ebooklib==0.18
@@ -67,6 +67,10 @@ locust==2.31.0
 # passes it.
 langsmith>=0.8.18     # via langchain
 msgpack>=1.2.1        # via celery / cachecontrol
+# kombu 5.7 requires redis-py >= 6.1, but redis is pinned at 5.1.0 above; an
+# unpinned kombu resolved to 5.7 in CI and every Celery .delay() raised
+# VersionMismatch. Raise this together with the redis pin.
+kombu==5.6.2          # via celery
 tornado>=6.5.8        # via flower / locust
 
 # VoiceForge Integration
