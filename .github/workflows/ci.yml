@@ -415,7 +415,10 @@ jobs:
   # ---------------------------------------------------------------------------
   e2e-smoke:
     name: E2E Smoke Tests
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, and the locked Playwright refuses
+    # it ("Playwright does not support chromium on ubuntu26.04-x64"). Move
+    # this with a Playwright upgrade that lists 26.04 as supported.
+    runs-on: ubuntu-24.04
     needs: [frontend-test, backend-test]
     continue-on-error: false
     # Five minutes could not fit the job's own setup: pip install, npm ci, a
