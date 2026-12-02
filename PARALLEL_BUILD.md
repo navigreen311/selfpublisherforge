@@ -10,6 +10,34 @@ Branch convention: `ai-feature/<slug>`. Conventional Commits. Never force-push
 
 ## Decision log
 
+### D-1 — `specialty_books/` disposition (decided 2026-12-02)
+
+**Delete it.** `backend/app/modules/specialty_books/` was unreachable from
+`main.py` and excluded from the model barrel; only tests imported it. It
+declared the same nineteen tables as the live `app/modules/specialty/models/`,
+and `Base.__init_subclass__` injected `extend_existing=True` into every model,
+so the duplicates merged silently and the second mapped class replaced columns
+the first mapper still referenced (`UnmappedColumnError` on `ChildrensBook`).
+
+Done in P-00 (PR #28): the tree and the eleven test files that imported it are
+gone, migration 019 stays (the live `specialty/` maps those tables), and the
+blanket `extend_existing` injection is removed from `app/database.py`, so a
+duplicate `__tablename__` now raises `InvalidRequestError` at import. A model
+that genuinely needs `extend_existing` must set it itself, with a comment.
+
+Left for later: the frontend children's-book pages
+(`frontend/src/app/(dashboard)/specialty-books/childrens*`,
+`frontend/src/modules/specialty-books/childrens`) call only the deleted
+`specialty_books` routes and are now dead UI. Unclaimed.
+
+### D-3 — which role vocabulary wins (decided 2026-12-02)
+
+**`UserRole`: owner / admin / editor / writer** for the agent and settings
+endpoints. `organization/schemas.py`'s admin/member/viewer and
+`require_role("member")` (which no token satisfies, so nine agent_system
+endpoints 403 for everyone) are to be replaced. Implemented by the FX packages,
+not P-00. Unblocks P-21.
+
 ### D-5 — the April PR backlog (decided 2026-09-13)
 
 Twelve PRs opened 2026-04-14 (#16–#27) were closed without merging. The nine
@@ -222,12 +250,31 @@ positive case measures nothing. The negative assertion is the test.
 
 ---
 
+## FX-01 … FX-07 — security & wiring sprint
+
+Placeholder. These packages start **after PR #28 merges into `main`**, not
+before; scopes are assigned by the coordinator. Known inputs: the D-3 role
+vocabulary (agent and settings endpoints), and the seven high CodeQL alerts
+open on #28 (FX-07). Files reserved for these packages — auth/token logic,
+tenant scoping, `agent_system` governance, the `ai_writing` router and
+`main.py` middleware — are not to be touched by P-18 … P-26 meanwhile.
+
 ## Status
 
 | Package | State | Owner | Branch |
 |---|---|---|---|
-| P-00 Phase A+B | open, PR #28 | — | `ai-feature/p00-green-ci` |
+| P-00 Phase A+B | open, PR #28 — blocked on the coverage gate (below) | — | `ai-feature/p00-green-ci` |
 | P-18 … P-26 | not started | — | — |
+
+### Coverage gate — needs a coordinator decision (2026-12-02)
+
+With D-1 applied, the whole backend suite runs for the first time: 4,439
+passed, 1 skipped, 2 xfailed (the pre-existing P-06 feature-flag markers),
+0 failed. Measured line coverage of `app/` is **62.3%** against
+`--cov-fail-under=75`. The gate had never been evaluated before — CI stopped
+at 4% on the duplicate-table error — so 75% was a target, not a measurement.
+Not lowered in P-00. Largest uncovered areas: `app/modules/specialty/*`
+services and schemas, `app/tasks/*`, `app/modules/ai_writing/*` export/import.
 
 ### Documentation truthfulness (T-028, T-029b)
 
@@ -272,13 +319,7 @@ The load-bearing findings:
 
 ### Open decisions
 
-* **D-1 — `specialty_books/` disposition.** Nineteen tables have two or three
-  mapped classes each, all along the `specialty/` vs `specialty_books/` split.
-  `Base.__init_subclass__` injects `extend_existing=True` into every model, so
-  the duplicates merge silently instead of raising; the second definition
-  replaces columns the first mapper still references, which is why importing
-  both corrupts the mappers. `specialty_books/` is unreachable from `main.py`
-  and excluded from the model barrel — only tests import it.
+* **D-1** — decided 2026-12-02, see the decision log.
 * **D-2 — Writing Studio centrality.**
-* **D-3 — which role vocabulary wins.** Blocks P-21.
+* **D-3** — decided 2026-12-02, see the decision log.
 * **D-4 — Next.js 15 → 16.**
