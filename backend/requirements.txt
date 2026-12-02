@@ -42,6 +42,10 @@ sendgrid==6.11.0
 pillow==13.0.0
 python-barcode==0.15.1
 python-docx==1.1.0
+# Imported by four app modules (publishing_ops PDF generator, analytics report
+# builder, ai_writing and cover_design exports) but never declared: CI skipped
+# 36 PDF tests and failed the inline-export fallback on a missing import.
+reportlab==5.0.0
 ebooklib==0.18
 # weasyprint==62.0  # Commented out: requires GTK on Windows, optional (PDF export)
 flower==2.0.0
