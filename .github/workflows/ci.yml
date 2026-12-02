@@ -56,9 +56,11 @@ jobs:
   backend-test:
     name: Backend Tests
     runs-on: ubuntu-latest
-    # The test session itself takes about a minute. This ceiling exists because
-    # pytest has twice finished its run and then failed to exit, burning the
-    # full six-hour default before the runner cancelled it.
+    # The full session (~4,300 tests under coverage) takes well over ten
+    # minutes, not the one minute this comment used to claim. This ceiling
+    # exists because pytest has finished its run and then failed to exit,
+    # burning the full six-hour default before the runner cancelled it; see
+    # pytest_sessionfinish in tests/conftest.py.
     timeout-minutes: 30
     defaults:
       run:
@@ -91,6 +93,11 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
       ENVIRONMENT: test
       SECRET_KEY: test-secret-key-for-ci-only
+      # coverage.py's default C tracer multiplied the SQLAlchemy-heavy suite's
+      # wall time several-fold; the sys.monitoring core (Python 3.12+) measures
+      # the same line coverage at a fraction of the cost. Line coverage only:
+      # the gate below does not use --cov-branch.
+      COVERAGE_CORE: sysmon
     steps:
       - uses: actions/checkout@v4
 
@@ -326,6 +333,9 @@ jobs:
     name: Integration Tests
     runs-on: ubuntu-latest
     needs: [backend-test, frontend-test]
+    # Same reason as backend-test: a pytest that finishes and fails to exit
+    # would otherwise run to the six-hour default.
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16-alpine
@@ -406,7 +416,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: [frontend-test, backend-test]
     continue-on-error: false
-    timeout-minutes: 5
+    # Five minutes could not fit the job's own setup: pip install, npm ci, a
+    # full `next build` and a Playwright browser install with system deps run
+    # before the first test. The job had never run (backend-test gated it).
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16-alpine
