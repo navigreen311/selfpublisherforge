@@ -312,10 +312,25 @@ def pytest_sessionfinish(session, exitstatus):
 
     On a developer's machine that looks like a slow test run. In CI it burned
     the job's entire six-hour budget after a session that took sixteen seconds.
+
+    Disposing only this module's ``engine`` is not enough: tests/voiceforge's
+    conftest and several integration modules build their own module-level
+    engines, and any one of them left undisposed hangs the process the same
+    way. So every live AsyncEngine is disposed, not just ours.
     """
     import asyncio
+    import gc
 
-    asyncio.run(engine.dispose())
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    async def _dispose_all() -> None:
+        # type(), not isinstance(): isinstance() reads __class__, which some
+        # lazy import proxies (anthropic's) answer by importing optional deps.
+        engines = {id(o): o for o in gc.get_objects() if issubclass(type(o), AsyncEngine)}
+        for eng in engines.values():
+            await eng.dispose()
+
+    asyncio.run(_dispose_all())
 
 
 # ---------------------------------------------------------------------------
