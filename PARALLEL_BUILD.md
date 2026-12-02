@@ -263,18 +263,26 @@ tenant scoping, `agent_system` governance, the `ai_writing` router and
 
 | Package | State | Owner | Branch |
 |---|---|---|---|
-| P-00 Phase A+B | open, PR #28 — blocked on the coverage gate (below) | — | `ai-feature/p00-green-ci` |
+| P-00 Phase A+B | open, PR #28 | — | `ai-feature/p00-green-ci` |
 | P-18 … P-26 | not started | — | — |
 
-### Coverage gate — needs a coordinator decision (2026-12-02)
+### Coverage gate — ratchet (decided 2026-12-02)
 
 With D-1 applied, the whole backend suite runs for the first time: 4,439
 passed, 1 skipped, 2 xfailed (the pre-existing P-06 feature-flag markers),
-0 failed. Measured line coverage of `app/` is **62.3%** against
-`--cov-fail-under=75`. The gate had never been evaluated before — CI stopped
-at 4% on the duplicate-table error — so 75% was a target, not a measurement.
-Not lowered in P-00. Largest uncovered areas: `app/modules/specialty/*`
-services and schemas, `app/tasks/*`, `app/modules/ai_writing/*` export/import.
+0 failed. Measured line coverage of `app/` is **62.3%**. The old 75% gate had
+never been evaluated — CI stopped at 4% on the duplicate-table error — so it
+was a target, not a measurement.
+
+Ivan's decision: **ratchet.** `--cov-fail-under=62` in `ci.yml`, target 75.
+
+* **Never lower the gate.**
+* **A package must not drop coverage below the gate.**
+* **A package that lifts measured coverage raises the gate** to the new
+  floor (rounded down to a whole percent) in the same PR.
+
+Largest uncovered areas today: `app/modules/specialty/*` services and schemas,
+`app/tasks/*`, `app/modules/ai_writing/*` export/import.
 
 ### Documentation truthfulness (T-028, T-029b)
 
