@@ -266,6 +266,16 @@ class EmergencyStopResponse(BaseModel):
     tasks_cancelled: int
     workflows_cancelled: int
     message: str
+    emergency_stop_active: bool = True
+
+
+class EmergencyStopStatusResponse(BaseModel):
+    """Whether the org's agent kill switch is on (GET status / POST resume)."""
+
+    emergency_stop_active: bool
+    stopped_at: datetime | None = None
+    resumed_at: datetime | None = None
+    message: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -283,9 +293,13 @@ class MessageResponse(BaseModel):
 
 
 class TaskCreateRequest(BaseModel):
-    """Request to create and execute a task."""
+    """Request to create and execute a task.
 
-    agent_id: UUID
+    The agent comes from the URL (POST /agents/{agent_id}/tasks); the frontend
+    does not send it in the body. If a body agent_id is sent it must match.
+    """
+
+    agent_id: UUID | None = None
     task_type: str
     book_id: UUID | None = None
     instructions: str

@@ -23,6 +23,25 @@ from app.modules.llm_orchestration.providers.base import (
 
 logger = logging.getLogger(__name__)
 
+# Model families that reject ``temperature`` / ``top_p`` (the API answers 400
+# when they are sent). Every current-generation Claude model is in this set.
+_NO_SAMPLING_PARAM_PREFIXES: tuple[str, ...] = (
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-haiku-5",
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-fable",
+    "claude-mythos",
+)
+
+_HEALTH_CHECK_MODEL = "claude-haiku-5-5"
+
+
+def accepts_sampling_params(model_id: str) -> bool:
+    """Return True if *model_id* still accepts ``temperature`` / ``top_p``."""
+    return not model_id.startswith(_NO_SAMPLING_PARAM_PREFIXES)
+
 
 class AnthropicProvider(BaseLLMProvider):
     """Claude API provider (Opus, Sonnet, Haiku)."""
@@ -113,7 +132,7 @@ class AnthropicProvider(BaseLLMProvider):
         """Verify API connectivity with a minimal request."""
         try:
             await self._client.messages.create(
-                model="claude-haiku-3-5-20241022",
+                model=_HEALTH_CHECK_MODEL,
                 max_tokens=1,
                 messages=[{"role": "user", "content": "ping"}],
             )
@@ -135,10 +154,11 @@ class AnthropicProvider(BaseLLMProvider):
         kwargs: dict = {
             "model": request.model_id,
             "max_tokens": request.max_tokens,
-            "temperature": request.temperature,
-            "top_p": request.top_p,
             "messages": [{"role": "user", "content": request.prompt}],
         }
+        if accepts_sampling_params(request.model_id):
+            kwargs["temperature"] = request.temperature
+            kwargs["top_p"] = request.top_p
         if request.system_prompt:
             kwargs["system"] = request.system_prompt
         if request.stop_sequences:

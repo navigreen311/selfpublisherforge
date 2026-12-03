@@ -271,10 +271,32 @@ def _check_truncation(field: str, text: str, char_limit: int) -> MobileTruncatio
 
 
 def _strip_html(text: str) -> str:
-    """Remove HTML tags from text for character counting."""
-    import re
+    """Remove HTML tags from text for character counting.
 
-    return re.sub(r"<[^>]+>", "", text)
+    Linear-time, regex-free equivalent of ``re.sub(r"<[^>]+>", "", text)``: a
+    tag is ``<`` up to the next ``>``, with at least one character between
+    them.  The regex rescanned to the end of the string from every ``<`` that
+    had no closing ``>``, which is quadratic (CodeQL py/polynomial-redos).
+    """
+    parts: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<", pos)
+        if start == -1:
+            break
+        end = text.find(">", start + 1)
+        if end == -1:
+            # No ">" after this "<", so no later "<" can close either.
+            break
+        if end == start + 1:
+            # "<>" is not a tag: keep the "<" and resume scanning after it.
+            parts.append(text[pos : start + 1])
+            pos = start + 1
+            continue
+        parts.append(text[pos:start])
+        pos = end + 1
+    parts.append(text[pos:])
+    return "".join(parts)
 
 
 def _has_above_fold_hook(text: str) -> bool:

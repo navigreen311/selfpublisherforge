@@ -6,6 +6,7 @@ and emergency stop.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.agent_system.audit import record_audit
+from app.modules.agent_system.cancellation import STOP_MESSAGE, is_org_stopped, set_org_stopped
 from app.modules.agent_system.models import (
     Agent,
     AgentBudget,
@@ -244,16 +246,58 @@ def validate_quality(
 # ---------------------------------------------------------------------------
 
 
+# Celery's revoke is a broker broadcast. The database cancel is authoritative
+# (a revoked-too-late message finds its row CANCELLED and exits), so a broker
+# that is slow or down must not hold up or fail the stop itself.
+REVOKE_TIMEOUT_SECONDS = 5.0
+
+
+async def revoke_queued_work(celery_task_ids: list[str]) -> int:
+    """Revoke queued Celery messages for agent work. Returns how many were sent.
+
+    Uses ``terminate=False``: a message not yet started is discarded by the
+    workers; a message already running is left alone, because running work
+    stops cooperatively at its next checkpoint (see ``cancellation``) and a
+    terminate would kill it mid-write.
+    """
+    if not celery_task_ids:
+        return 0
+    from app.tasks.agent_system import revoke_celery_tasks
+
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(revoke_celery_tasks, celery_task_ids),
+            timeout=REVOKE_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        logger.warning(
+            "Emergency stop: revoking %d queued Celery message(s) failed; the rows are "
+            "cancelled, so workers will skip them when they run",
+            len(celery_task_ids),
+            exc_info=True,
+        )
+        return 0
+    return len(celery_task_ids)
+
+
 async def emergency_stop(
     db: AsyncSession,
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     ip_address: str | None = None,
 ) -> tuple[int, int]:
-    """Cancel all running tasks and workflows for an organization.
+    """Stop all agent work for one organization, and keep it stopped.
+
+    1. Turns on the org's kill switch: new tasks/workflows are refused and
+       running work cancels itself at its next checkpoint, until ``resume``.
+    2. Cancels the org's pending/running/awaiting-approval tasks and its
+       running/paused workflows (every query is scoped to ``org_id``).
+    3. Revokes the queued Celery messages of exactly those rows.
 
     Returns (tasks_cancelled, workflows_cancelled).
     """
+    await set_org_stopped(db, org_id, stopped=True, actor_id=actor_id)
+
     # Cancel running tasks
     task_result = await db.execute(
         update(AgentTask)
@@ -263,12 +307,13 @@ async def emergency_stop(
         )
         .values(
             status=TaskStatus.CANCELLED,
-            error_message="Emergency stop activated",
+            error_message=STOP_MESSAGE,
             completed_at=datetime.now(UTC),
         )
-        .returning(AgentTask.id)
+        .returning(AgentTask.id, AgentTask.celery_task_id)
     )
-    cancelled_tasks = len(task_result.all())
+    task_rows = task_result.all()
+    cancelled_tasks = len(task_rows)
 
     # Cancel running workflows
     wf_result = await db.execute(
@@ -279,12 +324,16 @@ async def emergency_stop(
         )
         .values(
             status=WorkflowStatus.CANCELLED,
-            error_message="Emergency stop activated",
+            error_message=STOP_MESSAGE,
             completed_at=datetime.now(UTC),
         )
-        .returning(AgentWorkflow.id)
+        .returning(AgentWorkflow.id, AgentWorkflow.celery_task_id)
     )
-    cancelled_workflows = len(wf_result.all())
+    wf_rows = wf_result.all()
+    cancelled_workflows = len(wf_rows)
+
+    celery_ids = [row.celery_task_id for row in (*task_rows, *wf_rows) if row.celery_task_id]
+    revoked = await revoke_queued_work(celery_ids)
 
     # Audit the emergency stop
     await record_audit(
@@ -298,9 +347,39 @@ async def emergency_stop(
         details={
             "tasks_cancelled": cancelled_tasks,
             "workflows_cancelled": cancelled_workflows,
+            "celery_messages_revoked": revoked,
         },
         ip_address=ip_address,
     )
 
     await db.flush()
     return cancelled_tasks, cancelled_workflows
+
+
+async def resume(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    ip_address: str | None = None,
+) -> bool:
+    """Turn the org's kill switch off. Returns whether it had been on.
+
+    Cancelled work stays cancelled; resuming only allows new work again.
+    """
+    was_stopped = await is_org_stopped(db, org_id)
+    await set_org_stopped(db, org_id, stopped=False, actor_id=actor_id)
+    await record_audit(
+        db,
+        org_id=org_id,
+        # No dedicated enum value: adding one is an ALTER TYPE that cannot be
+        # reversed in downgrade(). The details say what happened.
+        action=AuditAction.CONFIG_UPDATED,
+        actor_id=actor_id,
+        actor_type="user",
+        resource_type="organization",
+        resource_id=org_id,
+        details={"action": "emergency_stop_resumed", "was_stopped": was_stopped},
+        ip_address=ip_address,
+    )
+    await db.flush()
+    return was_stopped
