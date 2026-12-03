@@ -4,6 +4,7 @@ Moved verbatim from app/modules/settings/service.py by the P-00 settings split.
 """
 
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -179,7 +180,7 @@ async def get_login_history(db: AsyncSession, user_id: UUID) -> list[dict]:
     an email that matches no account have no user and are not listed here.
     """
     rows = await UserService.list_login_rows(db, user_id)
-    history = []
+    history: list[dict[str, Any]] = []
     for row in rows:
         device, browser, _os = _describe_user_agent(row.user_agent)
         history.append(

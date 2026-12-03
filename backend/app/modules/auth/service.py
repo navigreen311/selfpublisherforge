@@ -561,9 +561,11 @@ async def _take_oauth_state(state: str) -> str | None:
         raise OAuthStateStoreUnavailable(str(exc)) from exc
     finally:
         await _close_quietly(client)
+    if value is None:
+        return None
     if isinstance(value, bytes):
-        value = value.decode("utf-8")
-    return value
+        return value.decode("utf-8")
+    return str(value)
 
 
 async def _validate_oauth_state(state: str | None, provider: str) -> None:
