@@ -1,4 +1,4 @@
-"""FX-01: MFA backup codes are long, keyed-hashed, single-use (CodeQL alert #4)."""
+"""FX-01: MFA backup codes are long, bcrypt-hashed, single-use (CodeQL alert #4)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from uuid import uuid4
 
 import pytest
 
-from app.config import get_settings
 from app.core.security import hash_password
 from app.models.organization import Organization
 from app.models.user import User, UserRole
@@ -34,19 +33,14 @@ def test_codes_carry_at_least_64_bits():
         assert set(raw) <= set(string.hexdigits.upper())
 
 
-def test_stored_hash_is_keyed_not_plain_sha256():
+def test_stored_hash_is_salted_bcrypt_not_plain_sha256():
     code = generate_backup_codes(1)[0]
     stored = hash_backup_code(code)
-    assert stored.startswith("h1$")
+    assert stored.startswith("b1$$2")
     assert hashlib.sha256(code.encode()).hexdigest() not in stored
     assert generate_token_hash(code) not in stored
-
-
-def test_hash_depends_on_the_app_secret(monkeypatch):
-    code = "ABCD-EF01-2345-6789"
-    before = hash_backup_code(code)
-    monkeypatch.setattr(get_settings(), "SECRET_KEY", "a-different-secret-key-for-this-test")
-    assert hash_backup_code(code) != before
+    # Salted: the same code never stores the same way twice.
+    assert hash_backup_code(code) != stored
 
 
 def test_consume_is_single_use_and_tolerant_of_formatting():
@@ -66,16 +60,14 @@ def test_consume_is_single_use_and_tolerant_of_formatting():
     assert consume_backup_code(None, codes[0]) == (False, None)
 
 
-def test_legacy_sha256_codes_still_work_once():
+def test_legacy_unsalted_sha256_entries_are_refused():
     legacy = "A1B2C3D4"
     stored = f"{hashlib.sha256(legacy.encode()).hexdigest()},{hash_backup_code('1111-2222-3333-4444')}"
-    ok, remaining = consume_backup_code(stored, legacy)
-    assert ok
-    assert remaining == hash_backup_code("1111-2222-3333-4444")
-    assert consume_backup_code(remaining, legacy) == (False, remaining)
+    assert consume_backup_code(stored, legacy) == (False, stored)
 
-    ok, remaining = consume_backup_code(remaining, "1111-2222-3333-4444")
-    assert ok and remaining is None
+    ok, remaining = consume_backup_code(stored, "1111-2222-3333-4444")
+    assert ok
+    assert remaining == hashlib.sha256(legacy.encode()).hexdigest()
 
 
 @pytest.mark.asyncio
@@ -96,7 +88,7 @@ async def test_setup_stores_keyed_hashes_and_a_code_logs_in_once(db_session):
     setup = await service.setup_mfa(db_session, user_id=user.id)
     stored = user.mfa_backup_codes.split(",")
     assert len(stored) == len(setup.backup_codes)
-    assert all(s.startswith("h1$") for s in stored)
+    assert all(s.startswith("b1$") for s in stored)
     assert not any(generate_token_hash(c) in stored for c in setup.backup_codes)
 
     user.mfa_enabled = True
