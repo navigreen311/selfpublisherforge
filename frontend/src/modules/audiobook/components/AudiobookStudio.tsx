@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Select,
   SelectContent,
@@ -14,7 +15,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
-import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import {
   Play,
@@ -30,116 +30,51 @@ import {
   CircleDot,
   Mic,
   Wand2,
-  Download,
   Shield,
   RefreshCw,
   Plus,
-  GripVertical,
   BookOpen,
   Settings,
   Users,
   FileAudio,
+  PauseCircle,
+  PlayCircle,
+  Disc3,
+  ThumbsUp,
+  MessageSquareWarning,
   type LucideIcon,
 } from "lucide-react";
-
-// ---------------------------------------------------------------------------
-// Types (local to this component — canonical types live in ../types.ts)
-// ---------------------------------------------------------------------------
-
-type ChapterStatus = "pending" | "generating" | "review" | "approved" | "failed";
-
-type ProjectStatus = "draft" | "generating" | "reviewing" | "mastering" | "complete";
-
-interface AudiobookChapter {
-  id: string;
-  number: number;
-  title: string;
-  status: ChapterStatus;
-  duration: number; // seconds
-  content: string;
-  audioUrl?: string;
-  sentences?: string[];
-}
-
-interface VoiceProfile {
-  id: string;
-  name: string;
-  language: string;
-  accent?: string;
-  gender: "male" | "female" | "neutral";
-  previewUrl?: string;
-}
-
-interface CharacterVoice {
-  character: string;
-  voiceId: string;
-}
-
-interface QualityMetrics {
-  naturalness: number;
-  clarity: number;
-  pace: number;
-}
-
-interface AudiobookProject {
-  id: string;
-  title: string;
-  status: ProjectStatus;
-  chapters: AudiobookChapter[];
-  narratorVoiceId: string;
-  characterVoices: CharacterVoice[];
-  totalDuration: number; // seconds
-  estimatedCost: number;
-  actualCost: number;
-  outputFormat: string;
-  sampleRate: number;
-  platform: string;
-  qualityMetrics: QualityMetrics;
-}
-
-// ---------------------------------------------------------------------------
-// Mock data (for development / demo — will be replaced by hooks)
-// ---------------------------------------------------------------------------
-
-const MOCK_VOICES: VoiceProfile[] = [
-  { id: "v1", name: "James Narrator", language: "English", accent: "American", gender: "male" },
-  { id: "v2", name: "Sarah Reader", language: "English", accent: "British", gender: "female" },
-  { id: "v3", name: "Alex Neutral", language: "English", accent: "American", gender: "neutral" },
-];
-
-const MOCK_PROJECT: AudiobookProject = {
-  id: "proj-1",
-  title: "The Art of Code",
-  status: "reviewing",
-  narratorVoiceId: "v1",
-  characterVoices: [
-    { character: "Professor Chen", voiceId: "v2" },
-    { character: "Detective Voss", voiceId: "v3" },
-  ],
-  totalDuration: 18720,
-  estimatedCost: 42.5,
-  actualCost: 28.75,
-  outputFormat: "mp3",
-  sampleRate: 44100,
-  platform: "acx",
-  qualityMetrics: { naturalness: 87, clarity: 92, pace: 78 },
-  chapters: [
-    { id: "ch1", number: 1, title: "The Beginning", status: "approved", duration: 3420, content: "It was a dark and stormy night when the first line of code was written. The programmer sat hunched over a glowing terminal, fingers dancing across the keys with practiced precision.\n\nThe cursor blinked steadily, a metronome keeping time with the rain pattering against the window. Each keystroke brought new logic into existence — functions that would calculate, loops that would iterate, conditions that would branch the flow of execution into countless possibilities.\n\n\"Hello, World,\" the screen displayed, and with those two words, a new chapter in computing history had begun." },
-    { id: "ch2", number: 2, title: "First Steps", status: "approved", duration: 2890, content: "Learning to code is like learning a new language — at first, every symbol seems foreign, every syntax rule arbitrary. But gradually, patterns emerge from the chaos." },
-    { id: "ch3", number: 3, title: "The Challenge", status: "review", duration: 4100, content: "The bug had been lurking in the codebase for weeks, hiding in the shadows of deeply nested conditionals and legacy abstractions that nobody dared to touch." },
-    { id: "ch4", number: 4, title: "Discovery", status: "generating", duration: 0, content: "Professor Chen leaned forward, her eyes widening as the algorithm produced results that defied every prediction. \"This changes everything,\" she whispered." },
-    { id: "ch5", number: 5, title: "The Algorithm", status: "pending", duration: 0, content: "At its core, every algorithm is a recipe — a set of instructions that, when followed precisely, transforms input into output." },
-    { id: "ch6", number: 6, title: "Resolution", status: "pending", duration: 0, content: "The final commit was pushed at 3:47 AM. The tests passed. The build succeeded. And for the first time in weeks, the team could breathe." },
-    { id: "ch7", number: 7, title: "Epilogue", status: "failed", duration: 0, content: "Years later, that first program — clumsy, inefficient, beautiful — still ran on a server in a forgotten data center, faithfully executing its simple purpose." },
-  ],
-};
+import {
+  useAudiobookProject,
+  useVoices,
+  useCostEstimate,
+  useGenerateChapter,
+  useRegenerateChapter,
+  useGenerateAllChapters,
+  usePauseGeneration,
+  useResumeGeneration,
+  useApproveChapter,
+  useMasterAudiobook,
+  useValidateAudiobook,
+  useUpdateAudiobookProject,
+  useAddPronunciation,
+  useAudiobookWebSocket,
+} from "../hooks";
+import type {
+  ACXValidationResult,
+  AudiobookChapterSummary,
+  AudiobookProjectDetail,
+  ChapterAudioStatus,
+  CostEstimate,
+  Voice,
+} from "../types";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 function formatDuration(seconds: number): string {
-  if (seconds <= 0) return "--:--";
+  if (!seconds || seconds <= 0) return "--:--";
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   const s = Math.floor(seconds % 60);
@@ -147,119 +82,175 @@ function formatDuration(seconds: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-function formatCost(cost: number): string {
-  return `$${cost.toFixed(2)}`;
+function formatCost(cost: number | null | undefined): string {
+  if (cost === null || cost === undefined || Number.isNaN(Number(cost))) return "—";
+  return `$${Number(cost).toFixed(2)}`;
 }
 
-const STATUS_CONFIG: Record<ChapterStatus, { icon: LucideIcon; color: string; label: string }> = {
+function splitSentences(text: string): string[] {
+  return text.split(/(?<=[.!?])\s+/).filter((s) => s.trim().length > 0);
+}
+
+const STATUS_CONFIG: Record<ChapterAudioStatus, { icon: LucideIcon; color: string; label: string; spin?: boolean }> = {
   pending: { icon: CircleDot, color: "text-muted-foreground", label: "Pending" },
-  generating: { icon: Loader2, color: "text-blue-500", label: "Generating" },
+  preprocessing: { icon: Loader2, color: "text-blue-500", label: "Queued", spin: true },
+  generating: { icon: Loader2, color: "text-blue-500", label: "Generating", spin: true },
+  post_processing: { icon: Loader2, color: "text-blue-500", label: "Processing", spin: true },
   review: { icon: Clock, color: "text-yellow-500", label: "Review" },
   approved: { icon: CheckCircle2, color: "text-green-500", label: "Approved" },
   failed: { icon: AlertCircle, color: "text-red-500", label: "Failed" },
 };
 
-const PROJECT_STATUS_VARIANT: Record<ProjectStatus, "default" | "secondary" | "destructive" | "outline"> = {
+function statusConfig(status: string) {
+  return STATUS_CONFIG[status as ChapterAudioStatus] ?? STATUS_CONFIG.pending;
+}
+
+const IN_FLIGHT: string[] = ["preprocessing", "generating", "post_processing"];
+const PAUSABLE: string[] = ["generating", "configuring", "reviewing"];
+
+const PROJECT_STATUS_VARIANT: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
   draft: "secondary",
+  configuring: "secondary",
   generating: "default",
   reviewing: "outline",
   mastering: "default",
   complete: "secondary",
 };
 
+const PLATFORMS = [
+  { value: "acx", label: "ACX / Audible" },
+  { value: "findaway", label: "Findaway Voices" },
+  { value: "authors_republic", label: "Authors Republic" },
+  { value: "generic", label: "Generic" },
+];
+
+const SAMPLE_RATES = [22050, 44100, 48000];
+
+const QUALITY_LABELS: Record<string, string> = {
+  rms_db: "RMS",
+  peak_db: "Peak",
+  noise_floor_db: "Noise floor",
+};
+
 // ---------------------------------------------------------------------------
-// Sub-components
+// Top bar
 // ---------------------------------------------------------------------------
 
 interface TopBarProps {
-  project: AudiobookProject;
-  editingTitle: boolean;
-  titleDraft: string;
-  onTitleClick: () => void;
-  onTitleChange: (v: string) => void;
-  onTitleBlur: () => void;
+  project: AudiobookProjectDetail;
+  cost?: CostEstimate;
+  onRename: (title: string) => void;
   onGenerateAll: () => void;
+  onPause: () => void;
+  onResume: () => void;
   onMaster: () => void;
   onValidate: () => void;
+  busy: { generateAll: boolean; pause: boolean; resume: boolean; master: boolean; validate: boolean };
 }
 
 function TopBar({
   project,
-  editingTitle,
-  titleDraft,
-  onTitleClick,
-  onTitleChange,
-  onTitleBlur,
+  cost,
+  onRename,
   onGenerateAll,
+  onPause,
+  onResume,
   onMaster,
   onValidate,
+  busy,
 }: TopBarProps) {
-  const completedCount = project.chapters.filter((c) => c.status === "approved").length;
-  const totalCount = project.chapters.length;
-  const progressPct = totalCount > 0 ? (completedCount / totalCount) * 100 : 0;
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(project.title ?? "");
+  const chapters = project.chapters ?? [];
+  const approved = chapters.filter((c) => c.status === "approved").length;
+  const progressPct = chapters.length > 0 ? (approved / chapters.length) * 100 : 0;
+  const hasPending = chapters.some((c) => c.status === "pending");
+  const allApproved = chapters.length > 0 && approved === chapters.length;
+  const title = project.title || "Untitled audiobook";
+
+  const commitTitle = () => {
+    setEditingTitle(false);
+    const next = titleDraft.trim();
+    if (next && next !== project.title) onRename(next);
+  };
 
   return (
     <div className="h-16 border-b flex items-center gap-4 px-4 bg-background shrink-0">
-      {/* Project title */}
       <div className="flex items-center gap-2 min-w-0">
         <BookOpen className="h-5 w-5 text-primary shrink-0" />
         {editingTitle ? (
           <input
             type="text"
+            aria-label="Project title"
             value={titleDraft}
-            onChange={(e) => onTitleChange(e.target.value)}
-            onBlur={onTitleBlur}
-            onKeyDown={(e) => e.key === "Enter" && onTitleBlur()}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => e.key === "Enter" && commitTitle()}
             autoFocus
             className="text-lg font-semibold bg-transparent border-b border-primary outline-none min-w-0"
           />
         ) : (
           <h1
             className="text-lg font-semibold truncate cursor-pointer hover:text-primary transition-colors"
-            onClick={onTitleClick}
+            onClick={() => {
+              setTitleDraft(project.title ?? "");
+              setEditingTitle(true);
+            }}
             title="Click to edit"
           >
-            {project.title}
+            {title}
           </h1>
         )}
-        <Badge variant={PROJECT_STATUS_VARIANT[project.status]}>
-          {project.status}
-        </Badge>
+        <Badge variant={PROJECT_STATUS_VARIANT[project.status] ?? "secondary"}>{project.status}</Badge>
       </div>
 
-      {/* Progress */}
       <div className="flex items-center gap-2 min-w-[200px]">
         <Progress value={progressPct} className="h-2 flex-1" />
         <span className="text-xs text-muted-foreground whitespace-nowrap">
-          {completedCount}/{totalCount} chapters
+          {approved}/{chapters.length} chapters
         </span>
       </div>
 
-      {/* Duration + Cost */}
       <div className="hidden lg:flex items-center gap-4 text-sm text-muted-foreground">
         <span className="flex items-center gap-1">
           <Clock className="h-3.5 w-3.5" />
-          {formatDuration(project.totalDuration)}
+          {formatDuration(project.total_duration_seconds)}
         </span>
-        <span className="flex items-center gap-1">
-          Est. {formatCost(project.estimatedCost)} / Actual {formatCost(project.actualCost)}
+        <span className="flex items-center gap-1" title={cost?.note ?? undefined} data-testid="studio-cost">
+          Est. {formatCost(cost?.total_cost_usd)} / Actual {formatCost(project.actual_cost)}
         </span>
       </div>
 
       <div className="flex-1" />
 
-      {/* Action buttons */}
       <div className="flex items-center gap-2">
-        <Button variant="outline" size="sm" onClick={onGenerateAll}>
-          <Wand2 className="h-4 w-4 mr-1" />
+        <Button variant="outline" size="sm" onClick={onGenerateAll} disabled={!hasPending || busy.generateAll}>
+          {busy.generateAll ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Wand2 className="h-4 w-4 mr-1" />}
           Generate All
         </Button>
-        <Button variant="outline" size="sm" onClick={onMaster}>
-          <Download className="h-4 w-4 mr-1" />
-          Master & Export
+        {PAUSABLE.includes(project.status) ? (
+          <Button variant="outline" size="sm" onClick={onPause} disabled={busy.pause}>
+            <PauseCircle className="h-4 w-4 mr-1" />
+            Pause
+          </Button>
+        ) : project.status === "draft" ? (
+          <Button variant="outline" size="sm" onClick={onResume} disabled={busy.resume}>
+            <PlayCircle className="h-4 w-4 mr-1" />
+            Resume
+          </Button>
+        ) : null}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onMaster}
+          disabled={!allApproved || busy.master}
+          title={allApproved ? undefined : "Approve every chapter before mastering"}
+        >
+          <Disc3 className="h-4 w-4 mr-1" />
+          Master
         </Button>
-        <Button variant="outline" size="sm" onClick={onValidate}>
-          <Shield className="h-4 w-4 mr-1" />
+        <Button variant="outline" size="sm" onClick={onValidate} disabled={chapters.length === 0 || busy.validate}>
+          {busy.validate ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Shield className="h-4 w-4 mr-1" />}
           Validate ACX
         </Button>
       </div>
@@ -268,48 +259,57 @@ function TopBar({
 }
 
 // ---------------------------------------------------------------------------
+// ACX result banner
+// ---------------------------------------------------------------------------
 
-interface ChapterListProps {
-  chapters: AudiobookChapter[];
-  selectedId: string | null;
-  onSelect: (id: string) => void;
+function ACXResultBanner({ result, onDismiss }: { result: ACXValidationResult; onDismiss: () => void }) {
+  const { summary } = result;
+  const tone = result.passed
+    ? "border-green-300 bg-green-50 text-green-900 dark:bg-green-950/30 dark:text-green-200"
+    : !result.validated
+      ? "border-yellow-300 bg-yellow-50 text-yellow-900 dark:bg-yellow-950/30 dark:text-yellow-200"
+      : "border-red-300 bg-red-50 text-red-900 dark:bg-red-950/30 dark:text-red-200";
+  const headline = result.passed
+    ? `ACX: all ${summary.total} chapter(s) passed.`
+    : !result.validated
+      ? `ACX: not validated. ${summary.not_validated} of ${summary.total} chapter(s) could not be measured.`
+      : `ACX: ${summary.failed} of ${summary.total} chapter(s) failed.`;
+  const issues = result.chapters.filter((c) => !c.passed);
+
+  return (
+    <div role="status" data-testid="acx-result" className={cn("border-b px-4 py-2 text-sm", tone)}>
+      <div className="flex items-center justify-between gap-4">
+        <span className="font-medium">{headline}</span>
+        <button type="button" className="text-xs underline" onClick={onDismiss}>
+          Dismiss
+        </button>
+      </div>
+      {issues.length > 0 && (
+        <ul className="mt-1 space-y-0.5 text-xs">
+          {issues.map((c) => (
+            <li key={c.chapter_id}>
+              Chapter {c.chapter_number}: {c.issues.join(" ")}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
-function ChapterList({ chapters, selectedId, onSelect }: ChapterListProps) {
-  const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [dragOverId, setDragOverId] = useState<string | null>(null);
+// ---------------------------------------------------------------------------
+// Chapter list
+// ---------------------------------------------------------------------------
 
-  const handleDragStart = useCallback((e: React.DragEvent, id: string) => {
-    setDraggedId(id);
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", id);
-  }, []);
-
-  const handleDragOver = useCallback((e: React.DragEvent, id: string) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    setDragOverId(id);
-  }, []);
-
-  const handleDragLeave = useCallback(() => setDragOverId(null), []);
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setDraggedId(null);
-    setDragOverId(null);
-    // Reorder logic would go here via store/hook mutation
-  }, []);
-
-  const handleDragEnd = useCallback(() => {
-    setDraggedId(null);
-    setDragOverId(null);
-  }, []);
-
-  const sorted = useMemo(
-    () => [...chapters].sort((a, b) => a.number - b.number),
-    [chapters]
-  );
-
+function ChapterList({
+  chapters,
+  selectedId,
+  onSelect,
+}: {
+  chapters: AudiobookChapterSummary[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+}) {
   return (
     <div className="w-72 border-r flex flex-col bg-card shrink-0">
       <div className="flex items-center justify-between px-4 py-3 border-b">
@@ -318,60 +318,35 @@ function ChapterList({ chapters, selectedId, onSelect }: ChapterListProps) {
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {sorted.length === 0 ? (
-          <div className="p-4 text-center text-sm text-muted-foreground">
-            No chapters found.
+        {chapters.length === 0 ? (
+          <div className="p-4 text-center text-sm text-muted-foreground" data-testid="chapters-empty">
+            No chapters yet. Chapters are taken from the book&apos;s manuscript when the project is created.
           </div>
         ) : (
           <ul className="py-1">
-            {sorted.map((chapter) => {
-              const cfg = STATUS_CONFIG[chapter.status];
+            {chapters.map((chapter) => {
+              const cfg = statusConfig(chapter.status);
               const Icon = cfg.icon;
               const isActive = chapter.id === selectedId;
-
               return (
                 <li
                   key={chapter.id}
-                  draggable
-                  onDragStart={(e) => handleDragStart(e, chapter.id)}
-                  onDragOver={(e) => handleDragOver(e, chapter.id)}
-                  onDragLeave={handleDragLeave}
-                  onDrop={handleDrop}
-                  onDragEnd={handleDragEnd}
                   onClick={() => onSelect(chapter.id)}
                   className={cn(
-                    "px-3 py-2.5 cursor-pointer border-l-2 transition-colors group",
-                    "hover:bg-accent/50",
-                    isActive
-                      ? "border-l-primary bg-accent"
-                      : "border-l-transparent",
-                    draggedId === chapter.id && "opacity-50",
-                    dragOverId === chapter.id &&
-                      draggedId !== chapter.id &&
-                      "bg-blue-50 border-l-blue-400"
+                    "px-3 py-2.5 cursor-pointer border-l-2 transition-colors hover:bg-accent/50",
+                    isActive ? "border-l-primary bg-accent" : "border-l-transparent",
                   )}
                 >
                   <div className="flex items-center gap-2">
-                    <GripVertical className="h-3.5 w-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-                    <span className="text-xs text-muted-foreground font-mono shrink-0">
-                      {chapter.number}.
-                    </span>
+                    <span className="text-xs text-muted-foreground font-mono shrink-0">{chapter.chapter_number}.</span>
                     <p className="text-sm font-medium text-foreground truncate flex-1">
-                      {chapter.title}
+                      {chapter.chapter_title || `Chapter ${chapter.chapter_number}`}
                     </p>
-                    <Icon
-                      className={cn(
-                        "h-4 w-4 shrink-0",
-                        cfg.color,
-                        chapter.status === "generating" && "animate-spin"
-                      )}
-                    />
+                    <Icon className={cn("h-4 w-4 shrink-0", cfg.color, cfg.spin && "animate-spin")} />
                   </div>
-                  <div className="flex items-center justify-between mt-1 pl-7">
+                  <div className="flex items-center justify-between mt-1 pl-5">
                     <span className="text-xs text-muted-foreground">{cfg.label}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {formatDuration(chapter.duration)}
-                    </span>
+                    <span className="text-xs text-muted-foreground">{formatDuration(chapter.duration_seconds)}</span>
                   </div>
                 </li>
               );
@@ -380,11 +355,10 @@ function ChapterList({ chapters, selectedId, onSelect }: ChapterListProps) {
         )}
       </div>
 
-      {/* Summary footer */}
       <div className="border-t px-4 py-2 bg-muted/30">
         <p className="text-xs text-muted-foreground">
           {chapters.filter((c) => c.status === "approved").length} approved |{" "}
-          {formatDuration(chapters.reduce((sum, ch) => sum + ch.duration, 0))} total
+          {formatDuration(chapters.reduce((sum, ch) => sum + (ch.duration_seconds || 0), 0))} total
         </p>
       </div>
     </div>
@@ -392,25 +366,19 @@ function ChapterList({ chapters, selectedId, onSelect }: ChapterListProps) {
 }
 
 // ---------------------------------------------------------------------------
+// Chapter content
+// ---------------------------------------------------------------------------
 
 interface ChapterContentProps {
-  chapter: AudiobookChapter | null;
+  chapter: AudiobookChapterSummary | null;
   playingSentenceIdx: number;
   onGenerate: (id: string) => void;
   onRegenerate: (id: string) => void;
+  onApprove: (id: string, approved: boolean) => void;
 }
 
-function ChapterContentPanel({
-  chapter,
-  playingSentenceIdx,
-  onGenerate,
-  onRegenerate,
-}: ChapterContentProps) {
-  const sentences = useMemo(() => {
-    if (!chapter) return [];
-    // Split content into sentences for highlighting
-    return chapter.content.split(/(?<=[.!?])\s+/).filter((s) => s.trim().length > 0);
-  }, [chapter]);
+function ChapterContentPanel({ chapter, playingSentenceIdx, onGenerate, onRegenerate, onApprove }: ChapterContentProps) {
+  const sentences = useMemo(() => splitSentences(chapter?.source_text ?? ""), [chapter]);
 
   if (!chapter) {
     return (
@@ -421,18 +389,20 @@ function ChapterContentPanel({
     );
   }
 
+  const inFlight = IN_FLIGHT.includes(chapter.status);
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
-      {/* Chapter header */}
       <div className="flex items-center justify-between px-6 py-3 border-b bg-muted/20">
         <div>
           <h2 className="text-base font-semibold">
-            Chapter {chapter.number}: {chapter.title}
+            Chapter {chapter.chapter_number}: {chapter.chapter_title || `Chapter ${chapter.chapter_number}`}
           </h2>
           <p className="text-xs text-muted-foreground mt-0.5">
-            {sentences.length} sentences | {formatDuration(chapter.duration)}
+            {chapter.word_count} words | {formatDuration(chapter.duration_seconds)}
           </p>
         </div>
+        {/* Whole-chapter actions only: per-segment regenerate is not available (501 by design). */}
         <div className="flex items-center gap-2">
           {chapter.status === "pending" && (
             <Button size="sm" onClick={() => onGenerate(chapter.id)}>
@@ -440,83 +410,69 @@ function ChapterContentPanel({
               Generate Audio
             </Button>
           )}
+          {chapter.status === "review" && (
+            <>
+              <Button size="sm" onClick={() => onApprove(chapter.id, true)}>
+                <ThumbsUp className="h-4 w-4 mr-1" />
+                Approve
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => onApprove(chapter.id, false)}>
+                <MessageSquareWarning className="h-4 w-4 mr-1" />
+                Request changes
+              </Button>
+            </>
+          )}
           {(chapter.status === "approved" || chapter.status === "review" || chapter.status === "failed") && (
             <Button variant="outline" size="sm" onClick={() => onRegenerate(chapter.id)}>
               <RefreshCw className="h-4 w-4 mr-1" />
-              Regenerate
+              Regenerate chapter
             </Button>
           )}
         </div>
       </div>
 
-      {/* Manuscript text (read-only, with sentence highlighting) */}
       <div className="flex-1 overflow-y-auto p-6">
-        <div
-          className="max-w-prose mx-auto leading-relaxed"
-          style={{
-            fontFamily: "'Georgia', 'Times New Roman', serif",
-            fontSize: "16px",
-            lineHeight: "1.8",
-          }}
-        >
-          {sentences.map((sentence, idx) => (
-            <span
-              key={idx}
-              className={cn(
-                "transition-colors",
-                playingSentenceIdx === idx
-                  ? "bg-primary/20 text-primary rounded px-0.5"
-                  : "text-foreground"
-              )}
-            >
-              {sentence}{" "}
-            </span>
-          ))}
-        </div>
+        {sentences.length === 0 ? (
+          <p className="text-sm text-muted-foreground text-center">This chapter has no text.</p>
+        ) : (
+          <div
+            className="max-w-prose mx-auto leading-relaxed"
+            style={{ fontFamily: "'Georgia', 'Times New Roman', serif", fontSize: "16px", lineHeight: "1.8" }}
+          >
+            {sentences.map((sentence, idx) => (
+              <span
+                key={idx}
+                className={cn(
+                  "transition-colors",
+                  playingSentenceIdx === idx ? "bg-primary/20 text-primary rounded px-0.5" : "text-foreground",
+                )}
+              >
+                {sentence}{" "}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Waveform placeholder (for wavesurfer.js integration from VF26) */}
-      <div className="h-48 border-t bg-muted/10 flex flex-col">
+      <div className="h-24 border-t bg-muted/10 flex flex-col">
         <div className="flex items-center justify-between px-4 py-2 border-b">
           <span className="text-xs font-medium text-muted-foreground flex items-center gap-1">
             <FileAudio className="h-3.5 w-3.5" />
-            Audio Waveform
+            Chapter audio
           </span>
-          {chapter.status === "generating" && (
+          {inFlight && (
             <span className="text-xs text-blue-500 flex items-center gap-1">
               <Loader2 className="h-3 w-3 animate-spin" />
               Generating audio...
             </span>
           )}
         </div>
-        <div className="flex-1 flex items-center justify-center">
-          {chapter.audioUrl || chapter.status === "approved" || chapter.status === "review" ? (
-            <div className="w-full h-full px-4 py-2 flex items-center">
-              {/* Placeholder waveform bars */}
-              <div className="w-full h-full flex items-end gap-px">
-                {Array.from({ length: 100 }, (_, i) => (
-                  <div
-                    key={i}
-                    className={cn(
-                      "flex-1 rounded-t transition-colors",
-                      playingSentenceIdx >= 0 && i < (playingSentenceIdx + 1) * (100 / Math.max(1, sentences.length))
-                        ? "bg-primary"
-                        : "bg-muted-foreground/20"
-                    )}
-                    style={{
-                      height: `${20 + Math.random() * 80}%`,
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              {chapter.status === "generating"
-                ? "Audio is being generated..."
-                : "No audio available. Generate audio to see the waveform."}
-            </p>
-          )}
+        <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">
+          {chapter.audio_url
+            ? `Audio ready (${formatDuration(chapter.duration_seconds)})`
+            : inFlight
+              ? "Audio is being generated..."
+              : "No audio yet. Generate audio for this chapter."}
         </div>
       </div>
     </div>
@@ -524,28 +480,32 @@ function ChapterContentPanel({
 }
 
 // ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
 
 interface SettingsPanelProps {
-  project: AudiobookProject;
-  voices: VoiceProfile[];
-  onNarratorChange: (voiceId: string) => void;
-  onCharacterVoiceChange: (character: string, voiceId: string) => void;
-  onOutputFormatChange: (format: string) => void;
-  onPlatformChange: (platform: string) => void;
-  onSampleRateChange: (rate: number) => void;
+  project: AudiobookProjectDetail;
+  voices: Voice[];
+  voicesLoading: boolean;
+  selectedChapter: AudiobookChapterSummary | null;
+  onUpdate: (patch: Record<string, unknown>) => void;
+  onAddPronunciation: (word: string, phonetic: string) => void;
 }
 
 function SettingsPanel({
   project,
   voices,
-  onNarratorChange,
-  onCharacterVoiceChange,
-  onOutputFormatChange,
-  onPlatformChange,
-  onSampleRateChange,
+  voicesLoading,
+  selectedChapter,
+  onUpdate,
+  onAddPronunciation,
 }: SettingsPanelProps) {
-  const [ssmlEnabled, setSsmlEnabled] = useState(false);
-  const [pronunciationWord, setPronunciationWord] = useState("");
+  const [word, setWord] = useState("");
+  const [phonetic, setPhonetic] = useState("");
+  const characterVoices = Object.entries(project.character_voices ?? {});
+  const metrics = Object.entries(selectedChapter?.quality_metrics ?? {}).filter(
+    ([, v]) => v !== null && v !== undefined,
+  );
 
   return (
     <div className="w-80 border-l flex flex-col bg-card shrink-0">
@@ -555,48 +515,51 @@ function SettingsPanel({
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-6">
-        {/* Narrator Voice */}
         <div className="space-y-2">
           <Label className="text-xs font-medium">Narrator Voice</Label>
-          <Select value={project.narratorVoiceId} onValueChange={onNarratorChange}>
-            <SelectTrigger className="h-9 text-sm">
-              <SelectValue placeholder="Select narrator..." />
-            </SelectTrigger>
-            <SelectContent>
-              {voices.map((voice) => (
-                <SelectItem key={voice.id} value={voice.id}>
-                  <span className="flex items-center gap-2">
-                    <Mic className="h-3.5 w-3.5" />
-                    {voice.name}
-                    <span className="text-muted-foreground text-xs">
-                      ({voice.gender})
-                    </span>
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {voicesLoading ? (
+            <Skeleton className="h-9 w-full" />
+          ) : voices.length === 0 ? (
+            <p className="text-xs text-muted-foreground" data-testid="voices-empty">
+              No voices are available yet.
+            </p>
+          ) : (
+            <Select
+              value={project.narrator_voice_id ?? undefined}
+              onValueChange={(v) => onUpdate({ narrator_voice_id: v })}
+            >
+              <SelectTrigger className="h-9 text-sm" aria-label="Narrator voice">
+                <SelectValue placeholder="Select narrator..." />
+              </SelectTrigger>
+              <SelectContent>
+                {voices.map((voice) => (
+                  <SelectItem key={voice.id} value={voice.id}>
+                    {voice.name} <span className="text-muted-foreground text-xs">({voice.gender})</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </div>
 
-        {/* Character Voice Mapping */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <Label className="text-xs font-medium flex items-center gap-1">
-              <Users className="h-3.5 w-3.5" />
-              Character Voices
-            </Label>
-          </div>
-          {project.characterVoices.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No characters detected.</p>
+          <Label className="text-xs font-medium flex items-center gap-1">
+            <Users className="h-3.5 w-3.5" />
+            Character Voices
+          </Label>
+          {characterVoices.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No character voices assigned.</p>
           ) : (
             <div className="space-y-2">
-              {project.characterVoices.map((cv) => (
-                <Card key={cv.character} className="p-2">
+              {characterVoices.map(([character, voiceId]) => (
+                <Card key={character} className="p-2">
                   <div className="space-y-1.5">
-                    <span className="text-xs font-medium">{cv.character}</span>
+                    <span className="text-xs font-medium">{character}</span>
                     <Select
-                      value={cv.voiceId}
-                      onValueChange={(v) => onCharacterVoiceChange(cv.character, v)}
+                      value={voiceId}
+                      onValueChange={(v) =>
+                        onUpdate({ character_voices: { ...(project.character_voices ?? {}), [character]: v } })
+                      }
                     >
                       <SelectTrigger className="h-8 text-xs">
                         <SelectValue />
@@ -616,71 +579,65 @@ function SettingsPanel({
           )}
         </div>
 
-        {/* SSML Editor Toggle */}
-        <div className="flex items-center justify-between">
-          <Label className="text-xs font-medium">SSML Editor</Label>
-          <Switch checked={ssmlEnabled} onCheckedChange={setSsmlEnabled} />
-        </div>
-        {ssmlEnabled && (
-          <div className="rounded-md border bg-muted/30 p-3">
-            <textarea
-              className="w-full h-24 text-xs font-mono bg-transparent resize-none outline-none"
-              placeholder={'<speak>\n  <prosody rate="medium">\n    Your SSML here...\n  </prosody>\n</speak>'}
-            />
-          </div>
-        )}
-
-        {/* Quality Metrics */}
-        <div className="space-y-3">
-          <Label className="text-xs font-medium">Quality Metrics</Label>
-          <div className="space-y-2">
-            {(
-              [
-                { label: "Naturalness", value: project.qualityMetrics.naturalness },
-                { label: "Clarity", value: project.qualityMetrics.clarity },
-                { label: "Pace", value: project.qualityMetrics.pace },
-              ] as const
-            ).map(({ label, value }) => (
-              <div key={label} className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">{label}</span>
-                  <span className="text-xs font-medium">{value}%</span>
+        <div className="space-y-2">
+          <Label className="text-xs font-medium">Measured levels</Label>
+          {metrics.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              {selectedChapter ? "Not measured yet: generate this chapter's audio first." : "Select a chapter."}
+            </p>
+          ) : (
+            <dl className="space-y-1">
+              {metrics.map(([key, value]) => (
+                <div key={key} className="flex items-center justify-between text-xs">
+                  <dt className="text-muted-foreground">{QUALITY_LABELS[key] ?? key}</dt>
+                  <dd className="font-mono">{Number(value).toFixed(1)} dB</dd>
                 </div>
-                <Progress value={value} className="h-1.5" />
-              </div>
-            ))}
-          </div>
+              ))}
+            </dl>
+          )}
         </div>
 
-        {/* Pronunciation Dictionary */}
         <div className="space-y-2">
           <Label className="text-xs font-medium">Pronunciation Dictionary</Label>
+          <input
+            type="text"
+            aria-label="Word"
+            value={word}
+            onChange={(e) => setWord(e.target.value)}
+            placeholder="Word or name..."
+            className="w-full h-8 text-xs rounded-md border border-input bg-background px-2 outline-none focus:ring-1 focus:ring-ring"
+          />
           <div className="flex items-center gap-2">
             <input
               type="text"
-              value={pronunciationWord}
-              onChange={(e) => setPronunciationWord(e.target.value)}
-              placeholder="Word or name..."
+              aria-label="Pronunciation"
+              value={phonetic}
+              onChange={(e) => setPhonetic(e.target.value)}
+              placeholder="Say it like..."
               className="flex-1 h-8 text-xs rounded-md border border-input bg-background px-2 outline-none focus:ring-1 focus:ring-ring"
             />
             <Button
               variant="outline"
               size="sm"
               className="h-8 px-2"
-              onClick={() => setPronunciationWord("")}
+              aria-label="Add pronunciation"
+              disabled={!word.trim() || !phonetic.trim()}
+              onClick={() => {
+                onAddPronunciation(word.trim(), phonetic.trim());
+                setWord("");
+                setPhonetic("");
+              }}
             >
               <Plus className="h-3.5 w-3.5" />
             </Button>
           </div>
         </div>
 
-        {/* Output Settings */}
         <div className="space-y-3">
           <Label className="text-xs font-medium">Output Settings</Label>
-
           <div className="space-y-2">
             <Label className="text-xs text-muted-foreground">Format</Label>
-            <Select value={project.outputFormat} onValueChange={onOutputFormatChange}>
+            <Select value={project.output_format} onValueChange={(v) => onUpdate({ output_format: v })}>
               <SelectTrigger className="h-8 text-xs">
                 <SelectValue />
               </SelectTrigger>
@@ -692,36 +649,35 @@ function SettingsPanel({
               </SelectContent>
             </Select>
           </div>
-
           <div className="space-y-2">
             <Label className="text-xs text-muted-foreground">Platform</Label>
-            <Select value={project.platform} onValueChange={onPlatformChange}>
+            <Select value={project.target_platform} onValueChange={(v) => onUpdate({ target_platform: v })}>
               <SelectTrigger className="h-8 text-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="acx">ACX / Audible</SelectItem>
-                <SelectItem value="findaway">Findaway Voices</SelectItem>
-                <SelectItem value="google">Google Play Books</SelectItem>
-                <SelectItem value="custom">Custom</SelectItem>
+                {PLATFORMS.map((p) => (
+                  <SelectItem key={p.value} value={p.value}>
+                    {p.label}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>
-
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Label className="text-xs text-muted-foreground">Sample Rate</Label>
-              <span className="text-xs font-mono text-muted-foreground">
-                {project.sampleRate.toLocaleString()} Hz
-              </span>
-            </div>
-            <Slider
-              value={[project.sampleRate]}
-              min={22050}
-              max={48000}
-              step={50}
-              onValueChange={([v]) => onSampleRateChange(v)}
-            />
+            <Label className="text-xs text-muted-foreground">Sample Rate</Label>
+            <Select value={String(project.sample_rate)} onValueChange={(v) => onUpdate({ sample_rate: Number(v) })}>
+              <SelectTrigger className="h-8 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SAMPLE_RATES.map((r) => (
+                  <SelectItem key={r} value={String(r)}>
+                    {r.toLocaleString()} Hz
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         </div>
       </div>
@@ -730,17 +686,19 @@ function SettingsPanel({
 }
 
 // ---------------------------------------------------------------------------
+// Bottom player (a real <audio> element; disabled when there is no audio)
+// ---------------------------------------------------------------------------
 
 interface BottomPlayerProps {
-  chapter: AudiobookChapter | null;
+  chapter: AudiobookChapterSummary | null;
+  audioRef: React.RefObject<HTMLAudioElement | null>;
   isPlaying: boolean;
   currentTime: number;
+  duration: number;
   speed: number;
   volume: number;
   muted: boolean;
   onPlayPause: () => void;
-  onSkipBack: () => void;
-  onSkipForward: () => void;
   onSeek: (time: number) => void;
   onSpeedChange: (speed: number) => void;
   onVolumeChange: (volume: number) => void;
@@ -751,30 +709,28 @@ function BottomPlayer({
   chapter,
   isPlaying,
   currentTime,
+  duration,
   speed,
   volume,
   muted,
   onPlayPause,
-  onSkipBack,
-  onSkipForward,
   onSeek,
   onSpeedChange,
   onVolumeChange,
   onMuteToggle,
 }: BottomPlayerProps) {
-  const duration = chapter?.duration ?? 0;
-  const hasAudio = chapter && (chapter.status === "approved" || chapter.status === "review");
+  const hasAudio = !!chapter?.audio_url;
 
   return (
     <div className="h-16 border-t flex items-center gap-4 px-4 bg-background shrink-0">
-      {/* Playback controls */}
       <div className="flex items-center gap-1">
         <Button
           variant="ghost"
           size="icon"
           className="h-8 w-8"
           disabled={!hasAudio}
-          onClick={onSkipBack}
+          onClick={() => onSeek(Math.max(0, currentTime - 10))}
+          aria-label="Back 10 seconds"
         >
           <SkipBack className="h-4 w-4" />
         </Button>
@@ -784,40 +740,34 @@ function BottomPlayer({
           className="h-9 w-9"
           disabled={!hasAudio}
           onClick={onPlayPause}
+          aria-label={isPlaying ? "Pause" : "Play"}
         >
-          {isPlaying ? (
-            <Pause className="h-5 w-5" />
-          ) : (
-            <Play className="h-5 w-5" />
-          )}
+          {isPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
         </Button>
         <Button
           variant="ghost"
           size="icon"
           className="h-8 w-8"
           disabled={!hasAudio}
-          onClick={onSkipForward}
+          onClick={() => onSeek(Math.min(duration, currentTime + 10))}
+          aria-label="Forward 10 seconds"
         >
           <SkipForward className="h-4 w-4" />
         </Button>
       </div>
 
-      {/* Current chapter info */}
       <div className="min-w-0 text-sm">
         {chapter ? (
           <p className="truncate text-foreground">
-            Ch. {chapter.number}: {chapter.title}
+            Ch. {chapter.chapter_number}: {chapter.chapter_title || `Chapter ${chapter.chapter_number}`}
           </p>
         ) : (
           <p className="text-muted-foreground">No chapter selected</p>
         )}
       </div>
 
-      {/* Seek bar */}
       <div className="flex-1 flex items-center gap-2">
-        <span className="text-xs text-muted-foreground font-mono w-12 text-right">
-          {formatDuration(currentTime)}
-        </span>
+        <span className="text-xs text-muted-foreground font-mono w-12 text-right">{formatDuration(currentTime)}</span>
         <Slider
           value={[currentTime]}
           min={0}
@@ -827,12 +777,9 @@ function BottomPlayer({
           disabled={!hasAudio}
           className="flex-1"
         />
-        <span className="text-xs text-muted-foreground font-mono w-12">
-          {formatDuration(duration)}
-        </span>
+        <span className="text-xs text-muted-foreground font-mono w-12">{formatDuration(duration)}</span>
       </div>
 
-      {/* Speed selector */}
       <Select value={speed.toString()} onValueChange={(v) => onSpeedChange(parseFloat(v))}>
         <SelectTrigger className="h-8 w-20 text-xs">
           <SelectValue />
@@ -846,19 +793,9 @@ function BottomPlayer({
         </SelectContent>
       </Select>
 
-      {/* Volume */}
       <div className="flex items-center gap-1">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-8 w-8"
-          onClick={onMuteToggle}
-        >
-          {muted ? (
-            <VolumeX className="h-4 w-4" />
-          ) : (
-            <Volume2 className="h-4 w-4" />
-          )}
+        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onMuteToggle} aria-label="Mute">
+          {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
         </Button>
         <Slider
           value={[muted ? 0 : volume]}
@@ -874,7 +811,7 @@ function BottomPlayer({
 }
 
 // ---------------------------------------------------------------------------
-// Main AudiobookStudio component
+// Main component
 // ---------------------------------------------------------------------------
 
 interface AudiobookStudioProps {
@@ -882,231 +819,178 @@ interface AudiobookStudioProps {
 }
 
 export function AudiobookStudio({ projectId }: AudiobookStudioProps) {
-  // ------ State ------
-  // TODO: Replace mock data with real hooks:
-  // const { data: project } = useAudiobookProject(projectId);
-  // const ws = useAudiobookWebSocket(projectId);
-  // const store = useAudiobookStudioStore();
-  const [project, setProject] = useState<AudiobookProject>(MOCK_PROJECT);
-  const [voices] = useState<VoiceProfile[]>(MOCK_VOICES);
-  const [selectedChapterId, setSelectedChapterId] = useState<string | null>(
-    project.chapters[0]?.id ?? null
+  const { data: project, isLoading, error } = useAudiobookProject(projectId);
+  const { data: voices = [], isLoading: voicesLoading } = useVoices();
+  const { data: cost } = useCostEstimate(projectId);
+  // Live progress events refresh the project query (see useAudiobookWebSocket).
+  useAudiobookWebSocket(projectId);
+
+  const generateChapter = useGenerateChapter(projectId);
+  const regenerateChapter = useRegenerateChapter(projectId);
+  const generateAll = useGenerateAllChapters(projectId);
+  const pause = usePauseGeneration(projectId);
+  const resume = useResumeGeneration(projectId);
+  const approve = useApproveChapter(projectId);
+  const master = useMasterAudiobook(projectId);
+  const validate = useValidateAudiobook(projectId);
+  const update = useUpdateAudiobookProject(projectId);
+  const addPronunciation = useAddPronunciation();
+
+  const [acxResult, setAcxResult] = useState<ACXValidationResult | null>(null);
+
+  const chapters = useMemo(
+    () => [...(project?.chapters ?? [])].sort((a, b) => a.chapter_number - b.chapter_number),
+    [project?.chapters],
+  );
+  const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!selectedChapterId && chapters.length > 0) setSelectedChapterId(chapters[0].id);
+  }, [chapters, selectedChapterId]);
+  const selectedChapter = useMemo(
+    () => chapters.find((c) => c.id === selectedChapterId) ?? null,
+    [chapters, selectedChapterId],
   );
 
-  // Title editing
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(project.title);
-
-  // Playback state
+  // Playback
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [volume, setVolume] = useState(80);
   const [muted, setMuted] = useState(false);
-  const [playingSentenceIdx, setPlayingSentenceIdx] = useState(-1);
 
-  // Playback simulation timer
-  const playbackTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const selectedChapter = useMemo(
-    () => project.chapters.find((c) => c.id === selectedChapterId) ?? null,
-    [project.chapters, selectedChapterId]
-  );
-
-  // ------ Playback simulation ------
   useEffect(() => {
-    if (playbackTimerRef.current) {
-      clearInterval(playbackTimerRef.current);
-      playbackTimerRef.current = null;
-    }
-
-    if (isPlaying && selectedChapter) {
-      playbackTimerRef.current = setInterval(() => {
-        setCurrentTime((prev) => {
-          const next = prev + playbackSpeed;
-          if (next >= selectedChapter.duration) {
-            setIsPlaying(false);
-            return selectedChapter.duration;
-          }
-          return next;
-        });
-      }, 1000);
-    }
-
-    return () => {
-      if (playbackTimerRef.current) {
-        clearInterval(playbackTimerRef.current);
-      }
-    };
-  }, [isPlaying, selectedChapter, playbackSpeed]);
-
-  // Sentence highlighting sync
-  useEffect(() => {
-    if (!selectedChapter || !isPlaying || selectedChapter.duration <= 0) {
-      setPlayingSentenceIdx(-1);
-      return;
-    }
-    const sentences = selectedChapter.content
-      .split(/(?<=[.!?])\s+/)
-      .filter((s) => s.trim().length > 0);
-    const sentenceCount = sentences.length;
-    if (sentenceCount === 0) {
-      setPlayingSentenceIdx(-1);
-      return;
-    }
-    const progress = currentTime / selectedChapter.duration;
-    const idx = Math.min(Math.floor(progress * sentenceCount), sentenceCount - 1);
-    setPlayingSentenceIdx(idx);
-  }, [currentTime, selectedChapter, isPlaying]);
-
-  // Reset time when chapter changes
-  useEffect(() => {
-    setCurrentTime(0);
     setIsPlaying(false);
-    setPlayingSentenceIdx(-1);
-  }, [selectedChapterId]);
+    setCurrentTime(0);
+    setAudioDuration(selectedChapter?.duration_seconds ?? 0);
+  }, [selectedChapterId, selectedChapter?.duration_seconds]);
 
-  // ------ Handlers ------
-  const handleTitleClick = useCallback(() => {
-    setTitleDraft(project.title);
-    setEditingTitle(true);
-  }, [project.title]);
-
-  const handleTitleBlur = useCallback(() => {
-    setEditingTitle(false);
-    if (titleDraft.trim() && titleDraft !== project.title) {
-      setProject((prev) => ({ ...prev, title: titleDraft.trim() }));
-    }
-  }, [titleDraft, project.title]);
-
-  const handleGenerateAll = useCallback(() => {
-    // Trigger generation for all pending chapters
-    setProject((prev) => ({
-      ...prev,
-      status: "generating",
-      chapters: prev.chapters.map((ch) =>
-        ch.status === "pending" ? { ...ch, status: "generating" as ChapterStatus } : ch
-      ),
-    }));
-  }, []);
-
-  const handleMaster = useCallback(() => {
-    setProject((prev) => ({ ...prev, status: "mastering" }));
-  }, []);
-
-  const handleValidate = useCallback(() => {
-    // ACX validation would run here
-  }, []);
-
-  const handleGenerateChapter = useCallback((chapterId: string) => {
-    setProject((prev) => ({
-      ...prev,
-      chapters: prev.chapters.map((ch) =>
-        ch.id === chapterId ? { ...ch, status: "generating" as ChapterStatus } : ch
-      ),
-    }));
-  }, []);
-
-  const handleRegenerateChapter = useCallback((chapterId: string) => {
-    setProject((prev) => ({
-      ...prev,
-      chapters: prev.chapters.map((ch) =>
-        ch.id === chapterId
-          ? { ...ch, status: "generating" as ChapterStatus, duration: 0 }
-          : ch
-      ),
-    }));
-  }, []);
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.playbackRate = playbackSpeed;
+    el.volume = volume / 100;
+    el.muted = muted;
+  }, [playbackSpeed, volume, muted]);
 
   const handlePlayPause = useCallback(() => {
-    setIsPlaying((prev) => !prev);
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play().catch(() => setIsPlaying(false));
+    } else {
+      el.pause();
+    }
   }, []);
 
-  const handleSkipBack = useCallback(() => {
-    setCurrentTime((prev) => Math.max(0, prev - 10));
+  const handleSeek = useCallback((time: number) => {
+    if (audioRef.current) audioRef.current.currentTime = time;
+    setCurrentTime(time);
   }, []);
 
-  const handleSkipForward = useCallback(() => {
-    if (!selectedChapter) return;
-    setCurrentTime((prev) => Math.min(selectedChapter.duration, prev + 10));
-  }, [selectedChapter]);
+  // Highlight follows playback position proportionally (no per-sentence timings are recorded).
+  const playingSentenceIdx = useMemo(() => {
+    if (!selectedChapter || !isPlaying || audioDuration <= 0) return -1;
+    const count = splitSentences(selectedChapter.source_text ?? "").length;
+    if (count === 0) return -1;
+    return Math.min(Math.floor((currentTime / audioDuration) * count), count - 1);
+  }, [selectedChapter, isPlaying, currentTime, audioDuration]);
 
-  const handleNarratorChange = useCallback((voiceId: string) => {
-    setProject((prev) => ({ ...prev, narratorVoiceId: voiceId }));
-  }, []);
+  if (isLoading) {
+    return (
+      <div className="h-full flex" data-testid="studio-loading">
+        <Skeleton className="w-72 h-full shrink-0" />
+        <div className="flex-1 p-6 space-y-4">
+          <Skeleton className="h-8 w-64" />
+          <Skeleton className="h-[400px] w-full" />
+        </div>
+      </div>
+    );
+  }
 
-  const handleCharacterVoiceChange = useCallback((character: string, voiceId: string) => {
-    setProject((prev) => ({
-      ...prev,
-      characterVoices: prev.characterVoices.map((cv) =>
-        cv.character === character ? { ...cv, voiceId } : cv
-      ),
-    }));
-  }, []);
+  if (error || !project) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center gap-2 text-center px-4" data-testid="studio-error">
+        <AlertCircle className="h-10 w-10 text-destructive" />
+        <p className="text-sm text-muted-foreground">This audiobook project could not be loaded.</p>
+      </div>
+    );
+  }
 
-  const handleOutputFormatChange = useCallback((format: string) => {
-    setProject((prev) => ({ ...prev, outputFormat: format }));
-  }, []);
-
-  const handlePlatformChange = useCallback((platform: string) => {
-    setProject((prev) => ({ ...prev, platform }));
-  }, []);
-
-  const handleSampleRateChange = useCallback((rate: number) => {
-    setProject((prev) => ({ ...prev, sampleRate: rate }));
-  }, []);
-
-  // ------ Render ------
   return (
-    <div className="h-screen flex flex-col bg-background">
+    <div className="h-full flex flex-col bg-background">
       <TopBar
         project={project}
-        editingTitle={editingTitle}
-        titleDraft={titleDraft}
-        onTitleClick={handleTitleClick}
-        onTitleChange={setTitleDraft}
-        onTitleBlur={handleTitleBlur}
-        onGenerateAll={handleGenerateAll}
-        onMaster={handleMaster}
-        onValidate={handleValidate}
+        cost={cost}
+        onRename={(title) => update.mutate({ title })}
+        onGenerateAll={() => generateAll.mutate()}
+        onPause={() => pause.mutate()}
+        onResume={() => resume.mutate()}
+        onMaster={() => master.mutate()}
+        onValidate={() => validate.mutate(undefined, { onSuccess: (r) => setAcxResult(r) })}
+        busy={{
+          generateAll: generateAll.isPending,
+          pause: pause.isPending,
+          resume: resume.isPending,
+          master: master.isPending,
+          validate: validate.isPending,
+        }}
       />
 
+      {acxResult && <ACXResultBanner result={acxResult} onDismiss={() => setAcxResult(null)} />}
+
       <div className="flex-1 flex overflow-hidden">
-        <ChapterList
-          chapters={project.chapters}
-          selectedId={selectedChapterId}
-          onSelect={setSelectedChapterId}
-        />
+        <ChapterList chapters={chapters} selectedId={selectedChapterId} onSelect={setSelectedChapterId} />
 
         <ChapterContentPanel
           chapter={selectedChapter}
           playingSentenceIdx={playingSentenceIdx}
-          onGenerate={handleGenerateChapter}
-          onRegenerate={handleRegenerateChapter}
+          onGenerate={(id) => generateChapter.mutate({ chapter_id: id })}
+          onRegenerate={(id) => regenerateChapter.mutate({ chapter_id: id })}
+          onApprove={(id, approved) => approve.mutate({ chapter_id: id, approved })}
         />
 
         <SettingsPanel
           project={project}
           voices={voices}
-          onNarratorChange={handleNarratorChange}
-          onCharacterVoiceChange={handleCharacterVoiceChange}
-          onOutputFormatChange={handleOutputFormatChange}
-          onPlatformChange={handlePlatformChange}
-          onSampleRateChange={handleSampleRateChange}
+          voicesLoading={voicesLoading}
+          selectedChapter={selectedChapter}
+          onUpdate={(patch) => update.mutate(patch)}
+          onAddPronunciation={(word, phonetic) =>
+            addPronunciation.mutate({ word, phonetic, audiobook_project_id: projectId })
+          }
         />
       </div>
 
+      {selectedChapter?.audio_url && (
+        <audio
+          ref={audioRef}
+          src={selectedChapter.audio_url}
+          preload="metadata"
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => setIsPlaying(false)}
+          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) setAudioDuration(d);
+          }}
+          className="hidden"
+        />
+      )}
+
       <BottomPlayer
         chapter={selectedChapter}
+        audioRef={audioRef}
         isPlaying={isPlaying}
         currentTime={currentTime}
+        duration={audioDuration}
         speed={playbackSpeed}
         volume={volume}
         muted={muted}
         onPlayPause={handlePlayPause}
-        onSkipBack={handleSkipBack}
-        onSkipForward={handleSkipForward}
-        onSeek={setCurrentTime}
+        onSeek={handleSeek}
         onSpeedChange={setPlaybackSpeed}
         onVolumeChange={setVolume}
         onMuteToggle={() => setMuted((prev) => !prev)}

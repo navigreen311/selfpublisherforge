@@ -71,6 +71,9 @@ class ChapterSummary(BaseModel):
     status: str = "pending"
     duration_seconds: float = 0
     audio_url: str | None = None
+    source_text: str | None = None
+    quality_metrics: dict[str, Any] | None = None
+    review_notes: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -240,27 +243,41 @@ class MasteringStatusResponse(BaseModel):
 
 
 class ACXChapterResult(BaseModel):
-    """ACX validation result for a single chapter."""
+    """ACX validation result for a single chapter.
+
+    ``validated`` is False when the chapter's audio could not be measured (no
+    audio yet, or the file could not be read). Such a chapter never counts as
+    passed.
+    """
 
     chapter_id: str
     chapter_number: int
     passed: bool
+    validated: bool = True
+    status: str = Field("passed", description="passed | failed | no_audio | not_validated")
     issues: list[str] = []
 
 
 class ACXValidationSummary(BaseModel):
-    """Summary statistics for ACX validation."""
+    """Summary counts for ACX validation."""
 
     total: int
     passed: int
     failed: int
+    not_validated: int = 0
     specs: dict[str, str] = {}
 
 
 class ACXValidationResponse(BaseModel):
-    """Full ACX validation response for a project."""
+    """Overall ACX validation result.
+
+    ``passed`` is True only when every chapter was actually measured and met
+    every check. ``validated`` is False when at least one chapter could not be
+    measured; the project is then "not validated", never "passed".
+    """
 
     passed: bool
+    validated: bool = True
     chapters: list[ACXChapterResult]
     summary: ACXValidationSummary
 
@@ -379,3 +396,36 @@ class ProjectResumeResponse(BaseModel):
     project_id: UUID
     status: str
     message: str
+
+
+# Cost estimate
+
+
+class ChapterCostEstimate(BaseModel):
+    """Estimated narration length and cost for one chapter."""
+
+    chapter_id: UUID
+    chapter_number: int
+    word_count: int
+    estimated_minutes: float
+    cost_usd: float | None = None
+
+
+class CostEstimateResponse(BaseModel):
+    """Estimated narration length and TTS cost for a project.
+
+    ``total_cost_usd`` is null when the narrator voice has no per-minute price
+    (or no narrator is set); ``note`` then says why.
+    """
+
+    project_id: UUID
+    total_word_count: int
+    words_per_minute: int
+    estimated_duration_minutes: float
+    voice_id: UUID | None = None
+    voice_name: str | None = None
+    provider: str | None = None
+    cost_per_minute: float | None = None
+    total_cost_usd: float | None = None
+    per_chapter: list[ChapterCostEstimate] = []
+    note: str | None = None

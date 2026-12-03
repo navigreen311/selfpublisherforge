@@ -200,6 +200,71 @@ async def get_mastering_status(
 # ---------------------------------------------------------------------------
 
 
+def _local_audio_path(audio_url: str):
+    """Map a stored chapter audio URL to the local file the worker wrote.
+
+    Workers store ``s3://<local path>`` until real storage is wired (see
+    tasks/audiobook_tasks.py), so stripping the scheme gives the file the
+    worker produced. A plain path is used as is.
+    """
+    from pathlib import Path
+
+    prefix = "s3://"
+    return Path(audio_url[len(prefix) :] if audio_url.startswith(prefix) else audio_url)
+
+
+def _check_issue(check: dict) -> str:
+    name = check.get("name") or "Check"
+    if check.get("message"):
+        return str(check["message"])
+    actual, expected = check.get("actual"), check.get("expected")
+    if actual is not None or expected is not None:
+        return f"{name}: measured {actual}, ACX requires {expected}."
+    return f"{name} failed."
+
+
+def _measure_chapter(ch) -> dict:
+    """Validate one chapter's audio; never report a pass that was not measured."""
+    base = {"chapter_id": str(ch.id), "chapter_number": ch.chapter_number}
+
+    if not ch.audio_url:
+        return {
+            **base,
+            "passed": False,
+            "validated": False,
+            "status": "no_audio",
+            "issues": ["No audio file available for validation."],
+        }
+
+    try:
+        from app.services.voiceforge.audio_processor import AudioProcessor
+
+        audio_path = _local_audio_path(ch.audio_url)
+        if not audio_path.is_file():
+            raise FileNotFoundError(str(audio_path))
+        acx_result = AudioProcessor().validate_acx(audio_path)
+    except Exception as exc:  # any read/decode failure means "not measured"
+        logger.warning("ACX validation could not read audio for chapter %s: %s", ch.id, exc)
+        return {
+            **base,
+            "passed": False,
+            "validated": False,
+            "status": "not_validated",
+            "issues": ["Not validated: the chapter's audio file could not be read, so it was not measured."],
+        }
+
+    checks = getattr(acx_result, "checks", None) or []
+    issues = [_check_issue(c) for c in checks if not c.get("passed", False)]
+    passed = bool(acx_result.overall_pass) and not issues
+    return {
+        **base,
+        "passed": passed,
+        "validated": True,
+        "status": "passed" if passed else "failed",
+        "issues": issues,
+    }
+
+
 async def validate_acx(
     db: AsyncSession,
     project_id: UUID,
@@ -215,8 +280,10 @@ async def validate_acx(
         - Bit rate: 192 kbps MP3
         - Channels: mono
 
-    NOTE: If audio files aren't accessible locally, returns mock validation
-    results. TODO: integrate with storage service when configured.
+    A chapter whose audio is missing or cannot be read is reported as
+    ``validated: False`` / ``passed: False``. The project passes only when every
+    chapter was measured and met every check; otherwise ``passed`` is False and,
+    if anything went unmeasured, ``validated`` is False too.
     """
     await _get_project_or_404(db, project_id, org_id)
 
@@ -239,81 +306,32 @@ async def validate_acx(
             message="Project has no chapters to validate.",
         )
 
-    chapter_results = []
-    overall_pass = True
+    chapter_results = [_measure_chapter(ch) for ch in chapters]
 
-    for ch in chapters:
-        if not ch.audio_url:
-            chapter_results.append(
-                {
-                    "chapter_id": str(ch.id),
-                    "chapter_number": ch.chapter_number,
-                    "passed": False,
-                    "issues": ["No audio file available for validation."],
-                }
-            )
-            overall_pass = False
-            continue
-
-        # TODO: Download audio from storage when S3/storage service is configured.
-        # For now, attempt local validation; fall back to mock results if the file
-        # is not accessible locally (e.g. stored in S3).
-        try:
-            from pathlib import Path
-
-            from app.services.voiceforge.audio_processor import AudioProcessor
-
-            audio_path = Path(ch.audio_url.replace("s3://", "/tmp/"))  # noqa: S108  # stub: s3:// URL treated as a local path pending real S3 download
-            processor = AudioProcessor()
-            acx_result = processor.validate_acx(audio_path)
-
-            issues = [
-                check["message"]
-                for check in (acx_result.checks if hasattr(acx_result, "checks") else [])
-                if not check.get("passed", True)
-            ]
-            chapter_results.append(
-                {
-                    "chapter_id": str(ch.id),
-                    "chapter_number": ch.chapter_number,
-                    "passed": acx_result.overall_pass,
-                    "issues": issues,
-                }
-            )
-            if not acx_result.overall_pass:
-                overall_pass = False
-
-        except (FileNotFoundError, OSError):
-            # Audio file not accessible locally — return mock validation
-            chapter_results.append(
-                {
-                    "chapter_id": str(ch.id),
-                    "chapter_number": ch.chapter_number,
-                    "passed": True,
-                    "issues": [],
-                    "_mock": True,
-                    "_note": "Validation skipped — audio file not accessible locally.",
-                }
-            )
-
-    passed_count = sum(1 for r in chapter_results if r["passed"])
     total_count = len(chapter_results)
+    passed_count = sum(1 for r in chapter_results if r["passed"])
+    unmeasured = sum(1 for r in chapter_results if not r["validated"])
+    all_validated = unmeasured == 0
+    overall_pass = all_validated and passed_count == total_count
 
     logger.info(
-        "ACX validation complete: project=%s passed=%d/%d overall=%s",
+        "ACX validation complete: project=%s passed=%d/%d not_validated=%d overall=%s",
         project_id,
         passed_count,
         total_count,
+        unmeasured,
         overall_pass,
     )
 
     return {
         "passed": overall_pass,
+        "validated": all_validated,
         "chapters": chapter_results,
         "summary": {
             "total": total_count,
             "passed": passed_count,
-            "failed": total_count - passed_count,
+            "failed": total_count - passed_count - unmeasured,
+            "not_validated": unmeasured,
             "specs": {
                 "peak_db": "<= -3 dB",
                 "rms_db": "-23 to -18 dB",
