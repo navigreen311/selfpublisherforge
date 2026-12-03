@@ -6,14 +6,17 @@ import { useAnalyzeCompetitors } from "../hooks";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import type { CoverGenre } from "../types";
+import { useTranslations } from "@/hooks/use-translations";
 
 interface CompetitorCoversProps {
   genre?: CoverGenre;
 }
 
 export function CompetitorCovers({ genre }: CompetitorCoversProps) {
+  const t = useTranslations("cover-design");
   const [keywords, setKeywords] = useState("");
-  const [selectedGenre, setSelectedGenre] = useState<CoverGenre | undefined>(genre);
+  const [imageUrls, setImageUrls] = useState("");
+  const selectedGenre: CoverGenre = genre ?? "other";
   const { mutate: analyzeCompetitors, data: analysis, isPending } = useAnalyzeCompetitors();
 
   const handleAnalyze = () => {
@@ -21,7 +24,12 @@ export function CompetitorCovers({ genre }: CompetitorCoversProps) {
 
     analyzeCompetitors({
       niche_keywords: keywords.split(",").map(k => k.trim()).filter(Boolean),
-      genre: selectedGenre!,
+      genre: selectedGenre,
+      competitor_image_urls: imageUrls
+        .split("\n")
+        .map((u) => u.trim())
+        .filter(Boolean)
+        .slice(0, 20),
       max_results: 12,
     });
   };
@@ -33,7 +41,7 @@ export function CompetitorCovers({ genre }: CompetitorCoversProps) {
         <div className="flex flex-col sm:flex-row gap-4">
           <input
             type="text"
-            placeholder="Enter keywords (e.g., romantic suspense, dark fantasy)..."
+            placeholder={t("competitor.keywordsPlaceholder")}
             value={keywords}
             onChange={(e) => setKeywords(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && handleAnalyze()}
@@ -47,18 +55,30 @@ export function CompetitorCovers({ genre }: CompetitorCoversProps) {
             {isPending ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                Analyzing...
+                {t("competitor.analyzing")}
               </>
             ) : (
               <>
                 <Search className="h-4 w-4" />
-                Analyze
+                {t("competitor.analyze")}
               </>
             )}
           </Button>
         </div>
-        <p className="text-xs text-muted-foreground">
-          Analyze competitor covers to discover trending styles, colors, and design patterns in your genre.
+        <label className="block text-xs font-medium" htmlFor="competitor-image-urls">
+          {t("competitor.imageUrlsLabel")}
+        </label>
+        <textarea
+          id="competitor-image-urls"
+          rows={3}
+          placeholder={t("competitor.imageUrlsPlaceholder")}
+          value={imageUrls}
+          onChange={(e) => setImageUrls(e.target.value)}
+          className="w-full border rounded-lg px-4 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/50"
+        />
+        <p className="text-xs text-muted-foreground">{t("competitor.help")}</p>
+        <p className="text-xs text-muted-foreground" data-testid="vision-unavailable">
+          {t("competitor.visionUnavailable")}
         </p>
       </div>
 
@@ -81,7 +101,7 @@ export function CompetitorCovers({ genre }: CompetitorCoversProps) {
           {/* Summary insights */}
           {analysis.recommendations && analysis.recommendations.length > 0 && (
             <div className="p-4 border rounded-lg bg-muted/50">
-              <h3 className="font-semibold mb-2">Key Insights</h3>
+              <h3 className="font-semibold mb-2">{t("competitor.keyInsights")}</h3>
               <ul className="text-sm text-muted-foreground space-y-1">
                 {analysis.recommendations.map((rec, i) => (
                   <li key={i}>{rec}</li>
@@ -94,7 +114,7 @@ export function CompetitorCovers({ genre }: CompetitorCoversProps) {
           {analysis.analyses && analysis.analyses.length > 0 ? (
             <>
               <p className="text-sm text-muted-foreground">
-                {analysis.analyses.length} competitor cover{analysis.analyses.length !== 1 ? "s" : ""} analyzed
+                {t("competitor.analyzed", { count: analysis.analyses.length })}
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
                 {analysis.analyses.map((cover, index) => (
@@ -118,13 +138,13 @@ export function CompetitorCovers({ genre }: CompetitorCoversProps) {
                     <div className="p-3 space-y-2">
                       {cover.overall_mood && (
                         <div>
-                          <p className="text-xs font-semibold">Mood</p>
+                          <p className="text-xs font-semibold">{t("competitor.mood")}</p>
                           <p className="text-xs text-muted-foreground">{cover.overall_mood}</p>
                         </div>
                       )}
                       {cover.dominant_colors && cover.dominant_colors.length > 0 && (
                         <div>
-                          <p className="text-xs font-semibold mb-1">Colors</p>
+                          <p className="text-xs font-semibold mb-1">{t("competitor.colors")}</p>
                           <div className="flex gap-1">
                             {cover.dominant_colors.slice(0, 5).map((color, i) => (
                               <div
@@ -137,14 +157,27 @@ export function CompetitorCovers({ genre }: CompetitorCoversProps) {
                           </div>
                         </div>
                       )}
-                      {cover.effectiveness_score !== null && cover.effectiveness_score !== undefined && (
-                        <div>
-                          <p className="text-xs font-semibold">Score</p>
+                      {/* Needs a vision model: shown as unavailable, never invented. */}
+                      {(
+                        [
+                          ["competitor.typography", cover.font_style],
+                          ["competitor.layout", cover.text_placement],
+                          ["competitor.imageryStyle", cover.imagery_style],
+                          [
+                            "competitor.score",
+                            cover.effectiveness_score === null || cover.effectiveness_score === undefined
+                              ? null
+                              : `${cover.effectiveness_score}/10`,
+                          ],
+                        ] as const
+                      ).map(([label, value]) => (
+                        <div key={label}>
+                          <p className="text-xs font-semibold">{t(label)}</p>
                           <p className="text-xs text-muted-foreground">
-                            {Math.round(cover.effectiveness_score * 100)}%
+                            {value ?? t("competitor.unavailable")}
                           </p>
                         </div>
-                      )}
+                      ))}
                     </div>
                   </div>
                 ))}
@@ -152,7 +185,7 @@ export function CompetitorCovers({ genre }: CompetitorCoversProps) {
             </>
           ) : (
             <div className="text-center py-12">
-              <p className="text-muted-foreground">No competitor covers found.</p>
+              <p className="text-muted-foreground">{t("competitor.noCovers")}</p>
             </div>
           )}
         </div>
@@ -162,9 +195,7 @@ export function CompetitorCovers({ genre }: CompetitorCoversProps) {
       {!isPending && !analysis && (
         <div className="text-center py-12">
           <Search className="h-12 w-12 mx-auto text-muted-foreground/50 mb-4" />
-          <p className="text-muted-foreground">
-            Enter keywords to analyze competitor covers in your niche.
-          </p>
+          <p className="text-muted-foreground">{t("competitor.empty")}</p>
         </div>
       )}
     </div>

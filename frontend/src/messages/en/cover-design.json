@@ -14,12 +14,11 @@
   },
   "generator": {
     "title": "Cover Generator",
-    "subtitle": "Generate custom book covers with AI",
+    "subtitle": "Subtitle",
     "aiGenerator": "AI Generator",
     "templates": "Templates",
     "linkToProject": "Link to Project",
     "bookTitle": "Book Title",
-    "subtitle": "Subtitle",
     "authorName": "Author Name",
     "genre": "Genre",
     "mood": "Mood",
@@ -66,7 +65,11 @@
     "font": "Font",
     "size": "Size",
     "color": "Color",
-    "position": "Position"
+    "position": "Position",
+    "saving": "Saving...",
+    "saved": "Saved",
+    "saveFailed": "Save failed",
+    "exportFailed": "Export failed"
   },
   "abTest": {
     "title": "A/B Test",
@@ -105,5 +108,25 @@
     "aiGenerator": "AI Generator",
     "templates": "Templates",
     "templatesDescription": "Browse and select from our professionally designed templates. You can customize them after selection."
+  },
+  "competitor": {
+    "keywordsPlaceholder": "Enter keywords (e.g., romantic suspense, dark fantasy)...",
+    "imageUrlsLabel": "Competitor cover image URLs (one per line)",
+    "imageUrlsPlaceholder": "https://example.com/cover.jpg",
+    "analyze": "Analyze",
+    "analyzing": "Analyzing...",
+    "help": "Paste the image URLs of competitor covers to measure their colours, brightness and mood.",
+    "visionUnavailable": "Typography, layout and imagery-style analysis needs a vision model and is not available yet.",
+    "keyInsights": "Key Insights",
+    "mood": "Mood",
+    "colors": "Colors",
+    "score": "Score",
+    "typography": "Typography",
+    "layout": "Layout",
+    "imageryStyle": "Imagery style",
+    "unavailable": "Unavailable",
+    "analyzed": "{count, plural, one {# competitor cover analyzed} other {# competitor covers analyzed}}",
+    "noCovers": "No competitor covers analyzed. Add image URLs to analyze specific covers.",
+    "empty": "Enter keywords to analyze competitor covers in your niche."
   }
 }
