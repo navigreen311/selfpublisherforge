@@ -11,8 +11,12 @@ a multi-stage pipeline:
 6. Voice Command Extraction — "new paragraph" → actual break
 7. Style Refinement — Style Cloning Engine to match author's voice
 
-Stages 1-6 are handled by a single LLM call (with regex fallback).
-Stage 7 optionally applies a Style Cloning profile.
+Stages 1-6 are handled by a single LLM call through the shared provider
+factory (``llm_orchestration.factory.generate_text``). With no provider
+configured (or if generation fails) the pipeline falls back to a regex cleanup
+and says so in ``RefinedText.method`` / ``fallback_reason``.
+Stage 7 optionally applies a style rewrite, also through the factory; when it
+cannot run, the text is left unstyled and ``style_applied`` is False.
 """
 
 from __future__ import annotations
@@ -21,7 +25,10 @@ import difflib
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
+
+if TYPE_CHECKING:
+    from app.modules.llm_orchestration.service import LLMOrchestrationService
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +53,24 @@ class RefinedText:
     diff: list[DiffSegment] = field(default_factory=list)
     style_match_score: float | None = None
     changes_summary: dict = field(default_factory=dict)
+    # "llm" when an LLM provider did the cleanup, "regex_fallback" otherwise.
+    method: str = "llm"
+    # Why the regex fallback was used (None when method == "llm").
+    fallback_reason: str | None = None
+    style_applied: bool = False
+
+
+METHOD_LLM = "llm"
+METHOD_REGEX_FALLBACK = "regex_fallback"
+
+FALLBACK_NOT_CONFIGURED = (
+    "AI refinement is not configured on this server (no LLM API key), so only basic cleanup was applied: "
+    "filler words, repeated words and spoken punctuation."
+)
+FALLBACK_GENERATION_FAILED = (
+    "AI refinement failed for this request, so only basic cleanup was applied: "
+    "filler words, repeated words and spoken punctuation."
+)
 
 
 class DictationRefiner:
@@ -70,20 +95,23 @@ class DictationRefiner:
         "basically",
     ]
 
+    def __init__(self, service: LLMOrchestrationService | None = None) -> None:
+        # None -> the factory builds a service from the configured API keys on
+        # each call. Tests pass a service with fake providers.
+        self._service = service
+
     async def refine_transcript(
         self,
         raw_text: str,
         style_profile_id: str | None = None,
     ) -> RefinedText:
-        """Full refinement pipeline: clean up → structure → optionally style-match."""
-        # Stage 1-6: Use Claude for intelligent cleanup
-        cleaned = await self._claude_cleanup(raw_text)
+        """Full refinement pipeline: clean up -> structure -> optionally style-match."""
+        cleaned, method, fallback_reason = await self._llm_cleanup(raw_text)
 
-        # Stage 7: Optional style refinement
-        if style_profile_id:
-            styled = await self.apply_style(cleaned, style_profile_id)
-        else:
-            styled = cleaned
+        style_applied = False
+        styled = cleaned
+        if style_profile_id and method == METHOD_LLM:
+            styled, style_applied = await self._apply_style(cleaned, style_profile_id)
 
         diff = self.diff_highlight(raw_text, styled)
 
@@ -91,13 +119,35 @@ class DictationRefiner:
             raw_text=raw_text,
             refined_text=styled,
             diff=diff,
-            style_match_score=0.85 if style_profile_id else None,
+            # No style-match measurement exists; never report a made-up score.
+            style_match_score=None,
             changes_summary=self._summarize_changes(raw_text, styled),
+            method=method,
+            fallback_reason=fallback_reason,
+            style_applied=style_applied,
         )
 
-    async def _claude_cleanup(self, raw_text: str) -> str:
-        """Use Claude to restore punctuation, fix capitalization, remove
-        fillers, and structure paragraphs (stages 1-6)."""
+    async def _generate(self, prompt: str, task_type, max_tokens: int) -> str:
+        from app.modules.llm_orchestration.factory import generate_text
+
+        return await generate_text(
+            prompt,
+            task_type=task_type,
+            max_tokens=max_tokens,
+            service=self._service,
+        )
+
+    async def _llm_cleanup(self, raw_text: str) -> tuple[str, str, str | None]:
+        """Stages 1-6 through the LLM factory; regex fallback when it cannot run.
+
+        Returns ``(text, method, fallback_reason)``.
+        """
+        from app.modules.llm_orchestration.factory import (
+            LLMGenerationFailedError,
+            LLMProviderNotConfiguredError,
+        )
+        from app.modules.llm_orchestration.schemas import TaskTypeEnum
+
         prompt = (
             "You are a transcription editor. Clean up this raw speech-to-text "
             "dictation:\n\n"
@@ -106,36 +156,26 @@ class DictationRefiner:
             "3. Remove filler words (um, uh, like, you know, etc.) and false starts\n"
             "4. Split into proper sentences\n"
             "5. Group into logical paragraphs\n"
-            '6. Convert spoken voice commands: "new paragraph" → paragraph break, '
-            '"period" → "."\n'
+            '6. Convert spoken voice commands: "new paragraph" -> paragraph break, '
+            '"period" -> "."\n'
             "7. Preserve the original meaning and content exactly\n\n"
             f"Raw dictation:\n{raw_text}\n\n"
             "Return ONLY the cleaned text, no explanation."
         )
 
         try:
-            from app.modules.llm_orchestration.orchestrator import (
-                GenerationOptions,
-                LLMOrchestrator,
+            text = await self._generate(
+                prompt,
+                TaskTypeEnum.QUICK_EDITS_GRAMMAR,
+                max(len(raw_text) * 2, 1024),
             )
-
-            orchestrator = LLMOrchestrator()
-            result = await orchestrator.generate(
-                task_type="quick_edits_grammar",
-                prompt=prompt,
-                options=GenerationOptions(
-                    max_tokens=max(len(raw_text) * 2, 1024),
-                    temperature=0.3,
-                    skip_quality_check=True,
-                ),
-            )
-            if result.succeeded:
-                return result.content
-            logger.warning("Claude cleanup returned empty, using regex fallback")
-            return self._regex_cleanup(raw_text)
-        except Exception as e:
-            logger.warning("Claude cleanup failed, using regex fallback: %s", e)
-            return self._regex_cleanup(raw_text)
+            return text.strip(), METHOD_LLM, None
+        except LLMProviderNotConfiguredError:
+            logger.info("Dictation refinement: no LLM provider configured, using regex fallback")
+            return self._regex_cleanup(raw_text), METHOD_REGEX_FALLBACK, FALLBACK_NOT_CONFIGURED
+        except LLMGenerationFailedError as e:
+            logger.warning("Dictation refinement: LLM generation failed, using regex fallback: %s", e)
+            return self._regex_cleanup(raw_text), METHOD_REGEX_FALLBACK, FALLBACK_GENERATION_FAILED
 
     def _regex_cleanup(self, text: str) -> str:
         """Fallback regex-based cleanup when LLM is unavailable."""
@@ -202,39 +242,37 @@ class DictationRefiner:
             paragraphs.append(" ".join(current))
         return "\n\n".join(paragraphs)
 
-    async def apply_style(self, text: str, style_profile_id: str) -> str:
-        """Apply Style Cloning Engine to match author's voice (stage 7)."""
-        try:
-            from app.modules.llm_orchestration.orchestrator import (
-                GenerationOptions,
-                LLMOrchestrator,
-            )
+    async def _apply_style(self, text: str, style_profile_id: str) -> tuple[str, bool]:
+        """Stage 7 through the LLM factory. Returns ``(text, applied)``."""
+        from app.modules.llm_orchestration.factory import (
+            LLMGenerationFailedError,
+            LLMProviderNotConfiguredError,
+        )
+        from app.modules.llm_orchestration.schemas import TaskTypeEnum
 
-            orchestrator = LLMOrchestrator()
-            prompt = (
-                "You are a style editor. Rewrite the following text to match the "
-                f"author's voice profile (profile ID: {style_profile_id}). "
-                "Preserve all factual content and meaning. Only adjust tone, "
-                "sentence structure, and word choice to match the target style.\n\n"
-                f"Text:\n{text}\n\n"
-                "Return ONLY the styled text, no explanation."
+        prompt = (
+            "You are a style editor. Rewrite the following text to match the "
+            f"author's voice profile (profile ID: {style_profile_id}). "
+            "Preserve all factual content and meaning. Only adjust tone, "
+            "sentence structure, and word choice to match the target style.\n\n"
+            f"Text:\n{text}\n\n"
+            "Return ONLY the styled text, no explanation."
+        )
+        try:
+            styled = await self._generate(
+                prompt,
+                TaskTypeEnum.STYLE_FINGERPRINTING,
+                max(len(text) * 2, 1024),
             )
-            result = await orchestrator.generate(
-                task_type="style_fingerprinting",
-                prompt=prompt,
-                options=GenerationOptions(
-                    max_tokens=max(len(text) * 2, 1024),
-                    temperature=0.4,
-                    skip_quality_check=True,
-                ),
-            )
-            if result.succeeded:
-                return result.content
-            logger.warning("Style application returned empty, keeping original")
-            return text
-        except Exception as e:
-            logger.warning("Style application failed: %s", e)
-            return text
+            return styled.strip(), True
+        except (LLMProviderNotConfiguredError, LLMGenerationFailedError) as e:
+            logger.warning("Style application unavailable, keeping unstyled text: %s", e)
+            return text, False
+
+    async def apply_style(self, text: str, style_profile_id: str) -> str:
+        """Apply a style rewrite (stage 7); returns the text unchanged if it cannot run."""
+        styled, _applied = await self._apply_style(text, style_profile_id)
+        return styled
 
     def diff_highlight(self, raw_text: str, refined_text: str) -> list[DiffSegment]:
         """Generate diff segments between raw and refined text."""

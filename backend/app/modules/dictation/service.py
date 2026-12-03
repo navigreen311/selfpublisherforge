@@ -297,6 +297,7 @@ async def refine_session(
         original_length=len(raw.split()),
         refined_length=len(refined_text.split()),
         style_profile_id=request.style_profile_id,
+        **_method_fields(refined),
     )
 
 
@@ -315,7 +316,21 @@ async def refine_text(request: RefineTextRequest) -> RefineResponse:
         original_length=len(request.text.split()),
         refined_length=len(refined.refined_text.split()),
         style_profile_id=request.style_profile_id,
+        **_method_fields(refined),
     )
+
+
+def _method_fields(refined) -> dict:
+    """How the text was refined, so the response never passes regex cleanup off as AI."""
+    method = getattr(refined, "method", "llm")
+    if not isinstance(method, str):
+        method = "llm"
+    return {
+        "refinement_method": method,
+        "ai_refined": method == "llm",
+        "style_applied": bool(getattr(refined, "style_applied", False)),
+        "notice": getattr(refined, "fallback_reason", None) if method != "llm" else None,
+    }
 
 
 # ---------------------------------------------------------------------------

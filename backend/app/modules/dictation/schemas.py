@@ -131,6 +131,13 @@ class RefineResponse(BaseModel):
     original_length: int
     refined_length: int
     style_profile_id: UUID | None = None
+    # "llm" when an AI provider refined the text; "regex_fallback" when only the
+    # basic rule-based cleanup ran (no provider configured, or it failed).
+    refinement_method: str = "llm"
+    ai_refined: bool = True
+    style_applied: bool = False
+    # Human-readable explanation when the fallback was used.
+    notice: str | None = None
 
 
 class CommandResponse(BaseModel):
