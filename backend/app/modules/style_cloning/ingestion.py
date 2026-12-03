@@ -28,12 +28,69 @@ class SegmentedText:
 # Sentence-splitting helpers
 # ---------------------------------------------------------------------------
 
-_SENTENCE_END = re.compile(
-    r"(?<=[.!?])"  # after sentence-ending punctuation
-    r'(?:\s*["\u201D])?'  # optional closing quote
-    r"\s+"  # whitespace
-    r'(?=[A-Z\u201C"])',  # next sentence starts with upper-case or opening quote
-)
+_SENTENCE_PUNCT = frozenset(".!?")
+_CLOSING_QUOTES = frozenset('"\u201d')
+_SENTENCE_STARTS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZ\u201c"')
+
+
+def _skip_space(text: str, pos: int) -> int:
+    """Return the index of the first non-whitespace character at or after *pos*."""
+    n = len(text)
+    while pos < n and text[pos].isspace():
+        pos += 1
+    return pos
+
+
+def _split_rough_sentences(text: str) -> list[str]:
+    """Split *text* at sentence boundaries.
+
+    A boundary follows sentence-ending punctuation (``.``, ``!``, ``?``) and is
+    made of an optional closing quote (with optional whitespace before it) and
+    then whitespace, followed by an upper-case ASCII letter or an opening
+    quote.  The boundary itself (whitespace and closing quote) is dropped.
+
+    This is a linear-time, regex-free equivalent of ``re.split`` with::
+
+        (?<=[.!?])(?:\\s*["\\u201D])?\\s+(?=[A-Z\\u201C"])
+
+    which CodeQL flagged as polynomial on long whitespace runs
+    (py/polynomial-redos).  Each whitespace run is scanned at most twice: from
+    the punctuation before it and from the one before a closing quote.
+    """
+    pieces: list[str] = []
+    n = len(text)
+    piece_start = 0
+    i = 0
+    while i < n:
+        if text[i] not in _SENTENCE_PUNCT:
+            i += 1
+            continue
+        boundary_start = i + 1
+        after_space = _skip_space(text, boundary_start)
+        boundary_end = -1
+        # Preferred branch: optional whitespace, closing quote, whitespace.
+        if after_space < n and text[after_space] in _CLOSING_QUOTES:
+            after_quote = after_space + 1
+            next_start = _skip_space(text, after_quote)
+            if next_start > after_quote and next_start < n and text[next_start] in _SENTENCE_STARTS:
+                boundary_end = next_start
+        # Fallback branch: whitespace only.
+        if (
+            boundary_end == -1
+            and after_space > boundary_start
+            and after_space < n
+            and text[after_space] in _SENTENCE_STARTS
+        ):
+            boundary_end = after_space
+        if boundary_end == -1:
+            i += 1
+            continue
+        pieces.append(text[piece_start:boundary_start])
+        piece_start = boundary_end
+        i = boundary_end
+    pieces.append(text[piece_start:])
+    return pieces
+
 
 _ABBREVIATIONS = frozenset(
     [
@@ -65,8 +122,8 @@ _ABBREVIATIONS = frozenset(
 
 
 def _split_sentences(text: str) -> list[str]:
-    """Split text into sentences using regex heuristics."""
-    rough = _SENTENCE_END.split(text)
+    """Split text into sentences using punctuation heuristics."""
+    rough = _split_rough_sentences(text)
     sentences: list[str] = []
     carry = ""
     for chunk in rough:
@@ -75,7 +132,9 @@ def _split_sentences(text: str) -> list[str]:
             continue
         combined = f"{carry} {chunk}".strip() if carry else chunk
         # If the chunk ends with an abbreviation, don't finalize yet
-        last_word = combined.rstrip(".!?").rsplit(None, 1)[-1].lower().rstrip(".")
+        # (A chunk of bare punctuation, e.g. "...", has no words at all.)
+        words = combined.rstrip(".!?").rsplit(None, 1)
+        last_word = words[-1].lower().rstrip(".") if words else ""
         if last_word in _ABBREVIATIONS and not chunk.endswith(("!", "?")):
             carry = combined
         else:
