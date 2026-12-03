@@ -23,11 +23,17 @@ class TaskType(str, Enum):
 
 
 class ModelID(str, Enum):
-    """Canonical model identifiers used across the orchestration layer."""
+    """Canonical model identifiers used across the orchestration layer.
 
-    CLAUDE_OPUS = "claude-opus-4-20250514"
-    CLAUDE_SONNET = "claude-sonnet-4-5-20250929"
-    CLAUDE_HAIKU = "claude-haiku-3-5-20241022"
+    The Claude IDs are the current-generation aliases (no date suffix).
+    The previous dated IDs (``claude-opus-4-20250514``,
+    ``claude-sonnet-4-5-20250929``, ``claude-haiku-3-5-20241022``) are
+    retired or retiring, so a registered provider would fail on every call.
+    """
+
+    CLAUDE_OPUS = "claude-opus-5-5"
+    CLAUDE_SONNET = "claude-sonnet-5-5"
+    CLAUDE_HAIKU = "claude-haiku-5-5"
     GPT_4 = "gpt-4o"
     GPT_4_MINI = "gpt-4o-mini"
 

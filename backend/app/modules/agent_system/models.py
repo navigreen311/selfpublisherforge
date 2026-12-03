@@ -255,6 +255,9 @@ class AgentTask(Base):
     rating: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
     applied_to: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)
+    # Id of the Celery message that will run this task, set when it is
+    # enqueued, so the emergency stop can revoke it (migration 028).
+    celery_task_id: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)
 
     __table_args__ = (
         Index("idx_agent_tasks_agent", "agent_id", "status"),
@@ -316,6 +319,8 @@ class AgentWorkflow(Base):
     # to the type checker and to `alembic check`.
     trigger_conditions: Mapped[dict | None] = mapped_column(JSONB, nullable=True, default=None)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # Id of the Celery message that will run this workflow (migration 028).
+    celery_task_id: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)
 
     __table_args__ = (
         Index("ix_agent_workflows_active", "active"),
@@ -447,4 +452,35 @@ class AuditTrail(Base):
         Index("ix_audit_trail_resource_id", "resource_id"),
         Index("ix_audit_trail_resource_type", "resource_type"),
         Index("ix_audit_trail_timestamp_brin", "timestamp", postgresql_using="brin"),
+    )
+
+
+class AgentOrgControl(Base):
+    """Per-organization kill switch for the agent system.
+
+    One row per organization, created the first time that organization hits
+    the emergency stop. While ``emergency_stop_active`` is true, running work
+    for the org cancels itself at its next checkpoint and no new task or
+    workflow can be created; only an explicit resume clears it. A missing row
+    means "never stopped".
+    """
+
+    __tablename__ = "agent_org_controls"
+
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    emergency_stop_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stopped_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    resumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resumed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

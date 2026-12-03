@@ -147,7 +147,7 @@ class TestCreateABTest:
         result = await service.create_ab_test(request, ORG_ID, db_session)
 
         # Verify the record was created and can be retrieved.
-        fetched = await service.get_ab_test(result.id, db_session)
+        fetched = await service.get_ab_test(result.id, db_session, org_id=ORG_ID)
         assert fetched is not None
         assert fetched.id == result.id
 
@@ -164,7 +164,7 @@ class TestGetABTest:
     async def test_returns_existing_test(self, db_session):
         """get_ab_test should return a response for an existing test."""
         ab = await _seed_ab_test(db_session, name="Retrieve Me")
-        result = await service.get_ab_test(ab.id, db_session)
+        result = await service.get_ab_test(ab.id, db_session, org_id=ORG_ID)
 
         assert result is not None
         assert result.id == ab.id
@@ -175,7 +175,7 @@ class TestGetABTest:
         """get_ab_test for a missing ID should raise NotFoundError."""
         missing_id = uuid.uuid4()
         with pytest.raises(NotFoundError):
-            await service.get_ab_test(missing_id, db_session)
+            await service.get_ab_test(missing_id, db_session, org_id=ORG_ID)
 
     @pytest.mark.asyncio
     async def test_raises_not_found_for_soft_deleted(self, db_session):
@@ -186,7 +186,7 @@ class TestGetABTest:
         await db_session.flush()
 
         with pytest.raises(NotFoundError):
-            await service.get_ab_test(ab.id, db_session)
+            await service.get_ab_test(ab.id, db_session, org_id=ORG_ID)
 
 
 # ===========================================================================
@@ -268,7 +268,7 @@ class TestStartABTest:
     async def test_start_test(self, db_session):
         """Starting a draft test should set status to 'running' and record started_at."""
         ab = await _seed_ab_test(db_session, status=ABTestStatus.DRAFT.value)
-        result = await service.start_ab_test(ab.id, db_session)
+        result = await service.start_ab_test(ab.id, db_session, org_id=ORG_ID)
 
         assert result.status == ABTestStatus.RUNNING
         assert result.started_at is not None
@@ -277,7 +277,7 @@ class TestStartABTest:
     async def test_start_raises_not_found_for_missing(self, db_session):
         """Starting a non-existent test should raise NotFoundError."""
         with pytest.raises(NotFoundError):
-            await service.start_ab_test(uuid.uuid4(), db_session)
+            await service.start_ab_test(uuid.uuid4(), db_session, org_id=ORG_ID)
 
     @pytest.mark.asyncio
     async def test_start_raises_not_found_for_soft_deleted(self, db_session):
@@ -287,7 +287,7 @@ class TestStartABTest:
         await db_session.flush()
 
         with pytest.raises(NotFoundError):
-            await service.start_ab_test(ab.id, db_session)
+            await service.start_ab_test(ab.id, db_session, org_id=ORG_ID)
 
     @pytest.mark.asyncio
     async def test_start_raises_validation_for_completed(self, db_session):
@@ -298,7 +298,7 @@ class TestStartABTest:
             completed_at=datetime.now(UTC),
         )
         with pytest.raises(ValidationError):
-            await service.start_ab_test(ab.id, db_session)
+            await service.start_ab_test(ab.id, db_session, org_id=ORG_ID)
 
 
 # ===========================================================================
@@ -314,7 +314,7 @@ class TestUpdateABTest:
         """Updating a draft test name should persist."""
         ab = await _seed_ab_test(db_session, name="Old Name")
         update_req = ABTestUpdateRequest(name="New Name")
-        result = await service.update_ab_test(ab.id, update_req, db_session)
+        result = await service.update_ab_test(ab.id, update_req, db_session, org_id=ORG_ID)
 
         assert result.name == "New Name"
 
@@ -326,14 +326,14 @@ class TestUpdateABTest:
             variant_a="New content that should be rejected by validation rules.",
         )
         with pytest.raises(ValidationError):
-            await service.update_ab_test(ab.id, update_req, db_session)
+            await service.update_ab_test(ab.id, update_req, db_session, org_id=ORG_ID)
 
     @pytest.mark.asyncio
     async def test_status_transition_draft_to_running(self, db_session):
         """Transitioning draft -> running via update should succeed."""
         ab = await _seed_ab_test(db_session, status=ABTestStatus.DRAFT.value)
         update_req = ABTestUpdateRequest(status=ABTestStatus.RUNNING)
-        result = await service.update_ab_test(ab.id, update_req, db_session)
+        result = await service.update_ab_test(ab.id, update_req, db_session, org_id=ORG_ID)
 
         assert result.status == ABTestStatus.RUNNING
         assert result.started_at is not None
@@ -348,7 +348,7 @@ class TestUpdateABTest:
         )
         update_req = ABTestUpdateRequest(status=ABTestStatus.DRAFT)
         with pytest.raises(ValidationError):
-            await service.update_ab_test(ab.id, update_req, db_session)
+            await service.update_ab_test(ab.id, update_req, db_session, org_id=ORG_ID)
 
 
 # ===========================================================================
@@ -370,7 +370,7 @@ class TestGetTestResults:
             variant_b_impressions=1000,
             variant_b_clicks=75,
         )
-        result = await service.get_ab_test(ab.id, db_session)
+        result = await service.get_ab_test(ab.id, db_session, org_id=ORG_ID)
 
         assert result.variant_a.click_through_rate == 5.0  # 50/1000 * 100
         assert result.variant_b.click_through_rate == 7.5  # 75/1000 * 100
@@ -387,7 +387,7 @@ class TestGetTestResults:
             variant_b_clicks=50,  # 10% CTR
             completed_at=datetime.now(UTC),
         )
-        result = await service.get_ab_test(ab.id, db_session)
+        result = await service.get_ab_test(ab.id, db_session, org_id=ORG_ID)
 
         assert result.winner == "B"
         assert result.confidence is not None
@@ -405,7 +405,7 @@ class TestGetTestResults:
             variant_b_clicks=25,  # 5% CTR
             completed_at=datetime.now(UTC),
         )
-        result = await service.get_ab_test(ab.id, db_session)
+        result = await service.get_ab_test(ab.id, db_session, org_id=ORG_ID)
 
         assert result.winner == "A"
 
@@ -421,7 +421,7 @@ class TestGetTestResults:
             variant_b_clicks=10,
             completed_at=datetime.now(UTC),
         )
-        result = await service.get_ab_test(ab.id, db_session)
+        result = await service.get_ab_test(ab.id, db_session, org_id=ORG_ID)
 
         assert result.winner == "tie"
 
@@ -436,7 +436,7 @@ class TestGetTestResults:
             variant_b_impressions=500,
             variant_b_clicks=50,
         )
-        result = await service.get_ab_test(ab.id, db_session)
+        result = await service.get_ab_test(ab.id, db_session, org_id=ORG_ID)
 
         assert result.winner is None
         assert result.confidence is None
@@ -453,7 +453,7 @@ class TestGetTestResults:
             variant_b_clicks=0,
             completed_at=datetime.now(UTC),
         )
-        result = await service.get_ab_test(ab.id, db_session)
+        result = await service.get_ab_test(ab.id, db_session, org_id=ORG_ID)
 
         assert result.variant_a.click_through_rate == 0.0
         assert result.variant_b.click_through_rate == 0.0
@@ -473,7 +473,7 @@ class TestGetTestResults:
             variant_b_clicks=15,
             completed_at=datetime.now(UTC),
         )
-        result_small = await service.get_ab_test(ab_small.id, db_session)
+        result_small = await service.get_ab_test(ab_small.id, db_session, org_id=ORG_ID)
 
         # Large sample: 5000 vs 5000, same proportional difference
         ab_large = await _seed_ab_test(
@@ -485,7 +485,7 @@ class TestGetTestResults:
             variant_b_clicks=1500,
             completed_at=datetime.now(UTC),
         )
-        result_large = await service.get_ab_test(ab_large.id, db_session)
+        result_large = await service.get_ab_test(ab_large.id, db_session, org_id=ORG_ID)
 
         assert result_small.confidence is not None
         assert result_large.confidence is not None
@@ -503,7 +503,7 @@ class TestGetTestResults:
             variant_b_clicks=5_000,
             completed_at=datetime.now(UTC),
         )
-        result = await service.get_ab_test(ab.id, db_session)
+        result = await service.get_ab_test(ab.id, db_session, org_id=ORG_ID)
 
         assert result.confidence is not None
         assert result.confidence <= 100.0
@@ -543,7 +543,7 @@ class TestGetDetailedResults:
         with _patch("app.modules.product_page_lab.service.datetime") as mock_dt:
             mock_dt.now.return_value = now_utc.replace(tzinfo=None)
             mock_dt.side_effect = lambda *a, **kw: datetime(*a, **kw)
-            result = await service.get_test_results(ab.id, db_session)
+            result = await service.get_test_results(ab.id, db_session, org_id=ORG_ID)
 
         assert isinstance(result, ABTestResultsResponse)
         assert result.test_id == ab.id
@@ -565,7 +565,7 @@ class TestGetDetailedResults:
             variant_b_clicks=5,
             completed_at=datetime.now(UTC),
         )
-        result = await service.get_test_results(ab.id, db_session)
+        result = await service.get_test_results(ab.id, db_session, org_id=ORG_ID)
 
         assert result.sample_size_sufficient is False
 
@@ -573,7 +573,7 @@ class TestGetDetailedResults:
     async def test_raises_not_found_for_missing(self, db_session):
         """get_test_results for a missing test should raise NotFoundError."""
         with pytest.raises(NotFoundError):
-            await service.get_test_results(uuid.uuid4(), db_session)
+            await service.get_test_results(uuid.uuid4(), db_session, org_id=ORG_ID)
 
 
 # ===========================================================================
@@ -711,7 +711,7 @@ class TestAnalyzeListing:
         await db_session.flush()
 
         request = ListingAnalyzeRequest(url="https://www.amazon.com/dp/B09V2KKG1D")
-        result = await service.analyze_amazon_listing(request, db_session)
+        result = await service.analyze_amazon_listing(request, db_session, org_id=ORG_ID)
 
         assert result.asin == "B09V2KKG1D"
 
@@ -835,7 +835,7 @@ class TestGetConversionScores:
     async def test_returns_zero_scores_with_no_tests(self, db_session):
         """get_conversion_scores with no A/B tests should return zero overall."""
         book_id = uuid.uuid4()
-        result = await service.get_conversion_scores(book_id, db_session)
+        result = await service.get_conversion_scores(book_id, db_session, org_id=ORG_ID)
 
         assert result.book_id == book_id
         assert result.overall_score == 0.0
@@ -856,7 +856,7 @@ class TestGetConversionScores:
             variant_b_clicks=50,  # 5% CTR -> score 50
             completed_at=datetime.now(UTC),
         )
-        result = await service.get_conversion_scores(book, db_session)
+        result = await service.get_conversion_scores(book, db_session, org_id=ORG_ID)
 
         assert result.blurb_score is not None
         assert result.blurb_score == 80.0  # best CTR (8%) * 10
@@ -938,18 +938,18 @@ class TestABTestLifecycle:
         assert created.started_at is None
 
         # 2. Retrieve
-        fetched = await service.get_ab_test(created.id, db_session)
+        fetched = await service.get_ab_test(created.id, db_session, org_id=ORG_ID)
         assert fetched is not None
         assert fetched.id == created.id
         assert fetched.name == "Lifecycle Test"
 
         # 3. Start
-        started = await service.start_ab_test(created.id, db_session)
+        started = await service.start_ab_test(created.id, db_session, org_id=ORG_ID)
         assert started.status == ABTestStatus.RUNNING
         assert started.started_at is not None
 
         # 4. Re-fetch and verify state persisted
-        re_fetched = await service.get_ab_test(created.id, db_session)
+        re_fetched = await service.get_ab_test(created.id, db_session, org_id=ORG_ID)
         assert re_fetched.status == ABTestStatus.RUNNING
 
     @pytest.mark.asyncio
@@ -965,6 +965,7 @@ class TestABTestLifecycle:
             created.id,
             ABTestUpdateRequest(name="Full Cycle Renamed"),
             db_session,
+            org_id=ORG_ID,
         )
         assert updated.name == "Full Cycle Renamed"
 
@@ -973,6 +974,7 @@ class TestABTestLifecycle:
             created.id,
             ABTestUpdateRequest(status=ABTestStatus.RUNNING),
             db_session,
+            org_id=ORG_ID,
         )
         assert started.status == ABTestStatus.RUNNING
 
@@ -981,5 +983,6 @@ class TestABTestLifecycle:
             created.id,
             ABTestUpdateRequest(status=ABTestStatus.COMPLETED),
             db_session,
+            org_id=ORG_ID,
         )
         assert completed.status == ABTestStatus.COMPLETED

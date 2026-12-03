@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session
 from app.models.market import CompetitorBook
-from app.models.project import Book
+from app.models.project import Book, Project
 from app.modules.analytics.models import AnalyticsEvent, RoyaltyRecord
 from app.modules.portfolio_economics.schemas import (
     AlsoBoughtIntelligence,
@@ -163,6 +163,7 @@ async def _fetch_book_insights(
     db: AsyncSession,
     book_id: UUID | None,
     genre: str,
+    org_id: UUID | None = None,
 ) -> dict:
     """Query the database for book metadata, review sentiment, and sales data.
 
@@ -185,8 +186,14 @@ async def _fetch_book_insights(
 
     # --- Book metadata (keywords, genre info from JSONB metadata) ---
     book_query = select(Book).where(and_(Book.id == book_id, Book.deleted_at.is_(None)))
+    if org_id is not None:
+        # Book has no org_id; its Project does. Another org's book is treated
+        # as unknown: return the defaults and read none of its reviews/sales.
+        book_query = book_query.join(Project, Book.project_id == Project.id).where(Project.org_id == org_id)
     book_result = await db.execute(book_query)
     book = book_result.scalar_one_or_none()
+    if org_id is not None and book is None:
+        return insights
     if book and book.metadata_:
         meta = book.metadata_
         insights["keywords"] = meta.get("keywords", [])
@@ -280,6 +287,7 @@ async def _fetch_book_insights(
 
 async def build_audience_personas(
     request: AudienceAnalyzeRequest,
+    org_id: UUID | None = None,
 ) -> list[AudiencePersona]:
     """Build reader personas based on genre, book metadata, reviews, and sales data.
 
@@ -303,7 +311,7 @@ async def build_audience_personas(
     }
     try:
         async with async_session() as db:
-            insights = await _fetch_book_insights(db, request.book_id, request.genre)
+            insights = await _fetch_book_insights(db, request.book_id, request.genre, org_id=org_id)
     except (SQLAlchemyError, OperationalError):
         logger.warning(
             "build_audience_personas: database query for book insights failed, using defaults",
@@ -403,6 +411,7 @@ async def build_also_bought_intelligence(
     book_id: UUID,
     genre: str,
     comparable_asins: list[str] | None = None,
+    org_id: UUID | None = None,
 ) -> AlsoBoughtIntelligence:
     """Build also-bought intelligence for a book.
 
@@ -422,6 +431,9 @@ async def build_also_bought_intelligence(
                         CompetitorBook.deleted_at.is_(None),
                     )
                 )
+                if org_id is not None:
+                    # Tracked competitor books are per-org rows.
+                    comp_query = comp_query.where(CompetitorBook.org_id == org_id)
                 comp_result = await db.execute(comp_query)
                 comp_books = comp_result.scalars().all()
 
@@ -454,6 +466,8 @@ async def build_also_bought_intelligence(
                     .order_by(CompetitorBook.reviews_count.desc())
                     .limit(6)
                 )
+                if org_id is not None:
+                    category_query = category_query.where(CompetitorBook.org_id == org_id)
                 cat_result = await db.execute(category_query)
                 cat_books = cat_result.scalars().all()
 

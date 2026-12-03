@@ -70,12 +70,13 @@ router = APIRouter()
 async def analyze_listing(
     request: ListingAnalyzeRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ) -> SuccessResponse[ListingAnalysis]:
     if not request.asin and not request.url:
         raise ValidationError(
             message="Either 'asin' or 'url' must be provided.",
         )
-    analysis = await service.analyze_amazon_listing(request, db)
+    analysis = await service.analyze_amazon_listing(request, db, org_id=current_user["org_id"])
     return SuccessResponse(data=analysis)
 
 
@@ -146,8 +147,9 @@ async def list_ab_tests(
 async def get_ab_test(
     test_id: UUID,
     db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ) -> SuccessResponse[ABTestResponse]:
-    result = await service.get_ab_test(test_id, db)
+    result = await service.get_ab_test(test_id, db, org_id=current_user["org_id"])
     return SuccessResponse(data=result)
 
 
@@ -162,8 +164,9 @@ async def update_ab_test(
     test_id: UUID,
     request: ABTestUpdateRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ) -> SuccessResponse[ABTestResponse]:
-    result = await service.update_ab_test(test_id, request, db)
+    result = await service.update_ab_test(test_id, request, db, org_id=current_user["org_id"])
     return SuccessResponse(data=result)
 
 
@@ -177,8 +180,9 @@ async def update_ab_test(
 async def start_ab_test(
     test_id: UUID,
     db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ) -> SuccessResponse[ABTestResponse]:
-    result = await service.start_ab_test(test_id, db)
+    result = await service.start_ab_test(test_id, db, org_id=current_user["org_id"])
     return SuccessResponse(data=result)
 
 
@@ -192,8 +196,9 @@ async def start_ab_test(
 async def get_ab_test_results(
     test_id: UUID,
     db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ) -> SuccessResponse[ABTestResultsResponse]:
-    result = await service.get_test_results(test_id, db)
+    result = await service.get_test_results(test_id, db, org_id=current_user["org_id"])
     return SuccessResponse(data=result)
 
 
@@ -250,8 +255,9 @@ async def mobile_check(
 async def get_scores(
     book_id: UUID,
     db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ) -> SuccessResponse[ConversionScores]:
-    result = await service.get_conversion_scores(book_id, db)
+    result = await service.get_conversion_scores(book_id, db, org_id=current_user["org_id"])
     return SuccessResponse(data=result)
 
 
@@ -395,7 +401,16 @@ async def get_analysis(
     try:
         from app.modules.product_page_lab.models import ListingAnalysisRecord
 
-        record = await db.get(ListingAnalysisRecord, analysis_id)
+        # Another org's analysis is a 404, same as a missing one.
+        record = (
+            await db.execute(
+                select(ListingAnalysisRecord).where(
+                    ListingAnalysisRecord.id == analysis_id,
+                    ListingAnalysisRecord.org_id == current_user["org_id"],
+                    ListingAnalysisRecord.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
         if not record:
             raise HTTPException(status_code=404, detail="Analysis not found")
         return SuccessResponse(

@@ -231,7 +231,7 @@ def analyze_blurb(blurb: str) -> BlurbAnalysis:
         issues.append("First sentence lacks a strong hook. Open with a question, bold claim, or emotional statement.")
 
     # Bullet points / formatting
-    has_bullet_points = bool(re.search(r"(?:^|\n)\s*[*\-\u2022]\s", blurb))
+    has_bullet_points = _has_bullet_points(blurb)
     if not has_bullet_points:
         score -= 5
         issues.append("Consider using bullet points to highlight key selling points.")
@@ -574,6 +574,33 @@ def _extract_first_sentence(text: str) -> str:
         return match.group(1)
     # Fallback: take first 100 chars
     return text[:100]
+
+
+_BULLET_CHARS = frozenset("*-•")
+
+
+def _has_bullet_points(text: str) -> bool:
+    """Return True if any line starts (after optional whitespace) with a bullet.
+
+    A bullet is ``*``, ``-`` or a bullet sign followed by whitespace (which may
+    be the line's own newline).  This is a linear-time, regex-free equivalent
+    of the former pattern ``(?:^|\\n)\\s*[*\\-\\u2022]\\s``, whose overlapping
+    ``\\n`` / ``\\s*`` made it quadratic on long runs of newlines (CodeQL
+    py/polynomial-redos).
+    """
+    lines = text.split("\n")
+    last = len(lines) - 1
+    for index, line in enumerate(lines):
+        stripped = line.lstrip()
+        if not stripped or stripped[0] not in _BULLET_CHARS:
+            continue
+        if len(stripped) >= 2:
+            if stripped[1].isspace():
+                return True
+        elif index < last:
+            # Bullet is the last character of the line: the "\n" follows it.
+            return True
+    return False
 
 
 def _has_hook(sentence: str) -> bool:

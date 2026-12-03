@@ -759,6 +759,14 @@ async def optimize_bids_endpoint(
 # ─── Search Terms Endpoints ─────────────────────────────────────────────────
 
 
+async def _require_own_campaign(db: AsyncSession, campaign_id: UUID, org_id) -> None:
+    """404 unless the campaign belongs to the caller's org (no existence leak)."""
+    from app.modules.advertising.search_terms_service import campaign_belongs_to_org
+
+    if not await campaign_belongs_to_org(db, campaign_id, org_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found")
+
+
 @router.get(
     "/campaigns/{campaign_id}/search-terms",
     response_model=SuccessResponse[list[SearchTermResponse]],
@@ -774,6 +782,7 @@ async def get_search_terms_endpoint(
     """Get search terms for a campaign."""
     from app.modules.advertising.search_terms_service import get_search_terms
 
+    await _require_own_campaign(db, campaign_id, current_user["org_id"])
     terms = await get_search_terms(db, campaign_id=campaign_id, limit=limit)
     return SuccessResponse(data=[SearchTermResponse.model_validate(t) for t in terms])
 
@@ -793,6 +802,7 @@ async def add_search_term_as_keyword_endpoint(
     """Add a search term as a keyword."""
     from app.modules.advertising.search_terms_service import add_search_term_as_keyword
 
+    await _require_own_campaign(db, campaign_id, current_user["org_id"])
     result = await add_search_term_as_keyword(db, campaign_id=campaign_id, search_term_id=search_term_id)
     if not result["success"]:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result["message"])
@@ -814,6 +824,7 @@ async def negate_search_term_endpoint(
     """Negate a search term."""
     from app.modules.advertising.search_terms_service import negate_search_term
 
+    await _require_own_campaign(db, campaign_id, current_user["org_id"])
     result = await negate_search_term(db, campaign_id=campaign_id, search_term_id=search_term_id)
     if not result["success"]:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result["message"])
@@ -842,6 +853,7 @@ async def get_daily_metrics_endpoint(
 
     from app.modules.advertising.models import AdDailyMetric
 
+    await _require_own_campaign(db, campaign_id, current_user["org_id"])
     days = int(period.replace("d", "")) if period.endswith("d") else 30
     start_date = datetime.utcnow() - timedelta(days=days)
 

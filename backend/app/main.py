@@ -6,8 +6,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.core.error_handler import register_error_handlers
+from app.core.middleware import (
+    CorrelationIDMiddleware,
+    RequestLoggingMiddleware,
+    RequestTimingMiddleware,
+    SecurityHeadersMiddleware,
+    build_security_headers,
+)
 from app.core.observability import register_observability
 from app.core.openapi import custom_openapi_schema
+from app.core.rate_limit import RateLimitMiddleware, RuleSet
 from app.database import init_db
 
 logger = logging.getLogger(__name__)
@@ -40,6 +48,14 @@ def _log_startup_config_warnings() -> None:
         logger.info("Email provider: SendGrid")
     else:
         logger.info("Email provider: SMTP (%s)", s.SMTP_HOST)
+
+    # --- Rate limiting behind a load balancer ---
+    if s.ENVIRONMENT == "production" and s.rate_limit_enabled and s.RATE_LIMIT_TRUSTED_PROXY_HOPS == 0:
+        logger.warning(
+            "RATE_LIMIT_TRUSTED_PROXY_HOPS=0: anonymous callers are keyed by the socket peer. "
+            "Behind a load balancer that is the balancer, so they all share one bucket "
+            "(login: 5 per 5 minutes for everyone). Set it to the number of proxies (ALB = 1)."
+        )
 
     # --- Optional integrations: configured vs not ---
     integrations = {
@@ -89,19 +105,66 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # ------------------------------------------------------------------
+    # Middleware. Starlette runs the LAST one added OUTERMOST, so the calls
+    # below go innermost-first. A request passes, outer to inner:
+    #
+    #   CorrelationID   -> X-Request-ID set first, so every layer and log line
+    #                      below has it, and it is echoed on every response
+    #                      (429s and CORS preflight answers included).
+    #   RequestLogging  -> one line per request with the FINAL status (sees
+    #                      429s and preflights too).
+    #   RequestTiming   -> X-Response-Time.
+    #   SecurityHeaders -> outside CORS and the limiter, so preflight answers
+    #                      and 429s carry the headers as well.
+    #   Metrics         -> (register_observability) counts 429s.
+    #   CORS            -> answers preflights itself (never rate-limited) and
+    #                      adds Access-Control-* to every response from below,
+    #                      429s included, so the browser can read them.
+    #   RateLimit       -> innermost: only real requests reach it; a 429 is
+    #                      returned before routing or auth runs.
+    #
+    # Exception: an unhandled error becomes a 500 in Starlette's
+    # ServerErrorMiddleware, which sits outside all of these, so a 500 has
+    # none of the headers above. Handled errors (AppException, 404, 422) do.
+    # ------------------------------------------------------------------
+    app.add_middleware(
+        RateLimitMiddleware,
+        enabled=settings.rate_limit_enabled,
+        trusted_proxy_hops=settings.RATE_LIMIT_TRUSTED_PROXY_HOPS,
+        rules=RuleSet(overrides=settings.RATE_LIMIT_OVERRIDES, multiplier=settings.RATE_LIMIT_MULTIPLIER),
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # Cross-origin JS can only read headers listed here.
+        expose_headers=[
+            "X-Request-ID",
+            "Retry-After",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+            "X-RateLimit-Reset",
+        ],
     )
+
+    # /metrics and error tracking (adds MetricsMiddleware here in the stack)
+    register_observability(app)
+
+    prefix = settings.API_V1_PREFIX
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        headers=build_security_headers(hsts=settings.hsts_enabled, hsts_max_age=settings.SECURITY_HSTS_MAX_AGE),
+        docs_paths=(f"{prefix}/docs", f"{prefix}/docs/oauth2-redirect", f"{prefix}/redoc"),
+    )
+    app.add_middleware(RequestTimingMiddleware)
+    app.add_middleware(RequestLoggingMiddleware)
+    app.add_middleware(CorrelationIDMiddleware)
 
     # Error handlers
     register_error_handlers(app)
-
-    # /metrics and error tracking
-    register_observability(app)
 
     # Health check
     @app.get("/health", summary="Health check", tags=["health"])
