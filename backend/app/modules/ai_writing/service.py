@@ -14,7 +14,6 @@ import base64
 import json
 import logging
 import os
-import re
 import uuid as _uuid
 from datetime import UTC, datetime, timedelta
 
@@ -51,7 +50,7 @@ from app.modules.ai_writing.schemas import (
     WritingSessionCreate,
     WritingSessionRecord,
 )
-from app.modules.ai_writing.tiptap_converter import tiptap_to_html, tiptap_to_text
+from app.modules.ai_writing.tiptap_converter import strip_tags, tiptap_to_html, tiptap_to_text
 
 logger = logging.getLogger(__name__)
 
@@ -60,9 +59,6 @@ WORD_COUNT_MULTIPLIER = float(os.environ.get("AI_WORD_COUNT_MULTIPLIER", "0.5"))
 # Auto-save versioning thresholds
 _VERSION_TIME_THRESHOLD = timedelta(minutes=5)
 _VERSION_WORD_CHANGE_THRESHOLD = 100
-
-# Linear: one character class, no nested quantifier.
-_TAG_RE = re.compile(r"<[^>]*>")
 
 # ---------------------------------------------------------------------------
 # Canonical ORM models -- imported from the shared models registry so that
@@ -534,7 +530,7 @@ def count_words(content: dict | str | None) -> int:
     if isinstance(content, dict):
         return len(tiptap_to_text(content).split())
     # Replace each tag with a space so adjacent blocks do not fuse into one word.
-    return len(_TAG_RE.sub(" ", str(content)).split())
+    return len(strip_tags(str(content), " ").split())
 
 
 def _chapter_to_schema(ch: Chapter, book_id: _uuid.UUID) -> ChapterContent:
@@ -1847,7 +1843,7 @@ async def get_chapter_readability(db: AsyncSession, org_id: _uuid.UUID, chapter_
         raise NotFoundError("Chapter", "Chapter not found")
 
     content = chapter.content
-    text = tiptap_to_text(content) if isinstance(content, dict) else _TAG_RE.sub(" ", content or "")
+    text = tiptap_to_text(content) if isinstance(content, dict) else strip_tags(content or "", " ")
     metrics = analyze_readability(text)
     computed = compute_readability(text)
     return {

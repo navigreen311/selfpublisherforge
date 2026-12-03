@@ -58,6 +58,7 @@ AI (503 with a message when no LLM provider is configured)
 
 from __future__ import annotations
 
+from itertools import pairwise
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
@@ -389,6 +390,38 @@ async def get_chapter_readability(
     return await service.get_chapter_readability(db, current_user["org_id"], chapter_id)
 
 
+_PASSIVE_AUXILIARIES = frozenset({"was", "were", "been", "being", "is", "are", "am"})
+
+
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def count_simple_passives(text: str) -> int:
+    r"""Count ``be-verb + word ending in -ed`` pairs, without a regex.
+
+    Same count as ``re.findall(r"\b(was|were|been|being|is|are|am)\b\s+\w+ed\b",
+    text, re.IGNORECASE)``: the auxiliary is the trailing word-run of one
+    whitespace-separated token, and the leading word-run of the next token
+    ends in "ed". One pass over the tokens, so the cost is linear in the text
+    (the regex was reachable from HTTP with unbounded input).
+    """
+    tokens = text.split()
+    count = 0
+    for current, nxt in pairwise(tokens):
+        start = len(current)
+        while start > 0 and _is_word_char(current[start - 1]):
+            start -= 1
+        if current[start:].lower() not in _PASSIVE_AUXILIARIES:
+            continue
+        run = 0
+        while run < len(nxt) and _is_word_char(nxt[run]):
+            run += 1
+        if run >= 3 and nxt[run - 2 : run].lower() == "ed":
+            count += 1
+    return count
+
+
 @router.post(
     "/writing/readability",
     summary="Compute readability metrics",
@@ -399,8 +432,6 @@ async def compute_readability(
     current_user: dict = Depends(get_current_user),
 ):
     """Compute readability metrics for arbitrary text."""
-    import re
-
     import textstat
 
     text = body.get("text", "")
@@ -441,8 +472,7 @@ async def compute_readability(
         flesch_label = "Very Confusing"
 
     # Passive voice detection (simple heuristic)
-    passive_patterns = re.findall(r"\b(was|were|been|being|is|are|am)\b\s+\w+ed\b", text, re.IGNORECASE)
-    passive_pct = round(len(passive_patterns) / max(sentence_count, 1) * 100, 1)
+    passive_pct = round(count_simple_passives(text) / max(sentence_count, 1) * 100, 1)
 
     # Suggestions
     suggestions: list[str] = []
