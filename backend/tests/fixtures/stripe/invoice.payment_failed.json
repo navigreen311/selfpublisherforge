@@ -1,0 +1,44 @@
+{
+  "id": "evt_1Qa05sLkdIwHu7ixInvFail01",
+  "object": "event",
+  "api_version": "2024-06-20",
+  "created": 1735862420,
+  "data": {
+    "object": {
+      "id": "in_1QZx8mLkdIwHu7ixZ1x2C3v4",
+      "object": "invoice",
+      "account_country": "US",
+      "account_name": "SelfPublisherForge",
+      "amount_due": 7900,
+      "amount_paid": 0,
+      "amount_remaining": 7900,
+      "attempt_count": 1,
+      "attempted": true,
+      "billing_reason": "subscription_cycle",
+      "collection_method": "charge_automatically",
+      "created": 1735862400,
+      "currency": "usd",
+      "customer": "{{CUSTOMER_ID}}",
+      "customer_email": "owner@org-a.test",
+      "hosted_invoice_url": "https://invoice.stripe.com/i/acct_1Q/test_YWNjdF8x",
+      "invoice_pdf": "https://pay.stripe.com/invoice/acct_1Q/test_YWNjdF8x/pdf",
+      "livemode": false,
+      "next_payment_attempt": 1736121600,
+      "number": "8F3A2B1C-0002",
+      "paid": false,
+      "period_end": 1735862400,
+      "period_start": 1733184000,
+      "status": "open",
+      "subscription": "sub_1QZx8mLkdIwHu7ixAbCdEfGh",
+      "subtotal": 7900,
+      "total": 7900
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": "req_9xQwErTyUiOp1a",
+    "idempotency_key": "6a1f0c2e-58c4-4f9b-9e43-3a2c1d0b9f7e"
+  },
+  "type": "invoice.payment_failed"
+}

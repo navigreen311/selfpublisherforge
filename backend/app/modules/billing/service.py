@@ -6,15 +6,18 @@ portal sessions, webhook event processing, and usage tracking.
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
 import stripe
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.exceptions import AppException
+from app.core.tenant import tenant_context
 from app.modules.billing.plans import (
     PLAN_DEFINITIONS,
     get_plan_limits,
@@ -347,12 +350,17 @@ async def handle_webhook_event(
 
     data_object: dict[str, Any] = event["data"]["object"]
 
-    if event_type.startswith("customer.subscription."):
-        await _handle_subscription_event(db, event_type, data_object, event_id)
-    elif event_type == "invoice.paid":
-        await _handle_invoice_paid(db, data_object, event_id)
-    elif event_type == "invoice.payment_failed":
-        await _handle_invoice_payment_failed(db, data_object, event_id)
+    # A webhook request has no signed-in user, so no tenant context. Act as
+    # the event's organization (when it resolves) so tenant-scoped reads the
+    # handlers make — notifications, preferences — are scoped to it.
+    org_hint = await _resolve_event_org(db, event_type, data_object)
+    with tenant_context(org_hint) if org_hint else nullcontext():
+        if event_type.startswith("customer.subscription."):
+            await _handle_subscription_event(db, event_type, data_object, event_id)
+        elif event_type == "invoice.paid":
+            await _handle_invoice_paid(db, data_object, event_id)
+        elif event_type == "invoice.payment_failed":
+            await _handle_invoice_payment_failed(db, data_object, event_id)
 
     await db.commit()
 
@@ -362,6 +370,23 @@ async def handle_webhook_event(
 # ---------------------------------------------------------------------------
 # Internal webhook handlers
 # ---------------------------------------------------------------------------
+
+
+async def _resolve_event_org(db: AsyncSession, event_type: str, obj: dict[str, Any]) -> UUID | None:
+    """The organization a Stripe object belongs to, or None.
+
+    Subscriptions carry ``metadata.org_id`` (set at checkout); anything else
+    resolves through the Stripe customer id stored on the organization.
+    """
+    if event_type.startswith("customer.subscription."):
+        raw = (obj.get("metadata") or {}).get("org_id")
+        if raw:
+            try:
+                return UUID(str(raw))
+            except ValueError:
+                logger.warning("Stripe %s carries a malformed metadata.org_id", event_type)
+    found = await _org_id_from_customer(db, obj.get("customer"))
+    return UUID(found) if found else None
 
 
 async def _handle_subscription_event(
@@ -588,17 +613,17 @@ async def _ensure_stripe_customer(
 
 
 async def _get_org_row(db: AsyncSession, org_id: UUID) -> dict[str, Any]:
-    """Fetch organization row as a dict.
+    """Fetch the organization row as a dict of its columns.
 
-    Uses raw SQL so we do not depend on a SQLAlchemy model that is
-    owned by the organizations / W02 module.
+    A Core select on the organizations table (not the ORM entity, whose
+    relationships reach tenant tables), so the id is bound with the column's
+    own type: the raw ``WHERE id = :org_id`` string compare this replaced
+    matched nothing on a backend that stores UUIDs in another format.
     """
-    from sqlalchemy import text
+    from app.models.organization import Organization
 
-    row = await db.execute(
-        text("SELECT * FROM organizations WHERE id = :org_id AND deleted_at IS NULL LIMIT 1"),
-        {"org_id": str(org_id)},
-    )
+    table = Organization.__table__
+    row = await db.execute(select(table).where(table.c.id == org_id, table.c.deleted_at.is_(None)).limit(1))
     result = row.mappings().first()
     if not result:
         raise AppException(
@@ -606,7 +631,12 @@ async def _get_org_row(db: AsyncSession, org_id: UUID) -> dict[str, Any]:
             code="ORG_NOT_FOUND",
             message=f"Organization {org_id} not found.",
         )
-    return dict(result)
+    out = dict(result)
+    for key in ("plan_tier", "subscription_status"):
+        value = out.get(key)
+        if value is not None and hasattr(value, "value"):
+            out[key] = value.value
+    return out
 
 
 async def _update_org(
@@ -627,11 +657,11 @@ async def _org_id_from_customer(
     """Resolve an org_id from a Stripe customer ID."""
     if not customer_id:
         return None
-    from sqlalchemy import text
+    from app.models.organization import Organization
 
+    table = Organization.__table__
     row = await db.execute(
-        text("SELECT id FROM organizations WHERE stripe_customer_id = :cid AND deleted_at IS NULL LIMIT 1"),
-        {"cid": customer_id},
+        select(table.c.id).where(table.c.stripe_customer_id == customer_id, table.c.deleted_at.is_(None)).limit(1)
     )
     result = row.mappings().first()
     return str(result["id"]) if result else None

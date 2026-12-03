@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.modules.billing.webhook_handlers import (
-    get_payment_attempt_count,
     handle_invoice_paid,
     handle_payment_failure,
     handle_subscription_canceled,
