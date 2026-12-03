@@ -31,6 +31,7 @@ export type AlertType =
   | "bsr_shift"
   | "new_book"
   | "review_spike"
+  | "rating_drop"
   | "bsr_drop"
   | "new_negative_theme"
   | "rank_change"
@@ -125,6 +126,10 @@ export interface CompetitorBookBrief {
   keywords_extracted?: string[];
   tracked?: boolean;
   project_id?: string;
+  /** Where the stored figures came from; "unavailable" = only the identifier is known. */
+  data_source?: string;
+  data_note?: string | null;
+  added_at?: string;
 }
 
 export interface CompetitorAnalysis {
@@ -215,38 +220,32 @@ export interface CompetitorAlert {
   alert_type: AlertType;
   severity: AlertSeverity;
   title: string;
-  name?: string;
   description?: string;
-  config?: Record<string, unknown>;
-  delivery_channels?: string[];
-  check_frequency?: string;
-  active?: boolean;
   data?: Record<string, unknown>;
   read: boolean;
   dismissed: boolean;
-  last_checked_at?: string;
-  last_triggered_at?: string;
   created_at: string;
   updated_at: string;
 }
 
+/** One stored alert as returned by GET /competitors/alerts/history. */
 export interface AlertEvent {
   id: string;
   alert_id: string;
+  alert_type: string;
+  severity: string;
   event_data: Record<string, unknown>;
   read: boolean;
+  dismissed: boolean;
+  /** Alerts are shown in the app only. */
   delivered_channels: string[];
   created_at: string;
-  message?: string;
+  message: string;
 }
 
-export interface CreateAlertRequest {
-  alert_type: AlertType;
-  name: string;
-  config: Record<string, unknown>;
-  delivery_channels: string[];
-  check_frequency?: string;
-  active?: boolean;
+export interface AlertUpdateRequest {
+  read?: boolean;
+  dismissed?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -254,18 +253,16 @@ export interface CreateAlertRequest {
 // ---------------------------------------------------------------------------
 
 export interface ComparisonBook {
-  id?: string;
+  id: string;
   title: string;
-  author?: string;
-  bsr?: number;
-  price?: number;
-  pages?: number;
-  reviews_count?: number;
-  rating?: number;
-  publish_date?: string;
-  features?: Record<string, boolean>;
-  strengths?: string[];
-  weaknesses?: string[];
+  author?: string | null;
+  bsr?: number | null;
+  price?: number | null;
+  reviews_count?: number | null;
+  rating?: number | null;
+  /** Weakness signals from the book's latest completed analysis. */
+  weaknesses: string[];
+  analysis_id?: string | null;
   is_user_book?: boolean;
 }
 
@@ -311,4 +308,14 @@ export interface AddCompetitorRequest {
   identifier: string;
   type: "asin" | "url" | "title";
   project_id?: string;
+  marketplace?: string;
+  /** Display title, used only when no live market data is available. */
+  title?: string;
+}
+
+export interface CompareRequest {
+  book_ids: string[];
+  my_project_id?: string;
+  /** Ask the LLM for a strategy (the API answers 503 without a provider). */
+  generate_strategy?: boolean;
 }

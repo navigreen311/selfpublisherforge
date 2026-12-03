@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useTranslations } from "@/hooks/use-translations";
 import { useAddCompetitor } from "@/modules/competitors/hooks";
+import { extractApiError } from "@/hooks/use-api";
 import type { AddCompetitorRequest } from "@/modules/competitors/hooks";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -79,6 +80,13 @@ export function AddCompetitor({
           {addMutation.isPending ? t("adding") : t("add")}
         </Button>
       </div>
+
+      {/* The API explains refusals (e.g. title search without live market data) */}
+      {addMutation.isError && (
+        <p role="alert" className="text-sm text-destructive">
+          {extractApiError(addMutation.error)}
+        </p>
+      )}
 
       {/* Status row */}
       <div className="flex items-center justify-between">

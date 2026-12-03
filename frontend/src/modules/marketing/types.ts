@@ -212,3 +212,13 @@ export interface ARCRecipientAdd {
   name: string;
   email: string;
 }
+
+/** What POST /arc/{id}/send and /send-reminder return: the campaign plus what the mail server accepted. */
+export interface ARCSendResult {
+  data: ARCCampaign;
+  delivery: {
+    attempted: number;
+    sent: number;
+    failed: { recipient_id: string; email: string }[];
+  };
+}
