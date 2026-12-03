@@ -1,27 +1,30 @@
 """
-Redis-based rate limiter with sliding window algorithm.
+Redis-based rate limiter with sliding window algorithm, and the middleware
+that enforces it (mounted in app/main.py).
 
-Supports tier-based limits and endpoint-specific overrides.
-Re-exports the new rate limiter implementation for backward compatibility.
+Supports tier-based limits, endpoint-specific rules
+(app/core/rate_limits_config.py) and settings overrides
+(RATE_LIMIT_* in app/config.py). Re-exports the new rate limiter
+implementation for backward compatibility.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
+import redis.asyncio as redis_asyncio
 from fastapi import Request, Response
-from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import RedisError
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse
 
+from app.config import get_settings
 from app.core.rate_limiter import (
     SlidingWindowRateLimiter as _NewSlidingWindowRateLimiter,
 )
-from app.core.rate_limiter import (
-    get_rate_limiter as _get_new_limiter,
-)
+from app.core.rate_limits_config import RATE_LIMITS, TIER_MULTIPLIERS, RateLimitRule, match_pattern
+from app.core.security import decode_token
 from app.schemas.common import PlanTier
 
 logger = logging.getLogger(__name__)
@@ -142,89 +145,245 @@ def _extract_tier(request: Request) -> PlanTier:
     return PlanTier.FREE
 
 
-def _extract_identifier(request: Request) -> str:
+def _client_ip(request: Request, trust_forwarded_for: bool) -> str:
+    """The caller's IP. X-Forwarded-For only counts behind a trusted proxy.
+
+    Trusting it unconditionally lets any client pick its own bucket by sending
+    a new value on every request, which switches the limiter off.
+    """
+    if trust_forwarded_for:
+        forwarded = request.headers.get("X-Forwarded-For")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _user_id_from_bearer(request: Request) -> str | None:
+    """Return ``sub`` of a valid *access* token in the Authorization header.
+
+    The middleware runs before any route dependency, so nothing has put the
+    user on ``request.state`` yet; the token is the only place to learn who is
+    calling. The signature and expiry are checked, so a forged or expired
+    token falls back to IP keying rather than choosing its own bucket.
+    """
+    auth = request.headers.get("Authorization")
+    if not auth or not auth.lower().startswith("bearer "):
+        return None
+    try:
+        payload = decode_token(auth[7:].strip())
+    except ValueError:
+        return None
+    if payload.get("type") != "access":
+        return None
+    sub = payload.get("sub")
+    return str(sub) if sub else None
+
+
+def _extract_identifier(request: Request, trust_forwarded_for: bool | None = None) -> str:
     """
     Build a unique identifier for rate limiting.
 
-    Authenticated users are keyed by user_id; anonymous callers by IP.
+    Authenticated users are keyed by user id (from ``request.state.user`` if a
+    caller set it, else from a valid bearer access token); anonymous callers
+    by IP. Keyed per user, not per org, so one busy teammate cannot exhaust
+    the whole organization's allowance.
     """
     user: dict[str, Any] | None = getattr(request.state, "user", None)
     if user and "user_id" in user:
         return f"user:{user['user_id']}"
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return f"ip:{forwarded.split(',')[0].strip()}"
-    client_host = request.client.host if request.client else "unknown"
-    return f"ip:{client_host}"
+    user_id = _user_id_from_bearer(request)
+    if user_id:
+        return f"user:{user_id}"
+    if trust_forwarded_for is None:
+        trust_forwarded_for = get_settings().RATE_LIMIT_TRUST_FORWARDED_FOR
+    return f"ip:{_client_ip(request, trust_forwarded_for)}"
+
+
+# ---------------------------------------------------------------------------
+# Rule resolution
+# ---------------------------------------------------------------------------
+
+# Rules missing from rate_limits_config.RATE_LIMITS for auth routes that exist
+# in modules/auth/router.py. forgot-password sends an email per call;
+# mfa/verify checks a 6-digit code, so 10 per 5 minutes (the auth catch-all)
+# is too loose for it.
+_EXTRA_RULES: dict[str, RateLimitRule] = {
+    "POST /api/v1/auth/forgot-password": RateLimitRule(limit=3, window=3600),
+    "POST /api/v1/auth/mfa/verify": RateLimitRule(limit=5, window=300),
+}
+
+# Paths never counted: load balancer / uptime probes and Prometheus scrapes.
+_EXEMPT_PREFIXES: tuple[str, ...] = ("/health", "/api/v1/health", "/metrics")
+
+
+def parse_rule(spec: str) -> RateLimitRule:
+    """Parse ``"<limit>/<window seconds>"``, e.g. ``"5/300"``."""
+    try:
+        limit_s, window_s = spec.split("/", 1)
+        rule = RateLimitRule(limit=int(limit_s), window=int(window_s))
+    except ValueError as exc:
+        raise ValueError(f"Invalid rate limit {spec!r}: expected '<limit>/<window seconds>'") from exc
+    if rule.limit < 1 or rule.window < 1:
+        raise ValueError(f"Invalid rate limit {spec!r}: limit and window must be positive")
+    return rule
+
+
+def _validate_pattern(pattern: str) -> None:
+    method, sep, path = pattern.partition(" ")
+    if not sep or not method.isupper() or not path.startswith("/"):
+        raise ValueError(f"Invalid rate limit pattern {pattern!r}: expected 'METHOD /path'")
+
+
+class RuleSet:
+    """The effective rules: built-ins, extras, then settings overrides.
+
+    ``resolve`` returns the *bucket* a request counts against: the matching
+    rule's pattern. Counting per rule rather than per literal path matters:
+    with the path in the key, ``GET /books/1``, ``GET /books/2``... each got a
+    fresh allowance, so walking IDs was never limited.
+    """
+
+    def __init__(self, overrides: dict[str, str] | None = None, multiplier: float = 1.0) -> None:
+        if multiplier <= 0:
+            raise ValueError("RATE_LIMIT_MULTIPLIER must be positive")
+        self.multiplier = multiplier
+        self.rules: dict[str, RateLimitRule] = {**RATE_LIMITS, **_EXTRA_RULES}
+        self.exact: set[str] = set()
+        for pattern, spec in (overrides or {}).items():
+            _validate_pattern(pattern)
+            self.rules[pattern] = parse_rule(spec)
+            self.exact.add(pattern)
+
+    def resolve(self, method: str, path: str, tier: PlanTier = PlanTier.FREE) -> tuple[str, int, int]:
+        """Return ``(bucket, limit, window_seconds)`` for one request."""
+        best: tuple[int, str, RateLimitRule] | None = None
+        for pattern, rule in self.rules.items():
+            pattern_method, pattern_path = pattern.split(" ", 1)
+            if pattern_method != method or not match_pattern(pattern_path, path):
+                continue
+            # Same specificity score as rate_limits_config.find_rate_limit.
+            specificity = len(pattern_path) - pattern_path.count("*") * 100
+            if best is None or specificity > best[0]:
+                best = (specificity, pattern, rule)
+        if best is None:
+            bucket, rule = f"{method} *", _DEFAULT_RULE
+        else:
+            _, bucket, rule = best
+        if bucket in self.exact:
+            return bucket, rule.limit, rule.window
+        scale = TIER_MULTIPLIERS.get(tier, 1.0) * self.multiplier
+        return bucket, max(1, int(rule.limit * scale)), rule.window
+
+
+_DEFAULT_RULE = RateLimitRule(limit=60, window=60)  # find_rate_limit's default
+
+
+def _build_default_limiter() -> _NewSlidingWindowRateLimiter:
+    """The production limiter: Redis with short socket timeouts.
+
+    Without timeouts a black-holed Redis would stall every request for the OS
+    connect timeout before failing open.
+    """
+    settings = get_settings()
+    timeout = settings.RATE_LIMIT_REDIS_TIMEOUT_SECONDS
+    client = redis_asyncio.from_url(
+        settings.REDIS_URL,
+        decode_responses=True,
+        socket_connect_timeout=timeout,
+        socket_timeout=timeout,
+    )
+    return _NewSlidingWindowRateLimiter(redis_client=client)
+
+
+# One warning per interval while the backend is down, not one per request.
+_FAIL_OPEN_LOG_INTERVAL = 60.0
+_last_fail_open_log = 0.0
+
+
+def _log_fail_open() -> None:
+    global _last_fail_open_log
+    now = time.monotonic()
+    if now - _last_fail_open_log >= _FAIL_OPEN_LOG_INTERVAL or _last_fail_open_log == 0.0:
+        _last_fail_open_log = now
+        logger.warning(
+            "Rate limiter backend unavailable; failing open (requests are NOT being limited)",
+            exc_info=True,
+        )
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """
-    FastAPI middleware that enforces per-request rate limiting.
+    Enforce per-caller, per-rule rate limits.
 
-    Uses the new rate limiter with per-endpoint configuration and tier-based multipliers.
+    Keyed by user id when a valid access token is present, else client IP.
+    Over the limit -> 429 with ``Retry-After`` and ``X-RateLimit-*``. If the
+    limiter backend fails for any reason the request is let through and a
+    warning is logged (fail open: an outage of Redis must not become an outage
+    of the API).
+
+    ``enabled=False`` makes it a pass-through; main.py passes
+    ``settings.rate_limit_enabled``, which is False under ENVIRONMENT=test.
     """
 
-    def __init__(self, app: Any, limiter: SlidingWindowRateLimiter | None = None) -> None:
+    def __init__(
+        self,
+        app: Any,
+        limiter: SlidingWindowRateLimiter | None = None,
+        *,
+        enabled: bool = True,
+        trust_forwarded_for: bool | None = None,
+        rules: RuleSet | None = None,
+    ) -> None:
         super().__init__(app)
-        # Use the wrapped legacy limiter if provided, or create a new one
+        self.enabled = enabled
+        self.trust_forwarded_for = trust_forwarded_for
+        self.rules = rules or RuleSet()
+        self._legacy_limiter: Any = None
+        self.limiter: Any = None
         if limiter is None:
-            self.limiter = _get_new_limiter()
-            self._legacy_limiter = None
-        elif hasattr(limiter, "check_request"):
-            # Already a new limiter instance (has check_request method)
-            self.limiter = limiter  # type: ignore[assignment]  # duck-typed limiter instance
-            self._legacy_limiter = None
-        elif isinstance(limiter, SlidingWindowRateLimiter):
-            # Legacy wrapper - use its internal new limiter
+            self.limiter = _build_default_limiter() if enabled else None
+        elif type(limiter) is SlidingWindowRateLimiter:
+            # Plain legacy wrapper: use the implementation inside it.
             self.limiter = limiter._limiter
-            self._legacy_limiter = None
+        elif hasattr(limiter, "check_request"):
+            # New limiter instance (or a stand-in for one).
+            self.limiter = limiter
         else:
-            # Mock or other object - wrap it to use legacy API
+            # Legacy check(identifier, tier, path) API, including subclasses
+            # of the wrapper that override check().
             self._legacy_limiter = limiter
-            self.limiter = None
+
+    async def _check(self, request: Request) -> tuple[bool, dict[str, str]]:
+        identifier = _extract_identifier(request, self.trust_forwarded_for)
+        tier = _extract_tier(request)
+        path = request.url.path
+        if self._legacy_limiter is not None:
+            allowed, headers = await self._legacy_limiter.check(identifier=identifier, tier=tier, path=path)
+            return allowed, dict(headers)
+
+        bucket, limit, window = self.rules.resolve(request.method, path, tier)
+        result = await self.limiter.check(f"{identifier}:{bucket}", limit, window)
+        headers = {
+            "X-RateLimit-Limit": str(result.limit),
+            "X-RateLimit-Remaining": str(result.remaining),
+            "X-RateLimit-Reset": str(result.reset_at),
+        }
+        if not result.allowed:
+            headers["Retry-After"] = str(result.retry_after if result.retry_after is not None else window)
+        return result.allowed, headers
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        # Skip rate limiting for health endpoints
-        if request.url.path.startswith("/health"):
+        if not self.enabled or request.method == "OPTIONS" or request.url.path.startswith(_EXEMPT_PREFIXES):
             return await call_next(request)
 
-        identifier = _extract_identifier(request)
-        tier = _extract_tier(request)
-        method = request.method
-        path = request.url.path
-
         try:
-            # Use the new limiter if available, otherwise use legacy API
-            if self.limiter is not None:
-                # New rate limiter with check_request method
-                result = await self.limiter.check_request(
-                    identifier=identifier,
-                    method=method,
-                    path=path,
-                    tier=tier,
-                )
-                headers = {
-                    "X-RateLimit-Limit": str(result.limit),
-                    "X-RateLimit-Remaining": str(result.remaining),
-                    "X-RateLimit-Reset": str(result.reset_at),
-                }
-                allowed = result.allowed
-                if not allowed and result.retry_after is not None:
-                    headers["Retry-After"] = str(result.retry_after)
-            else:
-                # Legacy limiter with check method
-                allowed, headers = await self._legacy_limiter.check(
-                    identifier=identifier,
-                    tier=tier,
-                    path=path,
-                )
-        except (RedisConnectionError, RedisError, ConnectionError, TimeoutError, OSError):
-            # If Redis is unavailable, allow the request through
-            logger.warning("Rate limiter unavailable, allowing request through", exc_info=True)
+            allowed, headers = await self._check(request)
+        except Exception:  # fail open on ANY limiter failure, by design
+            _log_fail_open()
             return await call_next(request)
 
         if not allowed:
+            headers.setdefault("Retry-After", "60")
             return JSONResponse(
                 status_code=429,
                 content={
@@ -236,7 +395,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 headers=headers,
             )
 
-        # Request allowed, proceed and add rate limit headers
         response = await call_next(request)
         for name, value in headers.items():
             response.headers[name] = value

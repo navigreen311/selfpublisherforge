@@ -124,6 +124,43 @@ class Settings(BaseSettings):
     # CORS
     CORS_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:3001"]
 
+    # Rate limiting (app/core/rate_limit.py). RATE_LIMIT_ENABLED left unset
+    # means "on everywhere except ENVIRONMENT=test", so the pytest suite and
+    # the CI E2E job (both ENVIRONMENT=test) are never throttled. Read it via
+    # ``rate_limit_enabled``, not directly.
+    RATE_LIMIT_ENABLED: bool | None = None
+    # Scales every limit (e.g. 2.0 doubles them). Per-rule overrides below win.
+    RATE_LIMIT_MULTIPLIER: float = 1.0
+    # Extra/replacement rules: {"POST /api/v1/auth/login": "5/300"} means
+    # 5 requests per 300 seconds. Patterns use the same * wildcard as
+    # app/core/rate_limits_config.py. Set as JSON in the environment.
+    RATE_LIMIT_OVERRIDES: dict[str, str] = {}
+    # Only trust X-Forwarded-For when the app sits behind a proxy that
+    # overwrites it (the ALB). Otherwise a client rotates the header and gets
+    # a fresh bucket per request.
+    RATE_LIMIT_TRUST_FORWARDED_FOR: bool = False
+    # Socket timeouts for the limiter's Redis client. A Redis that is down or
+    # black-holed must not add more than this to every request (fail open).
+    RATE_LIMIT_REDIS_TIMEOUT_SECONDS: float = 0.5
+
+    # Security headers (app/core/middleware.py). HSTS left unset means "on
+    # except in development/test" (a browser that sees HSTS on localhost
+    # refuses plain http to it for the max-age).
+    SECURITY_HSTS_ENABLED: bool | None = None
+    SECURITY_HSTS_MAX_AGE: int = 63072000  # two years
+
+    @property
+    def rate_limit_enabled(self) -> bool:
+        if self.RATE_LIMIT_ENABLED is not None:
+            return self.RATE_LIMIT_ENABLED
+        return self.ENVIRONMENT != "test"
+
+    @property
+    def hsts_enabled(self) -> bool:
+        if self.SECURITY_HSTS_ENABLED is not None:
+            return self.SECURITY_HSTS_ENABLED
+        return self.ENVIRONMENT not in ("development", "test")
+
     # ------------------------------------------------------------------
     # Validators
     # ------------------------------------------------------------------

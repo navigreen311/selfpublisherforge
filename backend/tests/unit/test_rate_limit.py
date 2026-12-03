@@ -369,7 +369,11 @@ class TestExtraction:
         request = MagicMock()
         request.state.user = None
         request.headers = {"X-Forwarded-For": "10.0.0.1, 10.0.0.2"}
-        assert _extract_identifier(request) == "ip:10.0.0.1"
+        # FX-03: only honoured behind a trusted proxy (opt-in); by default a
+        # client could rotate the header to dodge the limiter.
+        assert _extract_identifier(request, trust_forwarded_for=True) == "ip:10.0.0.1"
+        request.client.host = "1.2.3.4"
+        assert _extract_identifier(request, trust_forwarded_for=False) == "ip:1.2.3.4"
 
     def test_extract_identifier_no_client(self) -> None:
         """When request.client is None, should fall back to 'unknown'."""
