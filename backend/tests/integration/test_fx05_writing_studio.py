@@ -20,7 +20,7 @@ from sqlalchemy import select
 from app.core.security import create_access_token, hash_password
 from app.models.content import Chapter, ChapterVersion, Manuscript
 from app.models.project import Book, Project
-from app.models.user import User
+from app.models.user import User, UserSession
 
 ROUTER = Path(__file__).resolve().parents[2] / "app" / "modules" / "ai_writing" / "router.py"
 
@@ -53,7 +53,13 @@ async def _viewer_headers(db_session, tenant) -> dict[str, str]:
     )
     db_session.add(user)
     await db_session.flush()
-    token = create_access_token({"sub": str(user.id), "org_id": str(tenant.org_id), "role": "viewer"})
+    # get_current_user (FX-01) only accepts tokens bound to a live session (`sid`).
+    login = UserSession(id=uuid.uuid4(), user_id=user.id)
+    db_session.add(login)
+    await db_session.flush()
+    token = create_access_token(
+        {"sub": str(user.id), "org_id": str(tenant.org_id), "role": "viewer", "sid": str(login.id)}
+    )
     return {"Authorization": f"Bearer {token}"}
 
 
