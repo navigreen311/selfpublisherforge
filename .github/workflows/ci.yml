@@ -136,6 +136,7 @@ jobs:
       # Ratchet: measured 62.3% on 2026-12-02 when the suite first ran in full.
       # Target 75. Never lower this; raise it as tests land.
       # Raised to 65 on 2026-12-03: measured 65.07% on main after the FX sprint (PR #31).
+      # Raised to 69 on 2026-12-03: measured 69.49% on main after P-00 (PR #37).
       # -n auto (pytest-xdist): one worker per core. pytest-cov combines the
       # workers' coverage before --cov-fail-under is checked, so the gate
       # still applies to the whole suite. Each worker uses its own in-memory
@@ -149,7 +150,7 @@ jobs:
             --cov=app \
             --cov-report=xml:coverage.xml \
             --cov-report=term-missing \
-            --cov-fail-under=65 \
+            --cov-fail-under=69 \
             --junitxml=junit.xml \
             -x
 
