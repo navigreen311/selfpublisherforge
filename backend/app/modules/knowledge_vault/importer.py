@@ -8,11 +8,18 @@ import logging
 import re
 from typing import Any, cast
 
-import httpx
-
 from app.config import get_settings
+from app.core.safe_fetch import safe_get
 
 logger = logging.getLogger(__name__)
+
+IMPORT_FETCH_TIMEOUT_SECONDS = 15.0
+IMPORT_MAX_BYTES = 5 * 1024 * 1024
+_USER_AGENT = "SelfPublisherForge/1.0"
+
+
+class ImportFetchError(RuntimeError):
+    """The URL was allowed but the fetch did not produce a usable page (non-2xx)."""
 
 
 # ── URL content extraction ───────────────────────────────────────
@@ -20,13 +27,26 @@ logger = logging.getLogger(__name__)
 
 async def extract_from_url(url: str) -> dict[str, Any]:
     """
-    Fetch a URL and extract its textual content.
+    Fetch a user-supplied URL and extract its textual content.
     Returns {"title": str, "content": str, "source_url": str}.
+
+    Goes through ``safe_get`` (CodeQL #6): private, loopback, link-local and
+    cloud-metadata addresses are refused before connecting, on every redirect
+    hop, and the response is capped in size and time. Raises
+    ``UnsafeURLError`` (a ``ValueError``) for a refused URL,
+    ``ResponseTooLargeError``, ``httpx.TimeoutException`` /
+    ``httpx.TransportError`` for network failures, and ``ImportFetchError``
+    for a non-2xx answer.
     """
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-        resp = await client.get(url, headers={"User-Agent": "SelfPublisherForge/1.0"})
-        resp.raise_for_status()
-        html = resp.text
+    resp = await safe_get(
+        url,
+        headers={"User-Agent": _USER_AGENT},
+        timeout=IMPORT_FETCH_TIMEOUT_SECONDS,
+        max_bytes=IMPORT_MAX_BYTES,
+    )
+    if not 200 <= resp.status_code < 300:
+        raise ImportFetchError(f"the page answered HTTP {resp.status_code}")
+    html = resp.text
 
     title = _extract_html_title(html)
     text_content = _strip_html_tags(html)

@@ -66,3 +66,22 @@ the files are outside FX-07's list or the alert is real.
 | #5 | py/full-ssrf, **critical** | `backend/app/modules/cover_design/analyzer.py:165` | `httpx.get(url, follow_redirects=True)` on a user-supplied image URL, no host allow-list or private-IP block. | A package that owns `cover_design/`. |
 | #6 | py/full-ssrf, **critical** | `backend/app/modules/knowledge_vault/importer.py:27` | `extract_from_url(url)` fetches any user-supplied URL with redirects on. | A package that owns `knowledge_vault/`. |
 | #12 | py/stack-trace-exposure, medium | `backend/app/modules/ai_writing/router.py:80` | Below the high bar; listed for completeness. | Owner of `ai_writing/`. |
+
+
+---
+
+# P-15 escalations (knowledge vault)
+
+## 1. Optional beat entry for `knowledge_vault.reindex_pending` (tasks/config.py — not P-15's file)
+
+**What:** a Celery beat entry (and, if the coordinator routes by domain, a route) for the new task
+`knowledge_vault.reindex_pending` defined in `backend/app/tasks/knowledge_vault.py`. Suggested
+schedule: every 5 minutes, default queue, kwargs `{"limit": 500}`.
+
+**Why:** the durable outbox (`knowledge_index_outbox`, migration 043) is already drained without
+beat: every successful Elasticsearch write drains up to 25 due rows and every search drains up to 10
+before querying ES (and serves from the database while the org still has queued rows, so results
+are never missing entries). The beat entry only matters for an org that neither writes nor searches
+after an outage — its ES index would stay behind until its next activity. Nothing is lost without it.
+
+**Not done here:** tasks/config.py is owned by P-00 / P-23.
