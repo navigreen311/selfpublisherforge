@@ -153,12 +153,22 @@ jobs:
           echo "Frontend: ${{ env.ECR_REGISTRY }}/selfpublisherforge-frontend:${{ steps.meta.outputs.tag }}"
 
   # ---------------------------------------------------------------------------
-  # Deploy to Staging ECS
+  # Deploy to Staging ECS — rolling update (decision D-9)
   # ---------------------------------------------------------------------------
+  # Order: register the new task definitions -> check every injected secret
+  # has a value -> run migrations as a one-off task from the NEW image (must
+  # exit 0) -> update each service and wait for it. The ECS deployment
+  # circuit breaker (infra/terraform/ecs.tf) rolls a service back by itself
+  # when the new tasks never pass the ALB readiness check; ecs-deploy.sh
+  # deploy then fails the job instead of reporting the rolled-back service as
+  # a success. The same script drives production.
   deploy:
     name: Deploy to Staging ECS
     runs-on: ubuntu-latest
     needs: build-and-push
+    env:
+      IMAGE_TAG: ${{ needs.build-and-push.outputs.image-tag }}
+      DEPLOY: infra/scripts/ecs-deploy.sh
     steps:
       - uses: actions/checkout@v4
 
@@ -168,110 +178,70 @@ jobs:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Download API task definition
+      - name: Register task definitions with the new images
+        id: register
         run: |
-          aws ecs describe-task-definition \
-            --task-definition selfpublisherforge-api-staging \
-            --query taskDefinition > api-task-def.json
+          API_IMAGE="${ECR_REGISTRY}/selfpublisherforge-api:${IMAGE_TAG}"
+          FRONTEND_IMAGE="${ECR_REGISTRY}/selfpublisherforge-frontend:${IMAGE_TAG}"
+          # Plain assignments, so a failed registration fails the step (a
+          # failing $(...) inside an echo argument would not).
+          API_TD="$(bash "$DEPLOY" register "selfpublisherforge-api-${ENVIRONMENT}" api "$API_IMAGE")"
+          FRONTEND_TD="$(bash "$DEPLOY" register "selfpublisherforge-frontend-${ENVIRONMENT}" frontend "$FRONTEND_IMAGE")"
+          WORKER_TD="$(bash "$DEPLOY" register "selfpublisherforge-worker-${ENVIRONMENT}" worker "$API_IMAGE")"
+          BEAT_TD="$(bash "$DEPLOY" register "selfpublisherforge-beat-${ENVIRONMENT}" beat "$API_IMAGE")"
+          {
+            echo "api=${API_TD}"
+            echo "frontend=${FRONTEND_TD}"
+            echo "worker=${WORKER_TD}"
+            echo "beat=${BEAT_TD}"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Update API task definition with new image
-        id: render-api
-        uses: aws-actions/amazon-ecs-render-task-definition@v1
-        with:
-          task-definition: api-task-def.json
-          container-name: api
-          image: ${{ env.ECR_REGISTRY }}/selfpublisherforge-api:${{ needs.build-and-push.outputs.image-tag }}
+      - name: Check every injected secret has a value
+        env:
+          API_TASK_DEF: ${{ steps.register.outputs.api }}
+        run: bash "$DEPLOY" check-secrets "$API_TASK_DEF"
 
-      - name: Deploy API to ECS
-        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
-        with:
-          task-definition: ${{ steps.render-api.outputs.task-definition }}
-          service: selfpublisherforge-api-staging
-          cluster: ${{ env.ECS_CLUSTER }}
-          wait-for-service-stability: true
-          wait-for-minutes: 10
+      - name: Run database migrations (one-off ECS task, alembic upgrade head)
+        env:
+          API_TASK_DEF: ${{ steps.register.outputs.api }}
+        run: bash "$DEPLOY" migrate "$ECS_CLUSTER" "selfpublisherforge-api-${ENVIRONMENT}" "$API_TASK_DEF" api
 
-      - name: Download Frontend task definition
-        run: |
-          aws ecs describe-task-definition \
-            --task-definition selfpublisherforge-frontend-staging \
-            --query taskDefinition > frontend-task-def.json
+      - name: Deploy API
+        env:
+          TASK_DEF: ${{ steps.register.outputs.api }}
+        run: bash "$DEPLOY" deploy "$ECS_CLUSTER" "selfpublisherforge-api-${ENVIRONMENT}" "$TASK_DEF"
 
-      - name: Update Frontend task definition with new image
-        id: render-frontend
-        uses: aws-actions/amazon-ecs-render-task-definition@v1
-        with:
-          task-definition: frontend-task-def.json
-          container-name: frontend
-          image: ${{ env.ECR_REGISTRY }}/selfpublisherforge-frontend:${{ needs.build-and-push.outputs.image-tag }}
+      - name: Deploy Frontend
+        env:
+          TASK_DEF: ${{ steps.register.outputs.frontend }}
+        run: bash "$DEPLOY" deploy "$ECS_CLUSTER" "selfpublisherforge-frontend-${ENVIRONMENT}" "$TASK_DEF"
 
-      - name: Deploy Frontend to ECS
-        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
-        with:
-          task-definition: ${{ steps.render-frontend.outputs.task-definition }}
-          service: selfpublisherforge-frontend-staging
-          cluster: ${{ env.ECS_CLUSTER }}
-          wait-for-service-stability: true
-          wait-for-minutes: 10
+      - name: Deploy Worker
+        env:
+          TASK_DEF: ${{ steps.register.outputs.worker }}
+        run: bash "$DEPLOY" deploy "$ECS_CLUSTER" "selfpublisherforge-worker-${ENVIRONMENT}" "$TASK_DEF"
 
-      - name: Deploy Worker to ECS
-        run: |
-          aws ecs update-service \
-            --cluster ${{ env.ECS_CLUSTER }} \
-            --service selfpublisherforge-worker-staging \
-            --force-new-deployment
-          aws ecs wait services-stable \
-            --cluster ${{ env.ECS_CLUSTER }} \
-            --services selfpublisherforge-worker-staging
-
-      - name: Deploy Beat to ECS
-        run: |
-          aws ecs update-service \
-            --cluster ${{ env.ECS_CLUSTER }} \
-            --service selfpublisherforge-beat-staging \
-            --force-new-deployment
-          aws ecs wait services-stable \
-            --cluster ${{ env.ECS_CLUSTER }} \
-            --services selfpublisherforge-beat-staging
+      - name: Deploy Beat
+        env:
+          TASK_DEF: ${{ steps.register.outputs.beat }}
+        run: bash "$DEPLOY" deploy "$ECS_CLUSTER" "selfpublisherforge-beat-${ENVIRONMENT}" "$TASK_DEF"
 
   # ---------------------------------------------------------------------------
-  # Smoke Test — Verify Staging Health
+  # Smoke Test — Verify Staging Readiness
   # ---------------------------------------------------------------------------
   smoke-test:
     name: Smoke Test (Staging)
     runs-on: ubuntu-latest
     needs: deploy
     steps:
-      - name: Health check with retries
-        run: |
-          HEALTH_URL="${{ secrets.STAGING_URL }}/health"
-          MAX_RETRIES=5
-          RETRY_DELAY=10
-          ATTEMPT=0
+      - uses: actions/checkout@v4
 
-          echo "Running smoke test against $HEALTH_URL"
-
-          while [ $ATTEMPT -lt $MAX_RETRIES ]; do
-            ATTEMPT=$((ATTEMPT + 1))
-            echo "Attempt $ATTEMPT of $MAX_RETRIES..."
-
-            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$HEALTH_URL" || echo "000")
-
-            if [ "$HTTP_STATUS" = "200" ]; then
-              echo "Health check passed (HTTP $HTTP_STATUS)"
-              exit 0
-            fi
-
-            echo "Health check returned HTTP $HTTP_STATUS"
-
-            if [ $ATTEMPT -lt $MAX_RETRIES ]; then
-              echo "Retrying in ${RETRY_DELAY}s..."
-              sleep $RETRY_DELAY
-            fi
-          done
-
-          echo "::error::Smoke test failed after $MAX_RETRIES attempts. Last HTTP status: $HTTP_STATUS"
-          exit 1
+      # /health/ready answers 200 only when the database, Redis and the Celery
+      # broker are reachable; /health (liveness) would pass with all three down.
+      - name: Readiness check with retries
+        env:
+          READY_URL: ${{ secrets.STAGING_URL }}/health/ready
+        run: bash infra/scripts/ecs-deploy.sh verify-ready "$READY_URL" 5 10
 
   # ---------------------------------------------------------------------------
   # Run E2E Tests Against Staging
