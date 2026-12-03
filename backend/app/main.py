@@ -49,6 +49,14 @@ def _log_startup_config_warnings() -> None:
     else:
         logger.info("Email provider: SMTP (%s)", s.SMTP_HOST)
 
+    # --- Rate limiting behind a load balancer ---
+    if s.ENVIRONMENT == "production" and s.rate_limit_enabled and s.RATE_LIMIT_TRUSTED_PROXY_HOPS == 0:
+        logger.warning(
+            "RATE_LIMIT_TRUSTED_PROXY_HOPS=0: anonymous callers are keyed by the socket peer. "
+            "Behind a load balancer that is the balancer, so they all share one bucket "
+            "(login: 5 per 5 minutes for everyone). Set it to the number of proxies (ALB = 1)."
+        )
+
     # --- Optional integrations: configured vs not ---
     integrations = {
         "Google OAuth": bool(s.GOOGLE_CLIENT_ID and s.GOOGLE_CLIENT_SECRET),
@@ -123,7 +131,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         RateLimitMiddleware,
         enabled=settings.rate_limit_enabled,
-        trust_forwarded_for=settings.RATE_LIMIT_TRUST_FORWARDED_FOR,
+        trusted_proxy_hops=settings.RATE_LIMIT_TRUSTED_PROXY_HOPS,
         rules=RuleSet(overrides=settings.RATE_LIMIT_OVERRIDES, multiplier=settings.RATE_LIMIT_MULTIPLIER),
     )
     app.add_middleware(

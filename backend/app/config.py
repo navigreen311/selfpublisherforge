@@ -135,10 +135,12 @@ class Settings(BaseSettings):
     # 5 requests per 300 seconds. Patterns use the same * wildcard as
     # app/core/rate_limits_config.py. Set as JSON in the environment.
     RATE_LIMIT_OVERRIDES: dict[str, str] = {}
-    # Only trust X-Forwarded-For when the app sits behind a proxy that
-    # overwrites it (the ALB). Otherwise a client rotates the header and gets
-    # a fresh bucket per request.
-    RATE_LIMIT_TRUST_FORWARDED_FOR: bool = False
+    # Number of proxies in front of the app that APPEND to X-Forwarded-For
+    # (the ALB = 1). 0 ignores the header. The client IP is the entry that
+    # many places from the right; anything further left is client-supplied
+    # and spoofable. Behind the ALB with 0, every caller shares the ALB's IP
+    # and therefore one bucket.
+    RATE_LIMIT_TRUSTED_PROXY_HOPS: int = 0
     # Socket timeouts for the limiter's Redis client. A Redis that is down or
     # black-holed must not add more than this to every request (fail open).
     RATE_LIMIT_REDIS_TIMEOUT_SECONDS: float = 0.5

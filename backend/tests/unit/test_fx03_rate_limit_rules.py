@@ -102,16 +102,25 @@ class TestCallerKeying:
         assert _extract_identifier(_request("Bearer not.a.jwt")) == "ip:9.9.9.9"
         assert _extract_identifier(_request("Basic dXNlcjpwYXNz")) == "ip:9.9.9.9"
 
-    def test_forwarded_for_ignored_unless_trusted(self):
-        req = _request(xff="1.1.1.1, 10.0.0.1")
-        assert _extract_identifier(req, trust_forwarded_for=False) == "ip:9.9.9.9"
-        assert _extract_identifier(req, trust_forwarded_for=True) == "ip:1.1.1.1"
+    def test_forwarded_for_ignored_unless_proxies_trusted(self):
+        req = _request(xff="6.6.6.6, 1.1.1.1")
+        assert _extract_identifier(req, trusted_proxy_hops=0) == "ip:9.9.9.9"
+
+    def test_spoofed_leftmost_entry_is_not_used(self):
+        # Client sent "6.6.6.6"; the ALB appended the real peer 1.1.1.1.
+        req = _request(xff="6.6.6.6, 1.1.1.1")
+        assert _extract_identifier(req, trusted_proxy_hops=1) == "ip:1.1.1.1"
+        assert _extract_identifier(req, trusted_proxy_hops=2) == "ip:6.6.6.6"
+        # More hops configured than entries present: take the leftmost.
+        assert _extract_identifier(_request(xff="1.1.1.1"), trusted_proxy_hops=3) == "ip:1.1.1.1"
 
     def test_forwarded_for_default_comes_from_settings(self):
         req = _request(xff="1.1.1.1")
         with patch("app.core.rate_limit.get_settings") as gs:
-            gs.return_value.RATE_LIMIT_TRUST_FORWARDED_FOR = False
+            gs.return_value.RATE_LIMIT_TRUSTED_PROXY_HOPS = 0
             assert _extract_identifier(req) == "ip:9.9.9.9"
+            gs.return_value.RATE_LIMIT_TRUSTED_PROXY_HOPS = 1
+            assert _extract_identifier(req) == "ip:1.1.1.1"
 
 
 class TestDefaultLimiter:

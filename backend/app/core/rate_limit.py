@@ -145,16 +145,20 @@ def _extract_tier(request: Request) -> PlanTier:
     return PlanTier.FREE
 
 
-def _client_ip(request: Request, trust_forwarded_for: bool) -> str:
-    """The caller's IP. X-Forwarded-For only counts behind a trusted proxy.
+def _client_ip(request: Request, trusted_proxy_hops: int) -> str:
+    """The caller's IP. X-Forwarded-For only counts behind trusted proxies.
 
-    Trusting it unconditionally lets any client pick its own bucket by sending
-    a new value on every request, which switches the limiter off.
+    Each proxy appends the address it received the request from, so with N
+    trusted proxies the client is the N-th entry from the RIGHT. The leftmost
+    entry is whatever the client sent: trusting it lets any client pick its
+    own bucket on every request, which switches the limiter off.
     """
-    if trust_forwarded_for:
+    if trusted_proxy_hops > 0:
         forwarded = request.headers.get("X-Forwarded-For")
         if forwarded:
-            return forwarded.split(",")[0].strip()
+            hops = [part.strip() for part in forwarded.split(",") if part.strip()]
+            if hops:
+                return hops[-min(trusted_proxy_hops, len(hops))]
     return request.client.host if request.client else "unknown"
 
 
@@ -179,7 +183,7 @@ def _user_id_from_bearer(request: Request) -> str | None:
     return str(sub) if sub else None
 
 
-def _extract_identifier(request: Request, trust_forwarded_for: bool | None = None) -> str:
+def _extract_identifier(request: Request, trusted_proxy_hops: int | None = None) -> str:
     """
     Build a unique identifier for rate limiting.
 
@@ -194,9 +198,9 @@ def _extract_identifier(request: Request, trust_forwarded_for: bool | None = Non
     user_id = _user_id_from_bearer(request)
     if user_id:
         return f"user:{user_id}"
-    if trust_forwarded_for is None:
-        trust_forwarded_for = get_settings().RATE_LIMIT_TRUST_FORWARDED_FOR
-    return f"ip:{_client_ip(request, trust_forwarded_for)}"
+    if trusted_proxy_hops is None:
+        trusted_proxy_hops = get_settings().RATE_LIMIT_TRUSTED_PROXY_HOPS
+    return f"ip:{_client_ip(request, trusted_proxy_hops)}"
 
 
 # ---------------------------------------------------------------------------
@@ -331,12 +335,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         limiter: SlidingWindowRateLimiter | None = None,
         *,
         enabled: bool = True,
-        trust_forwarded_for: bool | None = None,
+        trusted_proxy_hops: int | None = None,
         rules: RuleSet | None = None,
     ) -> None:
         super().__init__(app)
         self.enabled = enabled
-        self.trust_forwarded_for = trust_forwarded_for
+        self.trusted_proxy_hops = trusted_proxy_hops
         self.rules = rules or RuleSet()
         self._legacy_limiter: Any = None
         self.limiter: Any = None
@@ -354,7 +358,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             self._legacy_limiter = limiter
 
     async def _check(self, request: Request) -> tuple[bool, dict[str, str]]:
-        identifier = _extract_identifier(request, self.trust_forwarded_for)
+        identifier = _extract_identifier(request, self.trusted_proxy_hops)
         tier = _extract_tier(request)
         path = request.url.path
         if self._legacy_limiter is not None:
