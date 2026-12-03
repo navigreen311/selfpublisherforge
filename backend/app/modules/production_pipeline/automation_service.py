@@ -45,9 +45,14 @@ async def get_automations(db: AsyncSession, pipeline_id: uuid.UUID) -> list[Pipe
     return list(result.scalars().all())
 
 
-async def update_automation(db: AsyncSession, automation_id: uuid.UUID, **kwargs) -> PipelineAutomation | None:
-    """Update an automation rule."""
-    stmt = select(PipelineAutomation).where(PipelineAutomation.id == automation_id)
+async def update_automation(
+    db: AsyncSession, automation_id: uuid.UUID, *, pipeline_id: uuid.UUID, **kwargs
+) -> PipelineAutomation | None:
+    """Update an automation rule of ``pipeline_id`` (another pipeline's: not found)."""
+    stmt = select(PipelineAutomation).where(
+        PipelineAutomation.id == automation_id,
+        PipelineAutomation.pipeline_id == pipeline_id,
+    )
     result = await db.execute(stmt)
     automation = result.scalar_one_or_none()
     if not automation:
@@ -62,9 +67,12 @@ async def update_automation(db: AsyncSession, automation_id: uuid.UUID, **kwargs
     return automation
 
 
-async def delete_automation(db: AsyncSession, automation_id: uuid.UUID) -> bool:
-    """Delete an automation rule."""
-    stmt = select(PipelineAutomation).where(PipelineAutomation.id == automation_id)
+async def delete_automation(db: AsyncSession, automation_id: uuid.UUID, *, pipeline_id: uuid.UUID) -> bool:
+    """Delete an automation rule of ``pipeline_id`` (another pipeline's: not found)."""
+    stmt = select(PipelineAutomation).where(
+        PipelineAutomation.id == automation_id,
+        PipelineAutomation.pipeline_id == pipeline_id,
+    )
     result = await db.execute(stmt)
     automation = result.scalar_one_or_none()
     if not automation:

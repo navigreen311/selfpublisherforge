@@ -66,7 +66,17 @@ async def create_pipeline(
 
     # If a template_id is provided, seed tasks from the template
     if payload.template_id:
-        template = await db.get(PipelineTemplate, payload.template_id)
+        # Same visibility rule as list_templates: own or public. A private
+        # template of another org is ignored, as if the id did not exist.
+        template = (
+            await db.execute(
+                select(PipelineTemplate).where(
+                    PipelineTemplate.id == payload.template_id,
+                    (PipelineTemplate.org_id == org_id) | (PipelineTemplate.is_public.is_(True)),
+                    PipelineTemplate.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
         if template and template.task_definitions:
             for idx, td in enumerate(template.task_definitions):
                 task = PipelineTask(

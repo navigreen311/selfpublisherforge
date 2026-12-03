@@ -204,13 +204,13 @@ class TestMultipleClients:
 
     def test_three_clients_same_room(self, client: TestClient, valid_token: str) -> None:
         """Test broadcast reaches all three clients."""
-        with client.websocket_connect(f"/api/v1/ws/agents/org-1?token={valid_token}") as ws1:
+        with client.websocket_connect(f"/api/v1/ws/agents/org-456?token={valid_token}") as ws1:
             ws1.receive_json()  # welcome
 
-            with client.websocket_connect(f"/api/v1/ws/agents/org-1?token={valid_token}") as ws2:
+            with client.websocket_connect(f"/api/v1/ws/agents/org-456?token={valid_token}") as ws2:
                 ws2.receive_json()  # welcome
 
-                with client.websocket_connect(f"/api/v1/ws/agents/org-1?token={valid_token}") as ws3:
+                with client.websocket_connect(f"/api/v1/ws/agents/org-456?token={valid_token}") as ws3:
                     ws3.receive_json()  # welcome
 
                     # Send from client 1
@@ -256,16 +256,16 @@ class TestReconnection:
         self, client: TestClient, valid_token: str, test_manager: ConnectionManager
     ) -> None:
         """Test client leaving and rejoining doesn't break room."""
-        with client.websocket_connect(f"/api/v1/ws/agents/org-1?token={valid_token}") as ws1:
+        with client.websocket_connect(f"/api/v1/ws/agents/org-456?token={valid_token}") as ws1:
             ws1.receive_json()  # welcome
 
             # Another client joins
-            with client.websocket_connect(f"/api/v1/ws/agents/org-1?token={valid_token}") as ws2:
+            with client.websocket_connect(f"/api/v1/ws/agents/org-456?token={valid_token}") as ws2:
                 ws2.receive_json()  # welcome
-                assert test_manager.get_connection_count(WSChannel.AGENTS, "org-1") == 2
+                assert test_manager.get_connection_count(WSChannel.AGENTS, "org-456") == 2
 
             # ws2 disconnected
-            assert test_manager.get_connection_count(WSChannel.AGENTS, "org-1") == 1
+            assert test_manager.get_connection_count(WSChannel.AGENTS, "org-456") == 1
 
             # ws1 still receives messages
             ws1.send_json({"type": "task_completed"})
@@ -300,7 +300,7 @@ class TestMessageOrdering:
 
     def test_concurrent_messages_all_delivered(self, client: TestClient, valid_token: str) -> None:
         """Test all messages are delivered even when sent rapidly."""
-        with client.websocket_connect(f"/api/v1/ws/agents/org-1?token={valid_token}") as ws:
+        with client.websocket_connect(f"/api/v1/ws/agents/org-456?token={valid_token}") as ws:
             ws.receive_json()  # welcome
 
             # Send 10 messages rapidly
@@ -443,12 +443,12 @@ class TestErrorHandling:
         self, client: TestClient, valid_token: str, test_manager: ConnectionManager
     ) -> None:
         """Test manager state is correct after client disconnects with error."""
-        with client.websocket_connect(f"/api/v1/ws/agents/org-1?token={valid_token}") as ws:
+        with client.websocket_connect(f"/api/v1/ws/agents/org-456?token={valid_token}") as ws:
             ws.receive_json()  # welcome
-            assert test_manager.get_connection_count(WSChannel.AGENTS, "org-1") == 1
+            assert test_manager.get_connection_count(WSChannel.AGENTS, "org-456") == 1
 
         # After disconnect, connection should be cleaned up
-        assert test_manager.get_connection_count(WSChannel.AGENTS, "org-1") == 0
+        assert test_manager.get_connection_count(WSChannel.AGENTS, "org-456") == 0
 
 
 # ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ from defusedxml.common import DefusedXmlException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.audiobook import AudiobookChapter, AudiobookPronunciation
+from app.models.audiobook import AudiobookChapter, AudiobookProject, AudiobookPronunciation
 from app.modules.audiobook.schemas import PronunciationCreate
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ async def generate_ssml(
       4. Save ssml_text to chapter
       5. Return SSML result with dialogue/emotion segments
     """
-    chapter = await _get_chapter(db, project_id, chapter_id)
+    chapter = await _get_chapter(db, project_id, chapter_id, org_id)
     if not chapter:
         return None  # type: ignore[return-value]
 
@@ -111,7 +111,7 @@ async def update_ssml(
 
     Validates SSML syntax before saving.
     """
-    chapter = await _get_chapter(db, project_id, chapter_id)
+    chapter = await _get_chapter(db, project_id, chapter_id, org_id)
     if not chapter:
         return None  # type: ignore[return-value]
 
@@ -206,12 +206,23 @@ async def _get_chapter(
     db: AsyncSession,
     project_id: uuid.UUID,
     chapter_id: uuid.UUID,
+    org_id: uuid.UUID,
 ) -> AudiobookChapter | None:
-    """Fetch a chapter belonging to the given project."""
-    stmt = select(AudiobookChapter).where(
-        AudiobookChapter.id == chapter_id,
-        AudiobookChapter.audiobook_project_id == project_id,
-        AudiobookChapter.deleted_at.is_(None),
+    """Fetch a chapter belonging to the given project *in the caller's org*.
+
+    Chapters have no org_id of their own; the parent AudiobookProject carries
+    it. Another org's chapter returns None, exactly like a missing one.
+    """
+    stmt = (
+        select(AudiobookChapter)
+        .join(AudiobookProject, AudiobookChapter.audiobook_project_id == AudiobookProject.id)
+        .where(
+            AudiobookChapter.id == chapter_id,
+            AudiobookChapter.audiobook_project_id == project_id,
+            AudiobookProject.org_id == org_id,
+            AudiobookProject.deleted_at.is_(None),
+            AudiobookChapter.deleted_at.is_(None),
+        )
     )
     result = await db.execute(stmt)
     return result.scalar_one_or_none()

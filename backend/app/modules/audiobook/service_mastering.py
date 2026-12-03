@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import AppException, ForbiddenError, NotFoundError
+from app.core.exceptions import AppException, NotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +47,15 @@ async def _get_project_or_404(
     project_id: UUID,
     org_id: UUID,
 ):
-    """Fetch an audiobook project, verifying it belongs to the org."""
+    """Fetch an audiobook project, verifying it belongs to the org.
+
+    Another org's project raises NotFoundError (404), not 403, so the caller
+    cannot tell it exists.
+    """
     model = _project_model()
     query = select(model).where(
         model.id == project_id,
+        model.org_id == org_id,
         model.deleted_at.is_(None),
     )
     result = await db.execute(query)
@@ -58,9 +63,6 @@ async def _get_project_or_404(
 
     if not project:
         raise NotFoundError("Audiobook project")
-
-    if project.org_id != org_id:
-        raise ForbiddenError("Access denied to this audiobook project.")
 
     return project
 

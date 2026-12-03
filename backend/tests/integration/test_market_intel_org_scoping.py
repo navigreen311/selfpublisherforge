@@ -8,9 +8,9 @@ org_id-based tenant isolation:
   - Different orgs see only their own data
   - Null org_id falls back to unscoped queries
 
-Known router gaps documented in tests:
-  - GET /competitors/{id} does not pass org_id (cross-tenant read by ID)
-  - GET /snapshots does not pass org_id (all snapshots visible to any org)
+Router gaps closed by FX-02 (assertions flipped from "cross-tenant succeeds"):
+  - GET /competitors/{id} now passes org_id: another org's id is a 404
+  - GET /snapshots now passes org_id: own + shared (org_id NULL) rows only
 """
 
 from __future__ import annotations
@@ -340,13 +340,12 @@ class TestCompetitorTrackOrgScoping:
 
 
 # ===========================================================================
-# Test class: Competitor get-by-ID (current gap: no org scoping)
+# Test class: Competitor get-by-ID (scoped since FX-02)
 # ===========================================================================
 
 
 class TestCompetitorGetByIdScoping:
-    """GET /competitors/{id} currently does NOT pass org_id to the service.
-    These tests document the current behavior."""
+    """GET /competitors/{id} passes org_id to the service (FX-02)."""
 
     @pytest.mark.asyncio
     async def test_owner_can_get_own_competitor_by_id(self, db_session: AsyncSession, client_org_a: AsyncClient):
@@ -359,23 +358,15 @@ class TestCompetitorGetByIdScoping:
         assert resp.json()["asin"] == "B000000007"
 
     @pytest.mark.asyncio
-    async def test_cross_org_get_by_id_currently_not_scoped(
+    async def test_cross_org_get_by_id_returns_404(
         self, db_session: AsyncSession, client_org_a: AsyncClient, client_org_b: AsyncClient
     ):
-        """KNOWN GAP: GET /competitors/{id} does not filter by org_id.
-
-        Org B can currently read org A's competitor by ID because the router
-        does not pass org_id to svc.get_competitor(). This test documents
-        the current (unscoped) behavior. When the router is updated to pass
-        org_id, change the assertion to expect 404.
-        """
+        """Org B cannot read org A's competitor by ID: 404, not 403 (FX-02)."""
         book = await _seed_competitor(db_session, "B000000013", ORG_A, title="Secret A Book")
         comp_id = str(book.id)
 
         resp = await client_org_b.get(f"{BASE}/competitors/{comp_id}")
-        # Current behavior: 200 (not scoped)
-        # Expected after fix: 404
-        assert resp.status_code == 200
+        assert resp.status_code == 404
 
     @pytest.mark.asyncio
     async def test_nonexistent_competitor_returns_404(self, client_org_a: AsyncClient):
@@ -386,22 +377,16 @@ class TestCompetitorGetByIdScoping:
 
 
 # ===========================================================================
-# Test class: Snapshot endpoint (current gap: no org scoping in router)
+# Test class: Snapshot endpoint (scoped since FX-02)
 # ===========================================================================
 
 
 class TestSnapshotOrgScoping:
-    """GET /snapshots currently does NOT pass org_id to svc.get_snapshots().
-    These tests document the actual behavior."""
+    """GET /snapshots passes org_id to svc.get_snapshots() (FX-02)."""
 
     @pytest.mark.asyncio
-    async def test_snapshots_currently_unscoped(self, db_session: AsyncSession, client_org_a: AsyncClient):
-        """KNOWN GAP: The snapshots endpoint does not pass org_id.
-
-        All snapshots are visible regardless of the caller's org.  When the
-        router is updated to pass org_id=current_user['org_id'], update this
-        test to assert only org A's snapshot is returned.
-        """
+    async def test_snapshots_scoped_to_caller_org(self, db_session: AsyncSession, client_org_a: AsyncClient):
+        """Org A sees its own snapshot, not org B's (FX-02)."""
         cat_a = await _seed_category(db_session, ORG_A, "999001", "Org A Category")
         cat_b = await _seed_category(db_session, ORG_B, "999002", "Org B Category")
         await _seed_snapshot(db_session, cat_a, ORG_A, day=1)
@@ -410,8 +395,7 @@ class TestSnapshotOrgScoping:
         resp = await client_org_a.get(f"{BASE}/snapshots")
         assert resp.status_code == 200
         data = resp.json()
-        # Currently unscoped: both org's snapshots are returned
-        assert len(data) == 2
+        assert len(data) == 1
 
     @pytest.mark.asyncio
     async def test_snapshots_empty_when_no_data(self, client_org_a: AsyncClient):

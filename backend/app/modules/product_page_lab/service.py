@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError, ValidationError
-from app.models.project import Book
+from app.models.project import Book, Project
 from app.models.publishing import Listing
 from app.modules.product_page_lab.analyzer import analyze_listing
 from app.modules.product_page_lab.blurb_generator import (
@@ -62,6 +62,8 @@ _MIN_SAMPLE_SIZE = 100
 async def analyze_amazon_listing(
     request: ListingAnalyzeRequest,
     db: AsyncSession,
+    *,
+    org_id: UUID,
 ) -> ListingAnalysis:
     """Analyze an Amazon listing by ASIN, URL, or book ID.
 
@@ -78,9 +80,14 @@ async def analyze_amazon_listing(
     book: Book | None = None
 
     if request.book_id is not None:
+        # Book has no org_id; scope through its Project (another org's book
+        # is reported exactly like a missing one).
         result = await db.execute(
-            select(Book).where(
+            select(Book)
+            .join(Project, Book.project_id == Project.id)
+            .where(
                 Book.id == request.book_id,
+                Project.org_id == org_id,
                 Book.deleted_at.is_(None),
             )
         )
@@ -93,12 +100,15 @@ async def analyze_amazon_listing(
 
     if book is None and asin:
         result = await db.execute(
-            select(Book).where(
+            select(Book)
+            .join(Project, Book.project_id == Project.id)
+            .where(
                 Book.asin == asin,
+                Project.org_id == org_id,
                 Book.deleted_at.is_(None),
             )
         )
-        book = result.scalar_one_or_none()
+        book = result.scalars().first()
 
     if book is None:
         raise ValidationError(
@@ -298,12 +308,14 @@ async def list_ab_tests(
 async def get_ab_test(
     test_id: UUID,
     db: AsyncSession,
+    *,
+    org_id: UUID,
 ) -> ABTestResponse:
     """Get A/B test by ID with results.
 
     Raises ``NotFoundError`` when the test does not exist.
     """
-    ab_test = await _fetch_ab_test(test_id, db)
+    ab_test = await _fetch_ab_test(test_id, db, org_id)
     return _ab_test_to_response(ab_test)
 
 
@@ -311,6 +323,8 @@ async def update_ab_test(
     test_id: UUID,
     request: ABTestUpdateRequest,
     db: AsyncSession,
+    *,
+    org_id: UUID,
 ) -> ABTestResponse:
     """Update an existing A/B test.
 
@@ -318,7 +332,7 @@ async def update_ab_test(
     Status transitions are validated (e.g. cannot move a COMPLETED test
     back to DRAFT).
     """
-    ab_test = await _fetch_ab_test(test_id, db)
+    ab_test = await _fetch_ab_test(test_id, db, org_id)
 
     # Validate content changes only allowed when not running/completed
     content_fields_changing = request.variant_a is not None or request.variant_b is not None
@@ -359,13 +373,15 @@ async def update_ab_test(
 async def start_ab_test(
     test_id: UUID,
     db: AsyncSession,
+    *,
+    org_id: UUID,
 ) -> ABTestResponse:
     """Start an A/B test.
 
     Raises ``NotFoundError`` when the test does not exist.
     Raises ``ValidationError`` if the test is not in DRAFT or PAUSED status.
     """
-    ab_test = await _fetch_ab_test(test_id, db)
+    ab_test = await _fetch_ab_test(test_id, db, org_id)
 
     if ab_test.status not in (ABTestStatus.DRAFT.value, ABTestStatus.PAUSED.value):
         raise ValidationError(
@@ -384,13 +400,15 @@ async def start_ab_test(
 async def get_test_results(
     test_id: UUID,
     db: AsyncSession,
+    *,
+    org_id: UUID,
 ) -> ABTestResultsResponse:
     """Return detailed test metrics with statistical significance analysis.
 
     Computes click-through rates, a two-proportion z-test for statistical
     significance, and remaining time estimates.
     """
-    ab_test = await _fetch_ab_test(test_id, db)
+    ab_test = await _fetch_ab_test(test_id, db, org_id)
 
     # Auto-complete tests that have exceeded their duration
     if ab_test.status == ABTestStatus.RUNNING.value and ab_test.started_at is not None:
@@ -586,6 +604,8 @@ async def check_mobile_listing(
 async def get_conversion_scores(
     book_id: UUID,
     db: AsyncSession,
+    *,
+    org_id: UUID,
 ) -> ConversionScores:
     """Get aggregate conversion optimization scores for a book.
 
@@ -599,6 +619,7 @@ async def get_conversion_scores(
         select(ABTest)
         .where(
             ABTest.book_id == book_id,
+            ABTest.org_id == org_id,
             ABTest.status == ABTestStatus.COMPLETED.value,
             ABTest.deleted_at.is_(None),
         )
@@ -635,6 +656,7 @@ async def get_conversion_scores(
         .select_from(ABTest)
         .where(
             ABTest.book_id == book_id,
+            ABTest.org_id == org_id,
             ABTest.status == ABTestStatus.RUNNING.value,
             ABTest.deleted_at.is_(None),
         )
@@ -679,11 +701,15 @@ def _extract_asin_from_url(url: str) -> str | None:
     return None
 
 
-async def _fetch_ab_test(test_id: UUID, db: AsyncSession) -> ABTest:
-    """Fetch a single non-deleted ABTest or raise ``NotFoundError``."""
+async def _fetch_ab_test(test_id: UUID, db: AsyncSession, org_id: UUID) -> ABTest:
+    """Fetch a single non-deleted ABTest of ``org_id`` or raise ``NotFoundError``.
+
+    Another org's test raises the same NotFoundError (404) as a missing one.
+    """
     result = await db.execute(
         select(ABTest).where(
             ABTest.id == test_id,
+            ABTest.org_id == org_id,
             ABTest.deleted_at.is_(None),
         )
     )

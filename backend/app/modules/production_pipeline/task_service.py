@@ -66,10 +66,13 @@ async def move_task(
     return task
 
 
-async def add_checklist_item(db: AsyncSession, task_id: uuid.UUID, label: str) -> PipelineTask | None:
-    """Add an item to a task's checklist."""
+async def add_checklist_item(
+    db: AsyncSession, task_id: uuid.UUID, label: str, *, pipeline_id: uuid.UUID
+) -> PipelineTask | None:
+    """Add an item to a task's checklist (task must be in ``pipeline_id``)."""
     stmt = select(PipelineTask).where(
         PipelineTask.id == task_id,
+        PipelineTask.pipeline_id == pipeline_id,
         PipelineTask.deleted_at.is_(None),
     )
     result = await db.execute(stmt)
@@ -92,10 +95,13 @@ async def add_checklist_item(db: AsyncSession, task_id: uuid.UUID, label: str) -
     return task
 
 
-async def update_checklist_item(db: AsyncSession, task_id: uuid.UUID, item_id: str, done: bool) -> PipelineTask | None:
-    """Toggle a checklist item."""
+async def update_checklist_item(
+    db: AsyncSession, task_id: uuid.UUID, item_id: str, done: bool, *, pipeline_id: uuid.UUID
+) -> PipelineTask | None:
+    """Toggle a checklist item (task must be in ``pipeline_id``)."""
     stmt = select(PipelineTask).where(
         PipelineTask.id == task_id,
+        PipelineTask.pipeline_id == pipeline_id,
         PipelineTask.deleted_at.is_(None),
     )
     result = await db.execute(stmt)
@@ -114,10 +120,13 @@ async def update_checklist_item(db: AsyncSession, task_id: uuid.UUID, item_id: s
     return task
 
 
-async def delete_checklist_item(db: AsyncSession, task_id: uuid.UUID, item_id: str) -> PipelineTask | None:
-    """Remove a checklist item."""
+async def delete_checklist_item(
+    db: AsyncSession, task_id: uuid.UUID, item_id: str, *, pipeline_id: uuid.UUID
+) -> PipelineTask | None:
+    """Remove a checklist item (task must be in ``pipeline_id``)."""
     stmt = select(PipelineTask).where(
         PipelineTask.id == task_id,
+        PipelineTask.pipeline_id == pipeline_id,
         PipelineTask.deleted_at.is_(None),
     )
     result = await db.execute(stmt)
