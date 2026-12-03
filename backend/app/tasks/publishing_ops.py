@@ -1,9 +1,15 @@
 """Celery tasks for the Publishing Operations Center.
 
-Async tasks for:
-- EPUB export generation
-- PDF export generation
-- Listing sync with external platforms
+- ``publishing.finalize_export``: render an EPUB/PDF, store it, and record the
+  outcome on its ``ExportJob`` (completed with a storage key and download
+  route, or failed with the reason). The name is the contract pre-registered
+  in ``app/tasks/config.py`` (routed to ``file_queue``).
+- ``publishing.sync_listing``: record a listing sync attempt. No platform
+  adapter exists, so the listing is marked ``sync_pending`` -- never ``live``.
+
+The work itself lives in ``app.modules.publishing_ops.export_runner`` and
+``...listing_sync`` so the in-request fallback (broker unreachable) finishes
+jobs exactly the same way.
 
 Time limit strategy
 -------------------
@@ -19,86 +25,53 @@ Global defaults in config.py are 3300/3600 but per-task limits take precedence.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import contextvars
 import logging
 import uuid
+from collections.abc import Coroutine
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, TypeVar
 
-import boto3
-from botocore.config import Config as BotoConfig
-from botocore.exceptions import ClientError
 from celery.exceptions import SoftTimeLimitExceeded
 
-from app.config import get_settings
+from app.modules.publishing_ops.listing_sync import SUPPORTED_PLATFORM_APIS
 from app.tasks import celery_app
 
 logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
 
-# ---------------------------------------------------------------------------
-# S3 upload helper
-# ---------------------------------------------------------------------------
+# Kept for the docs that name it: the set of platforms with a real adapter.
+_SUPPORTED_PLATFORM_APIS = SUPPORTED_PLATFORM_APIS
 
 
-def _upload_to_s3(
-    file_bytes: bytes,
-    s3_key: str,
-    content_type: str,
-) -> str:
-    """Upload bytes to S3 and return the object URL.
+def _session_factory() -> Any:
+    """The session maker tasks use (tests point it at their own database)."""
+    from app.database import async_session
 
-    Reads AWS credentials and bucket configuration from application settings.
-    Raises on upload failure so the calling task can retry.
+    return async_session
+
+
+def _run(coro: Coroutine[Any, Any, T]) -> T:
+    """Run a coroutine to completion from a (sync) task body.
+
+    In a worker there is no running loop. Under an eager Celery inside an
+    async caller there is one, so the coroutine runs on a fresh loop in a
+    helper thread -- with a copy of this context, so the tenant state the
+    worker signals set up stays in force.
     """
-    settings = get_settings()
-    s3_client = boto3.client(
-        "s3",
-        region_name=settings.S3_REGION,
-        aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-        aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
-        config=BotoConfig(signature_version="s3v4"),
-    )
-
-    s3_client.put_object(
-        Bucket=settings.S3_BUCKET,
-        Key=s3_key,
-        Body=file_bytes,
-        ContentType=content_type,
-    )
-
-    file_url = f"https://{settings.S3_BUCKET}.s3.{settings.S3_REGION}.amazonaws.com/{s3_key}"
-    logger.info("Uploaded %d bytes to s3://%s/%s", len(file_bytes), settings.S3_BUCKET, s3_key)
-    return file_url
-
-
-# ---------------------------------------------------------------------------
-# Platform API availability registry  (v2 feature -- intentionally empty)
-# ---------------------------------------------------------------------------
-#
-# _SUPPORTED_PLATFORM_APIS controls which platform adapters are considered
-# "live" for external listing sync.  In v1.0 this set is intentionally empty:
-# all sync requests will be accepted and the listing is persisted locally, but
-# no outbound API call is made.  The listing is marked ``sync_pending`` so it
-# can be automatically synced once the corresponding adapter ships.
-#
-# Planned platform adapters for v2:
-#   - "amazon_kdp"       -- Amazon Kindle Direct Publishing
-#   - "apple_books"      -- Apple Books for Authors
-#   - "barnes_noble"     -- Barnes & Noble Press
-#   - "kobo"             -- Kobo Writing Life
-#   - "google_play"      -- Google Play Books Partner Center
-#   - "draft2digital"    -- Draft2Digital / Smashwords
-#   - "ingramspark"      -- IngramSpark
-#
-# To enable a platform, implement its adapter in
-# ``app.modules.publishing_ops.platform_adapters`` and add its lowercase key
-# to this set.
-# ---------------------------------------------------------------------------
-_SUPPORTED_PLATFORM_APIS: set[str] = set()
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    ctx = contextvars.copy_context()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(ctx.run, asyncio.run, coro).result()
 
 
 @celery_app.task(
-    name="publishing.generate_epub",
+    name="publishing.finalize_export",
     bind=True,
     max_retries=3,
     default_retry_delay=60,
@@ -106,177 +79,60 @@ _SUPPORTED_PLATFORM_APIS: set[str] = set()
     soft_time_limit=1800,
     time_limit=3600,
 )
-def task_generate_epub(
-    self,
-    export_id: str,
-    book_id: str,
-    chapters: list[dict],
-    title: str = "Untitled",
-    authors: list[str] | None = None,
-    language: str = "en",
-    style_settings: dict | None = None,
-    include_toc: bool = True,
-    include_cover: bool = True,
-    cover_image_url: str | None = None,
-) -> dict:
-    """Generate an EPUB file asynchronously.
-
-    This task is queued when a user requests an EPUB export. It:
-    1. Rebuilds the ExportRequest from serialised data
-    2. Calls the epub_generator to produce bytes
-    3. Uploads the EPUB to S3
-    4. Updates the export record with file URL and size
-    """
-    from app.modules.publishing_ops.epub_generator import generate_epub
-    from app.modules.publishing_ops.schemas import (
-        ChapterInput,
-        ExportFormat,
-        ExportRequest,
-        TemplateStyleSettings,
+def task_finalize_export(self, export_id: str, org_id: str, payload: dict) -> dict:
+    """Generate, store and record one export. Safe to redeliver (idempotent)."""
+    from app.core.tenant import tenant_context
+    from app.modules.publishing_ops.export_runner import (
+        ExportJobNotFoundError,
+        mark_export_failed,
+        run_export_job,
     )
+    from app.modules.publishing_ops.storage import ExportStorageError
+
+    export_uuid = uuid.UUID(export_id)
+    org_uuid = uuid.UUID(org_id)
+    retries_left = self.request.retries < self.max_retries
+
+    async def _finalize() -> dict:
+        with tenant_context(org_uuid):
+            async with _session_factory()() as db:
+                try:
+                    job = await run_export_job(
+                        db,
+                        export_id=export_uuid,
+                        org_id=org_uuid,
+                        payload=payload,
+                        raise_storage_errors=retries_left,
+                    )
+                except ExportStorageError:
+                    await db.commit()  # keep the "waiting to retry" note
+                    raise
+                await db.commit()
+                return {
+                    "export_id": export_id,
+                    "status": job.status,
+                    "storage_key": job.storage_key,
+                    "file_size_bytes": job.file_size_bytes,
+                    "error": job.error,
+                }
+
+    async def _fail(reason: str) -> None:
+        with tenant_context(org_uuid):
+            async with _session_factory()() as db:
+                await mark_export_failed(db, export_id=export_uuid, org_id=org_uuid, reason=reason)
+                await db.commit()
 
     try:
-        logger.info("Generating EPUB for export_id=%s, book_id=%s", export_id, book_id)
-
-        chapter_inputs = [ChapterInput(**ch) for ch in chapters]
-        request = ExportRequest(
-            book_id=uuid.UUID(book_id),
-            format=ExportFormat.EPUB,
-            chapters=chapter_inputs,
-            include_toc=include_toc,
-            include_cover=include_cover,
-            cover_image_url=cover_image_url,
-        )
-
-        settings = TemplateStyleSettings(**style_settings) if style_settings else None
-        epub_bytes = generate_epub(
-            request,
-            title=title,
-            authors=authors,
-            language=language,
-            style_settings=settings,
-        )
-
-        filename = f"{export_id}.epub"
-        s3_key = f"exports/{book_id}/epub/{filename}"
-        file_url = _upload_to_s3(epub_bytes, s3_key, content_type="application/epub+zip")
-        file_size = len(epub_bytes)
-
-        logger.info(
-            "EPUB export completed: export_id=%s, size=%d bytes, url=%s",
-            export_id,
-            file_size,
-            file_url,
-        )
-
-        return {
-            "export_id": export_id,
-            "status": "completed",
-            "file_url": file_url,
-            "file_size_bytes": file_size,
-            "generated_at": datetime.now(UTC).isoformat(),
-        }
-    except ClientError as exc:
-        logger.error("S3 upload failed for EPUB export_id=%s: %s", export_id, exc, exc_info=True)
-        raise self.retry(exc=exc) from exc
-    except (ValueError, TypeError, KeyError) as exc:
-        logger.error("Data validation error in EPUB generation for export_id=%s: %s", export_id, exc, exc_info=True)
+        return _run(_finalize())
+    except ExportJobNotFoundError:
+        logger.warning("Export job %s not found for org %s; nothing to do", export_id, org_id)
+        return {"export_id": export_id, "status": "not_found"}
+    except ExportStorageError as exc:
         raise self.retry(exc=exc) from exc
     except SoftTimeLimitExceeded:
-        logger.warning("Task %s hit soft time limit, cleaning up", self.request.id)
+        logger.warning("Export %s hit the soft time limit", export_id)
+        _run(_fail("The export took too long and was stopped."))
         raise
-    except Exception as exc:
-        logger.error("EPUB generation failed for export_id=%s: %s", export_id, exc, exc_info=True)
-        raise self.retry(exc=exc) from exc
-
-
-@celery_app.task(
-    name="publishing.generate_pdf",
-    bind=True,
-    max_retries=3,
-    default_retry_delay=60,
-    acks_late=True,
-    soft_time_limit=1800,
-    time_limit=3600,
-)
-def task_generate_pdf(
-    self,
-    export_id: str,
-    book_id: str,
-    chapters: list[dict],
-    title: str = "Untitled",
-    authors: list[str] | None = None,
-    trim_size: str = "6x9",
-    isbn: str | None = None,
-    include_isbn_barcode: bool = False,
-    style_settings: dict | None = None,
-) -> dict:
-    """Generate a print-ready PDF asynchronously.
-
-    Similar flow to EPUB but uses pdf_generator and includes
-    trim-size / ISBN barcode handling.
-    """
-    from app.modules.publishing_ops.pdf_generator import generate_pdf_bytes
-    from app.modules.publishing_ops.schemas import (
-        ChapterInput,
-        ExportFormat,
-        ExportRequest,
-        TemplateStyleSettings,
-        TrimSize,
-    )
-
-    try:
-        logger.info("Generating PDF for export_id=%s, book_id=%s", export_id, book_id)
-
-        chapter_inputs = [ChapterInput(**ch) for ch in chapters]
-        request = ExportRequest(
-            book_id=uuid.UUID(book_id),
-            format=ExportFormat.PDF,
-            chapters=chapter_inputs,
-            trim_size=TrimSize(trim_size),
-            isbn=isbn,
-            include_isbn_barcode=include_isbn_barcode,
-        )
-
-        settings = TemplateStyleSettings(**style_settings) if style_settings else None
-        pdf_bytes = generate_pdf_bytes(
-            request,
-            title=title,
-            authors=authors,
-            style_settings=settings,
-        )
-
-        filename = f"{export_id}.pdf"
-        s3_key = f"exports/{book_id}/pdf/{filename}"
-        file_url = _upload_to_s3(pdf_bytes, s3_key, content_type="application/pdf")
-        file_size = len(pdf_bytes)
-
-        logger.info(
-            "PDF export completed: export_id=%s, size=%d bytes, url=%s",
-            export_id,
-            file_size,
-            file_url,
-        )
-
-        return {
-            "export_id": export_id,
-            "status": "completed",
-            "file_url": file_url,
-            "file_size_bytes": file_size,
-            "generated_at": datetime.now(UTC).isoformat(),
-        }
-    except ClientError as exc:
-        logger.error("S3 upload failed for PDF export_id=%s: %s", export_id, exc, exc_info=True)
-        raise self.retry(exc=exc) from exc
-    except (ValueError, TypeError, KeyError) as exc:
-        logger.error("Data validation error in PDF generation for export_id=%s: %s", export_id, exc, exc_info=True)
-        raise self.retry(exc=exc) from exc
-    except SoftTimeLimitExceeded:
-        logger.warning("Task %s hit soft time limit, cleaning up", self.request.id)
-        raise
-    except Exception as exc:
-        logger.error("PDF generation failed for export_id=%s: %s", export_id, exc, exc_info=True)
-        raise self.retry(exc=exc) from exc
 
 
 @celery_app.task(
@@ -294,95 +150,35 @@ def task_sync_listing(
     platform: str,
     account_credentials: dict | None = None,
 ) -> dict:
-    """Sync a book listing with an external publishing platform.
-
-    Steps:
-    1. Load the listing from the database
-    2. Determine the platform from the listing's publishing account
-    3. If the platform API is available, perform the sync and mark as synced
-    4. If the platform API is not available, set status to sync_pending
-    5. Update the last_synced_at timestamp on the listing record
-    """
+    """Record a sync attempt for a listing: it is marked ``sync_pending``."""
     from sqlalchemy import select
 
-    from app.database import async_session
-    from app.models.publishing import (
-        Listing as ListingModel,
-    )
-    from app.models.publishing import (
-        ListingStatus as ListingStatusEnum,
-    )
+    from app.models.publishing import Listing, PublishingAccount
+    from app.modules.publishing_ops.listing_sync import record_sync_attempt
 
-    async def _sync():
-        async with async_session() as db:
-            stmt = select(ListingModel).where(
-                ListingModel.id == uuid.UUID(listing_id),
-                ListingModel.deleted_at.is_(None),
-            )
-            result = await db.execute(stmt)
-            listing = result.scalar_one_or_none()
-
-            if listing is None:
+    async def _sync() -> dict:
+        async with _session_factory()() as db:
+            row = (
+                await db.execute(
+                    select(Listing, PublishingAccount.org_id)
+                    .join(PublishingAccount, Listing.publishing_account_id == PublishingAccount.id)
+                    .where(Listing.id == uuid.UUID(listing_id), Listing.deleted_at.is_(None))
+                )
+            ).first()
+            now = datetime.now(UTC)
+            if row is None:
                 logger.warning("Listing %s not found in database", listing_id)
                 return {
                     "listing_id": listing_id,
                     "platform": platform,
                     "status": "not_found",
-                    "synced_at": datetime.now(UTC).isoformat(),
+                    "synced_at": now.isoformat(),
                     "message": f"Listing {listing_id} not found",
                 }
-
-            # Resolve the effective platform from the listing's data or the
-            # linked publishing account, falling back to the task argument.
-            listing_data = listing.listing_data or {}
-            effective_platform = listing_data.get("platform", platform)
-
-            now = datetime.now(UTC)
-
-            logger.info(
-                "Listing sync attempted: listing_id=%s, platform=%s",
-                listing_id,
-                effective_platform,
-            )
-
-            if effective_platform.lower() in _SUPPORTED_PLATFORM_APIS:
-                # Platform API is integrated -- perform real sync here.
-                # When a real adapter exists this is where it would be called,
-                # e.g.: adapter = get_platform_adapter(effective_platform)
-                #        adapter.sync(listing, account_credentials)
-                listing.status = ListingStatusEnum.LIVE
-                listing.last_synced = now
-                sync_status = "synced"
-                message = f"Successfully synced listing with {effective_platform}"
-                logger.info(
-                    "Listing %s synced with %s",
-                    listing_id,
-                    effective_platform,
-                )
-            else:
-                # Platform API adapter is not yet available -- mark as pending
-                # rather than falsely reporting success.
-                listing.status = ListingStatusEnum.PENDING
-                listing.last_synced = now
-                sync_status = "sync_pending"
-                message = (
-                    f"Platform sync for {effective_platform} is coming in a future release. "
-                    f"Your listing has been saved locally and will be synced automatically "
-                    f"when the integration is available."
-                )
-                logger.info(
-                    "Listing %s marked sync_pending -- no API adapter for %s",
-                    listing_id,
-                    effective_platform,
-                )
-
-            # Persist the sync metadata inside listing_data
-            listing_data["last_sync_status"] = sync_status
-            listing_data["last_sync_message"] = message
-            listing.listing_data = listing_data
-
+            listing, org_id = row
+            effective_platform = str((listing.listing_data or {}).get("platform", platform))
+            sync_status, message = await record_sync_attempt(db, listing, platform=effective_platform, org_id=org_id)
             await db.commit()
-
             return {
                 "listing_id": listing_id,
                 "platform": effective_platform,
@@ -392,21 +188,10 @@ def task_sync_listing(
             }
 
     try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            import concurrent.futures
-
-            with concurrent.futures.ThreadPoolExecutor() as pool:
-                result = pool.submit(asyncio.run, _sync()).result()
-        else:
-            result = loop.run_until_complete(_sync())
-    except RuntimeError:
-        result = asyncio.run(_sync())
+        return _run(_sync())
     except SoftTimeLimitExceeded:
         logger.warning("Task %s hit soft time limit, cleaning up", self.request.id)
         raise
     except Exception as exc:
         logger.error("Listing sync failed for listing_id=%s: %s", listing_id, exc, exc_info=True)
         raise self.retry(exc=exc) from exc
-
-    return cast("dict[Any, Any]", result)
