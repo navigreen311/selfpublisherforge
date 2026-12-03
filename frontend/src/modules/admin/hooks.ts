@@ -19,6 +19,9 @@ import type {
   AdminOrgDetail,
   UpdateOrgPayload,
   BillingOverviewData,
+  ActivityLogResponse,
+  FeatureFlag,
+  FeatureFlagsResponse,
 } from "./types";
 
 export type * from "./types";
@@ -31,6 +34,7 @@ export const adminKeys = {
   users: (filters: UserFilters, page: number) => ["admin", "users", filters, page] as const,
   orgs: (filters: OrgFilters, page: number) => ["admin", "orgs", filters, page] as const,
   auditLog: (filters: AuditLogFilters, page: number) => ["admin", "audit-log", filters, page] as const,
+  featureFlags: ["admin", "feature-flags"] as const,
 };
 
 // ─── Platform Stats Hooks ────────────────────────────────────────────────────
@@ -113,24 +117,106 @@ export function useAdminOrgs(filters: OrgFilters = {}, page = 1, pageSize = 20) 
 
 // ─── Audit Log Hooks ─────────────────────────────────────────────────────────
 
+/**
+ * The platform audit log, read from GET /api/v1/admin/activity (the backend
+ * has no /admin/audit-log route). Pages are mapped onto the paginated shape
+ * the AuditLog component renders.
+ */
 export function useAuditLog(filters: AuditLogFilters = {}, page = 1, pageSize = 50) {
   return useQuery({
     queryKey: adminKeys.auditLog(filters, page),
-    queryFn: async () => {
-      const params = new URLSearchParams();
-      if (filters.user_id) params.append("user_id", filters.user_id);
-      if (filters.action) params.append("action", filters.action);
-      if (filters.resource_type) params.append("resource_type", filters.resource_type);
-      if (filters.start_date) params.append("start_date", filters.start_date);
-      if (filters.end_date) params.append("end_date", filters.end_date);
-      params.append("page", String(page));
-      params.append("page_size", String(pageSize));
+    queryFn: async (): Promise<PaginatedResponse<AuditLogEntry>> => {
+      const params: Record<string, string | number> = {
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+      };
+      if (filters.action) params.action = filters.action;
+      if (filters.resource_type) params.resource_type = filters.resource_type;
+      if (filters.org_id) params.org_id = filters.org_id;
+      if (filters.user_id) params.actor_user_id = filters.user_id;
+      if (filters.start_date) params.from_date = filters.start_date;
+      if (filters.end_date) params.to_date = filters.end_date;
 
-      const { data } = await api.get<PaginatedResponse<AuditLogEntry>>(
-        `/api/v1/admin/audit-log?${params.toString()}`
-      );
-      return data;
+      const { data } = await api.get<ActivityLogResponse>("/api/v1/admin/activity", { params });
+      return {
+        items: data.activities.map((a) => ({
+          id: a.id,
+          user_id: a.user_id ?? "",
+          user_email: a.user_email || a.user_name,
+          action: a.action,
+          resource_type: a.resource_type ?? "",
+          resource_id: a.resource_id ?? null,
+          details: a.details ?? null,
+          ip_address: a.ip_address ?? null,
+          created_at: a.created_at,
+        })),
+        total: data.total,
+        page,
+        page_size: pageSize,
+        total_pages: Math.max(1, Math.ceil(data.total / pageSize)),
+      };
     },
+  });
+}
+
+// ─── Feature Flag Hooks ──────────────────────────────────────────────────────
+
+export function useFeatureFlags() {
+  return useQuery({
+    queryKey: adminKeys.featureFlags,
+    queryFn: async () => {
+      const { data } = await api.get<FeatureFlagsResponse>("/api/v1/admin/feature-flags");
+      return data.flags;
+    },
+  });
+}
+
+function useFlagMutation<TVars>(fn: (vars: TVars) => Promise<FeatureFlag | void>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: adminKeys.featureFlags });
+    },
+  });
+}
+
+export function useCreateFeatureFlag() {
+  return useFlagMutation(async (vars: { key: string; enabled: boolean; description?: string }) => {
+    const { data } = await api.post<FeatureFlag>("/api/v1/admin/feature-flags", vars);
+    return data;
+  });
+}
+
+export function useUpdateFeatureFlag() {
+  return useFlagMutation(async ({ key, ...body }: { key: string; enabled: boolean; description?: string }) => {
+    const { data } = await api.put<FeatureFlag>(`/api/v1/admin/feature-flags/${encodeURIComponent(key)}`, body);
+    return data;
+  });
+}
+
+export function useDeleteFeatureFlag() {
+  return useFlagMutation(async (key: string) => {
+    await api.delete(`/api/v1/admin/feature-flags/${encodeURIComponent(key)}`);
+  });
+}
+
+export function useSetFlagOverride() {
+  return useFlagMutation(async ({ key, orgId, enabled }: { key: string; orgId: string; enabled: boolean }) => {
+    const { data } = await api.put<FeatureFlag>(
+      `/api/v1/admin/feature-flags/${encodeURIComponent(key)}/orgs/${orgId}`,
+      { enabled }
+    );
+    return data;
+  });
+}
+
+export function useClearFlagOverride() {
+  return useFlagMutation(async ({ key, orgId }: { key: string; orgId: string }) => {
+    const { data } = await api.delete<FeatureFlag>(
+      `/api/v1/admin/feature-flags/${encodeURIComponent(key)}/orgs/${orgId}`
+    );
+    return data;
   });
 }
 
@@ -253,21 +339,22 @@ export function useUpdateAdminOrg() {
   });
 }
 
-export function useAdminBilling() {
+/** An organization's plan, subscription and usage (default: the admin's own org). */
+export function useAdminBilling(orgId?: string) {
   return useQuery({
-    queryKey: [...adminKeys.all, "billing"],
+    queryKey: [...adminKeys.all, "billing", orgId ?? "own"],
     queryFn: async () => {
-      const res = await api.get("/api/v1/admin/billing");
+      const res = await api.get("/api/v1/admin/billing", { params: orgId ? { org_id: orgId } : undefined });
       return res.data as BillingOverviewData;
     },
   });
 }
 
-export function useAdminBillingUsage() {
+export function useAdminBillingUsage(orgId?: string) {
   return useQuery({
-    queryKey: [...adminKeys.all, "billing-usage"],
+    queryKey: [...adminKeys.all, "billing-usage", orgId ?? "own"],
     queryFn: async () => {
-      const res = await api.get("/api/v1/admin/billing/usage");
+      const res = await api.get("/api/v1/admin/billing/usage", { params: orgId ? { org_id: orgId } : undefined });
       return res.data;
     },
   });
