@@ -94,6 +94,16 @@ const mockUpdatedProject = {
   updated_at: "2025-06-01T00:00:00Z",
 };
 
+// The backend's wire format: `project_type` instead of `type`, and the list
+// wrapped in { projects, total }. The hooks map it back to `Project`.
+function wire<T extends { type: string }>(p: T) {
+  const { type, ...rest } = p;
+  return { ...rest, project_type: type };
+}
+function wireList<T extends { type: string }>(ps: T[]) {
+  return { projects: ps.map(wire), total: ps.length };
+}
+
 // ── Tests ────────────────────────────────────────────────────────────────
 
 describe("Projects hooks", () => {
@@ -133,7 +143,7 @@ describe("Projects hooks", () => {
 
   describe("useProjects", () => {
     it("fetches projects list successfully", async () => {
-      mockGet.mockResolvedValueOnce({ data: mockProjectsList });
+      mockGet.mockResolvedValueOnce({ data: wireList(mockProjectsList) });
 
       const { result } = renderHook(() => useProjects(), {
         wrapper: createWrapper(),
@@ -141,13 +151,16 @@ describe("Projects hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(mockGet).toHaveBeenCalledWith("/api/v1/books", { params: {} });
+      expect(mockGet).toHaveBeenCalledWith("/api/v1/projects/", { params: {} });
       expect(result.current.data).toHaveLength(2);
       expect(result.current.data?.[0].title).toBe("My Book Project");
+      // project_type is mapped back to the `type` the pages read.
+      expect(result.current.data?.[1].type).toBe("series");
+      expect(result.current.data?.[1].books).toHaveLength(2);
     });
 
     it("passes status filter parameter", async () => {
-      mockGet.mockResolvedValueOnce({ data: [mockProjectsList[1]] });
+      mockGet.mockResolvedValueOnce({ data: wireList([mockProjectsList[1]]) });
 
       const { result } = renderHook(
         () => useProjects({ status: "active" }),
@@ -156,13 +169,13 @@ describe("Projects hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(mockGet).toHaveBeenCalledWith("/api/v1/books", {
+      expect(mockGet).toHaveBeenCalledWith("/api/v1/projects/", {
         params: { status: "active" },
       });
     });
 
     it("passes search filter parameter", async () => {
-      mockGet.mockResolvedValueOnce({ data: [mockProject] });
+      mockGet.mockResolvedValueOnce({ data: wireList([mockProject]) });
 
       const { result } = renderHook(
         () => useProjects({ search: "My Book" }),
@@ -171,13 +184,13 @@ describe("Projects hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(mockGet).toHaveBeenCalledWith("/api/v1/books", {
+      expect(mockGet).toHaveBeenCalledWith("/api/v1/projects/", {
         params: { search: "My Book" },
       });
     });
 
     it("does not pass status param when status is 'all'", async () => {
-      mockGet.mockResolvedValueOnce({ data: mockProjectsList });
+      mockGet.mockResolvedValueOnce({ data: wireList(mockProjectsList) });
 
       const { result } = renderHook(
         () => useProjects({ status: "all" }),
@@ -186,11 +199,11 @@ describe("Projects hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(mockGet).toHaveBeenCalledWith("/api/v1/books", { params: {} });
+      expect(mockGet).toHaveBeenCalledWith("/api/v1/projects/", { params: {} });
     });
 
     it("passes both status and search filters", async () => {
-      mockGet.mockResolvedValueOnce({ data: [] });
+      mockGet.mockResolvedValueOnce({ data: wireList([]) });
 
       const { result } = renderHook(
         () => useProjects({ status: "draft", search: "test" }),
@@ -199,7 +212,7 @@ describe("Projects hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(mockGet).toHaveBeenCalledWith("/api/v1/books", {
+      expect(mockGet).toHaveBeenCalledWith("/api/v1/projects/", {
         params: { status: "draft", search: "test" },
       });
     });
@@ -221,7 +234,7 @@ describe("Projects hooks", () => {
 
   describe("useProject", () => {
     it("fetches a single project by id", async () => {
-      mockGet.mockResolvedValueOnce({ data: mockProject });
+      mockGet.mockResolvedValueOnce({ data: wire(mockProject) });
 
       const { result } = renderHook(() => useProject("proj-1"), {
         wrapper: createWrapper(),
@@ -229,7 +242,7 @@ describe("Projects hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(mockGet).toHaveBeenCalledWith("/api/v1/books/proj-1");
+      expect(mockGet).toHaveBeenCalledWith("/api/v1/projects/proj-1");
       expect(result.current.data?.title).toBe("My Book Project");
       expect(result.current.data?.books).toHaveLength(1);
     });
@@ -263,7 +276,7 @@ describe("Projects hooks", () => {
 
   describe("useCreateProject", () => {
     it("creates a project via POST", async () => {
-      mockPost.mockResolvedValueOnce({ data: mockCreatedProject });
+      mockPost.mockResolvedValueOnce({ data: wire(mockCreatedProject) });
 
       const { result } = renderHook(() => useCreateProject(), {
         wrapper: createWrapper(),
@@ -283,8 +296,13 @@ describe("Projects hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(mockPost).toHaveBeenCalledWith("/api/v1/books", createData);
+      const { type, ...rest } = createData;
+      expect(mockPost).toHaveBeenCalledWith("/api/v1/projects/", {
+        ...rest,
+        project_type: type,
+      });
       expect(result.current.data?.id).toBe("proj-new");
+      expect(result.current.data?.type).toBe("book");
       expect(result.current.data?.title).toBe("New Project");
     });
 
@@ -309,7 +327,7 @@ describe("Projects hooks", () => {
 
   describe("useUpdateProject", () => {
     it("updates a project via PATCH", async () => {
-      mockPatch.mockResolvedValueOnce({ data: mockUpdatedProject });
+      mockPatch.mockResolvedValueOnce({ data: wire(mockUpdatedProject) });
 
       const { result } = renderHook(() => useUpdateProject(), {
         wrapper: createWrapper(),
@@ -324,7 +342,7 @@ describe("Projects hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(mockPatch).toHaveBeenCalledWith("/api/v1/books/proj-1", {
+      expect(mockPatch).toHaveBeenCalledWith("/api/v1/projects/proj-1", {
         title: "Updated Title",
         status: "active",
       });
@@ -368,7 +386,7 @@ describe("Projects hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(mockDelete).toHaveBeenCalledWith("/api/v1/books/proj-1");
+      expect(mockDelete).toHaveBeenCalledWith("/api/v1/projects/proj-1");
     });
 
     it("handles delete errors", async () => {
@@ -392,7 +410,7 @@ describe("Projects hooks", () => {
 
   describe("data structure correctness", () => {
     it("verifies project data structure is preserved", async () => {
-      mockGet.mockResolvedValueOnce({ data: mockProject });
+      mockGet.mockResolvedValueOnce({ data: wire(mockProject) });
 
       const { result } = renderHook(() => useProject("proj-1"), {
         wrapper: createWrapper(),
@@ -411,7 +429,7 @@ describe("Projects hooks", () => {
     });
 
     it("verifies book summary structure within project", async () => {
-      mockGet.mockResolvedValueOnce({ data: mockProject });
+      mockGet.mockResolvedValueOnce({ data: wire(mockProject) });
 
       const { result } = renderHook(() => useProject("proj-1"), {
         wrapper: createWrapper(),
@@ -431,7 +449,7 @@ describe("Projects hooks", () => {
     });
 
     it("verifies projects list structure", async () => {
-      mockGet.mockResolvedValueOnce({ data: mockProjectsList });
+      mockGet.mockResolvedValueOnce({ data: wireList(mockProjectsList) });
 
       const { result } = renderHook(() => useProjects(), {
         wrapper: createWrapper(),
@@ -449,6 +467,27 @@ describe("Projects hooks", () => {
         expect(project).toHaveProperty("status");
         expect(project).toHaveProperty("books");
       });
+    });
+  });
+
+  // ---------- Wire mapping ----------
+
+  describe("toProject", () => {
+    it("fills the fields the backend does not send", async () => {
+      const { toProject } = await import("../hooks");
+      const project = toProject({
+        id: "p",
+        title: "T",
+        project_type: "course",
+        status: "draft",
+        created_at: "2025-01-01T00:00:00Z",
+        updated_at: "2025-01-01T00:00:00Z",
+      });
+      expect(project.type).toBe("course");
+      expect(project.books).toEqual([]);
+      expect(project.settings).toBeNull();
+      expect(project.pen_name_id).toBeNull();
+      expect(project).not.toHaveProperty("project_type");
     });
   });
 });

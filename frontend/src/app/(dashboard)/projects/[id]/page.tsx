@@ -492,22 +492,22 @@ export default function ProjectDetailPage() {
               </div>
             </div>
 
-            {Boolean(project.settings?.genre) && (
+            {Boolean(project.genre ?? project.settings?.genre) && (
               <div className="mt-6 space-y-1">
                 <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
                   <BookOpen className="h-3.5 w-3.5" />
                   {t("detail.details.genre")}
                 </div>
                 <p className="text-sm font-medium capitalize">
-                  {String(project.settings?.genre)}
+                  {String(project.genre ?? project.settings?.genre)}
                 </p>
               </div>
             )}
 
-            {Boolean(project.settings?.description) && (
+            {Boolean(project.description ?? project.settings?.description) && (
               <div className="mt-6 space-y-1">
                 <p className="text-sm text-muted-foreground">{t("new.form.description")}</p>
-                <p className="text-sm">{String(project.settings?.description)}</p>
+                <p className="text-sm">{String(project.description ?? project.settings?.description)}</p>
               </div>
             )}
           </CardContent>

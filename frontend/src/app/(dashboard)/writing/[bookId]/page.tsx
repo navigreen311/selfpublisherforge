@@ -36,6 +36,7 @@ import {
   useDeleteChapter,
   useChapterReadability,
   useAutoSave,
+  useUpdateBook,
   type ChapterContent,
   type SaveStatus,
 } from "@/modules/writing/hooks";
@@ -97,6 +98,20 @@ export default function ManuscriptEditorPage() {
   const updateChapter = useUpdateChapter(bookId, activeChapterId || "");
   const reorderChapters = useReorderChapters(bookId);
   const deleteChapter = useDeleteChapter(bookId);
+  const updateBook = useUpdateBook(bookId);
+
+  /** Persist an edited title (it used to be dropped on blur). */
+  const commitTitle = () => {
+    setEditingTitle(false);
+    const next = titleValue.trim();
+    if (!next) {
+      setTitleValue(manuscript?.title || "");
+      return;
+    }
+    if (next !== manuscript?.title) {
+      updateBook.mutate({ title: next });
+    }
+  };
 
   // ---- Auto-save -----------------------------------------------------------
   const { saveStatus, saveNow } = useAutoSave(
@@ -316,13 +331,10 @@ export default function ManuscriptEditorPage() {
               type="text"
               value={titleValue}
               onChange={(e) => setTitleValue(e.target.value)}
-              onBlur={() => {
-                setEditingTitle(false);
-                // Save title change
-              }}
+              onBlur={commitTitle}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
-                  setEditingTitle(false);
+                  e.currentTarget.blur();
                 }
                 if (e.key === "Escape") {
                   setTitleValue(manuscript?.title || "");

@@ -198,7 +198,7 @@ class TestCrossOrganizationAccess:
         token = _make_token(user)
         resp = await client.get(f"{PREFIX}/{project.id}", headers=_auth_headers(token))
 
-        assert resp.status_code == 403
+        assert resp.status_code == 404  # another org's project is indistinguishable from a missing one
 
     @pytest.mark.asyncio
     async def test_cannot_update_other_org_project(self, client: AsyncClient, db: AsyncSession):
@@ -215,7 +215,7 @@ class TestCrossOrganizationAccess:
             headers=_auth_headers(token),
         )
 
-        assert resp.status_code == 403
+        assert resp.status_code == 404  # another org's project is indistinguishable from a missing one
 
     @pytest.mark.asyncio
     async def test_cannot_delete_other_org_project(self, client: AsyncClient, db: AsyncSession):
@@ -231,7 +231,7 @@ class TestCrossOrganizationAccess:
             headers=_auth_headers(token),
         )
 
-        assert resp.status_code == 403
+        assert resp.status_code == 404  # another org's project is indistinguishable from a missing one
 
 
 # ---------------------------------------------------------------------------

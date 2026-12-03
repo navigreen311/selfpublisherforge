@@ -32,6 +32,12 @@ jest.mock("next/link", () => {
 const mockUseBooks = jest.fn();
 const mockUseWritingSessions = jest.fn();
 
+// The row menu is its own component with its own hooks; it is not what these
+// page tests are about.
+jest.mock("@/components/writing-studio/ManuscriptCardMenu", () => ({
+  ManuscriptCardMenu: () => null,
+}));
+
 jest.mock("@/modules/writing/hooks", () => ({
   useBooks: (...args: unknown[]) => mockUseBooks(...args),
   useWritingSessions: (...args: unknown[]) => mockUseWritingSessions(...args),

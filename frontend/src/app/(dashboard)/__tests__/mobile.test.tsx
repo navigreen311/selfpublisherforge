@@ -61,6 +61,13 @@ jest.mock("@/modules/projects/hooks", () => ({
   }),
 }));
 
+// The Writing page's row menu is its own component with its own hooks
+// (useDeleteManuscript, useProjects, ...); stub it so the writing-hooks mock
+// below stays the page's only data source.
+jest.mock("@/components/writing-studio/ManuscriptCardMenu", () => ({
+  ManuscriptCardMenu: () => null,
+}));
+
 jest.mock("@/modules/writing/hooks", () => ({
   useBooks: () => ({
     data: [

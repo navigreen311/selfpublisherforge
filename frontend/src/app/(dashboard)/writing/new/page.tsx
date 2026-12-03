@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/select";
 import Link from "next/link";
 import { toast } from "sonner";
-import { useCreateProject } from "@/modules/projects/hooks";
+import { useCreateBook } from "@/modules/writing/hooks";
 import { z } from "zod";
 import { validateForm } from "@/lib/validation";
 
@@ -70,7 +70,7 @@ const genres = [
 export default function NewManuscriptPage() {
   const t = useTranslations("writing");
   const router = useRouter();
-  const createProject = useCreateProject();
+  const createBook = useCreateBook();
   const [title, setTitle] = React.useState("");
   const [genre, setGenre] = React.useState("");
   const [description, setDescription] = React.useState("");
@@ -120,7 +120,8 @@ export default function NewManuscriptPage() {
     if (!isFormValid) return;
 
     try {
-      const result = await createProject.mutateAsync({
+      // A real Book row: the editor route below takes the book id.
+      const result = await createBook.mutateAsync({
         title: title.trim(),
         type: "book",
         genre: genre || undefined,
@@ -260,14 +261,14 @@ export default function NewManuscriptPage() {
             <Button
               type="submit"
               disabled={
-                (submitAttempted && !isFormValid) || createProject.isPending
+                (submitAttempted && !isFormValid) || createBook.isPending
               }
               aria-disabled={
-                (submitAttempted && !isFormValid) || createProject.isPending
+                (submitAttempted && !isFormValid) || createBook.isPending
               }
-              aria-busy={createProject.isPending}
+              aria-busy={createBook.isPending}
             >
-              {createProject.isPending ? (
+              {createBook.isPending ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   {t("newManuscript.form.creating")}

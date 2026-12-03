@@ -68,13 +68,14 @@ jest.mock("sonner", () => ({
   },
 }));
 
-// Mock the project creation hook (the writing/new page creates a book via
-// useCreateProject, matching the projects/new pattern)
+// Mock the book creation hook. The page used to call useCreateProject, which
+// posted to /api/v1/books -- a route that had no POST -- and navigated to the
+// project id. It now creates a real Book via useCreateBook (FX-05).
 const mockMutateAsync = jest.fn();
 const mockCreateHook = jest.fn();
 
-jest.mock("@/modules/projects/hooks", () => ({
-  useCreateProject: (...args: unknown[]) => mockCreateHook(...args),
+jest.mock("@/modules/writing/hooks", () => ({
+  useCreateBook: (...args: unknown[]) => mockCreateHook(...args),
 }));
 
 // Mock validation module -- the writing/new page likely uses projectSchema or

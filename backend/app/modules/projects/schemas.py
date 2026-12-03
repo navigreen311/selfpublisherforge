@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 # ---------------------------------------------------------------------------
 # Requests
@@ -15,7 +15,13 @@ class ProjectCreateRequest(BaseModel):
 
     title: str = Field(..., min_length=1, max_length=500)
     description: str | None = None
-    project_type: str = Field(default="book", pattern="^(book|series|course)$")
+    # The frontend's project form sends ``type``; ``project_type`` is the
+    # documented name. Either is accepted.
+    project_type: str = Field(
+        default="book",
+        pattern="^(book|series|course)$",
+        validation_alias=AliasChoices("project_type", "type"),
+    )
     book_type: str | None = Field(
         None,
         description=("Project book type: nonfiction, fiction, childrens, coloring, " "puzzle, comic, cookbook, other."),
@@ -42,9 +48,16 @@ class ProjectUpdateRequest(BaseModel):
 
     title: str | None = Field(None, min_length=1, max_length=500)
     description: str | None = None
+    project_type: str | None = Field(
+        None,
+        pattern="^(book|series|course)$",
+        validation_alias=AliasChoices("project_type", "type"),
+    )
     book_type: str | None = None
     target_launch_date: date | None = None
-    status: str | None = Field(None, pattern="^(planning|in_progress|completed|archived|draft|active)$")
+    # Only the ProjectStatus values: "planning"/"in_progress" passed this
+    # pattern and then raised ValueError in ProjectStatus(status) -> 500.
+    status: str | None = Field(None, pattern="^(draft|active|completed|archived)$")
     genre: str | None = None
     subgenre: str | None = None
     target_audience: str | None = None
@@ -89,6 +102,15 @@ class ProjectModuleProgress(BaseModel):
     count: int = 0
 
 
+class BookSummary(BaseModel):
+    """A live book in the project (frontend type ``BookSummary``)."""
+
+    id: UUID
+    title: str
+    format: str
+    status: str
+
+
 class ProjectResponse(BaseModel):
     """Project details."""
 
@@ -114,6 +136,7 @@ class ProjectResponse(BaseModel):
     content_rating: str | None = None
     has_ai_content: bool = False
     is_public_domain: bool = False
+    books: list[BookSummary] = []
     created_at: datetime
     updated_at: datetime
 
@@ -130,6 +153,8 @@ class ProjectListItem(BaseModel):
     genre: str | None = None
     target_date: date | None = None
     target_word_count: int | None = None
+    description: str | None = None
+    books: list[BookSummary] = []
     created_at: datetime
     updated_at: datetime
 

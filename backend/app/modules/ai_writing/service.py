@@ -10,6 +10,7 @@ during integration.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -49,6 +50,7 @@ from app.modules.ai_writing.schemas import (
     WritingSessionCreate,
     WritingSessionRecord,
 )
+from app.modules.ai_writing.tiptap_converter import strip_tags, tiptap_to_html, tiptap_to_text
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +72,15 @@ _VERSION_WORD_CHANGE_THRESHOLD = 100
 
 async def _get_or_create_manuscript(db: AsyncSession, book_id: _uuid.UUID) -> Manuscript:
     """Return existing manuscript or create a new one for the given book."""
-    result = await db.execute(select(Manuscript).where(Manuscript.book_id == book_id))
+    # A book can carry more than one manuscript row (duplicate_manuscript makes
+    # a second one), and a soft-deleted one must not be revived, so take the
+    # oldest live row rather than scalar_one_or_none(), which raised on two.
+    result = await db.execute(
+        select(Manuscript)
+        .where(Manuscript.book_id == book_id, Manuscript.deleted_at.is_(None))
+        .order_by(Manuscript.created_at)
+        .limit(1)
+    )
     manuscript = result.scalar_one_or_none()
     if not manuscript:
         manuscript = Manuscript(
@@ -295,11 +305,24 @@ async def get_manuscript(db: AsyncSession, book_id: _uuid.UUID) -> ManuscriptRes
 
     chapter_items = [_chapter_to_schema(ch, book_id) for ch in chapters]
     total_words = sum(ch.word_count for ch in chapters)
+
+    from app.models.project import Book, Project
+
+    row = (
+        await db.execute(
+            select(Book.title, Book.metadata_, Project.target_word_count)
+            .join(Project, Book.project_id == Project.id)
+            .where(Book.id == book_id)
+        )
+    ).first()
+    title = row[0] if row else ""
+    target = _target_word_count(row[1], row[2]) if row else None
     return ManuscriptResponse(
         book_id=book_id,
-        title="",
+        title=title,
         chapters=chapter_items,
         total_word_count=total_words,
+        target_word_count=target,
     )
 
 
@@ -484,16 +507,44 @@ async def archive_manuscript(db: AsyncSession, manuscript_id: _uuid.UUID) -> dic
 # ---------------------------------------------------------------------------
 
 
+def _content_to_str(content: dict | str | None) -> str:
+    """Chapter content is JSONB: the editor stores an HTML string, older rows a
+    TipTap document. The API always returns a string."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        return tiptap_to_html(content)
+    return str(content)
+
+
+def count_words(content: dict | str | None) -> int:
+    """Count words in chapter content, ignoring HTML markup.
+
+    The editor saves TipTap HTML, and ``len(content.split())`` counted
+    ``<p>Hello</p>`` as one word and ``<p class="x">`` as two.
+    """
+    if not content:
+        return 0
+    if isinstance(content, dict):
+        return len(tiptap_to_text(content).split())
+    # Replace each tag with a space so adjacent blocks do not fuse into one word.
+    return len(strip_tags(str(content), " ").split())
+
+
 def _chapter_to_schema(ch: Chapter, book_id: _uuid.UUID) -> ChapterContent:
     """Map a canonical Chapter ORM instance to the API schema."""
     return ChapterContent(
         id=ch.id,
         book_id=book_id,
         title=ch.title,
-        content=ch.content or "",
+        content=_content_to_str(ch.content),
         order=ch.order_index,
         synopsis="",
         word_count=ch.word_count,
+        status=ch.status,
+        target_word_count=ch.target_word_count,
         created_at=ch.created_at,
         updated_at=ch.updated_at,
     )
@@ -537,7 +588,7 @@ async def get_chapter(db: AsyncSession, book_id: _uuid.UUID, chapter_id: _uuid.U
 async def create_chapter(db: AsyncSession, book_id: _uuid.UUID, data: ChapterCreate) -> ChapterContent:
     """Create a new chapter for a book."""
     manuscript = await _get_or_create_manuscript(db, book_id)
-    word_count = len(data.content.split()) if data.content else 0
+    word_count = count_words(data.content)
 
     chapter = Chapter(
         id=_uuid.uuid4(),
@@ -559,6 +610,7 @@ async def update_chapter(
     book_id: _uuid.UUID,
     chapter_id: _uuid.UUID,
     data: ChapterUpdate,
+    user_id: _uuid.UUID | None = None,
 ) -> ChapterContent:
     """Update an existing chapter."""
     manuscript = await _get_or_create_manuscript(db, book_id)
@@ -579,7 +631,23 @@ async def update_chapter(
 
     update_data = data.model_dump(exclude_unset=True)
     if "content" in update_data:
-        update_data["word_count"] = len(update_data["content"].split()) if update_data["content"] else 0
+        new_content = update_data["content"] or ""
+        update_data["content"] = new_content
+        update_data["word_count"] = count_words(new_content)
+        # Keep version history: snapshot what is about to be overwritten, on
+        # the same cadence as save_chapter_content. Without this nothing ever
+        # wrote a ChapterVersion, so the version list was always empty.
+        if chapter.content and new_content != chapter.content:
+            if await _should_snapshot(db, chapter.id, update_data["word_count"]):
+                db.add(
+                    ChapterVersion(
+                        id=_uuid.uuid4(),
+                        chapter_id=chapter.id,
+                        content=chapter.content,
+                        word_count=chapter.word_count,
+                        created_by=user_id,
+                    )
+                )
 
     # Map schema field names to canonical ORM column names
     field_map = {"order": "order_index", "synopsis": None}
@@ -644,7 +712,9 @@ async def create_version_snapshot(
         chapter_id=chapter_id,
         content=content,
         word_count=word_count,
-        snapshot_by=user_id,
+        # The column is created_by; ``snapshot_by`` is not a mapped attribute,
+        # so every snapshot raised TypeError before it was ever written.
+        created_by=user_id,
     )
     db.add(version)
     await db.flush()
@@ -1386,3 +1456,639 @@ async def generate_outline_standalone(
         chapters=chapters,
         synopsis=data.get("synopsis", ""),
     )
+
+
+# ===========================================================================
+# Writing Studio: org-scoped books, versions, sessions, analytics, export
+# ===========================================================================
+#
+# Everything below takes the caller's org_id and refuses (404) a book that
+# belongs to another organization. Books carry no org_id of their own; the
+# tenant is the owning Project's org_id, so every lookup joins through it.
+
+
+def _enum_value(value: object) -> str:
+    return str(getattr(value, "value", value))
+
+
+def _target_word_count(metadata: dict | None, project_target: int | None) -> int | None:
+    raw = (metadata or {}).get("target_word_count")
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    return project_target
+
+
+async def _should_snapshot(db: AsyncSession, chapter_id: _uuid.UUID, new_word_count: int) -> bool:
+    """Snapshot when there is no version yet, the last one is >= 5 minutes old,
+    or the word count moved by >= 100 since it."""
+    last = (
+        await db.execute(
+            select(ChapterVersion)
+            .where(ChapterVersion.chapter_id == chapter_id, ChapterVersion.deleted_at.is_(None))
+            .order_by(ChapterVersion.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if last is None:
+        return True
+    created = last.created_at
+    if created is None:
+        return True
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    if datetime.now(UTC) - created >= _VERSION_TIME_THRESHOLD:
+        return True
+    return abs(new_word_count - (last.word_count or 0)) >= _VERSION_WORD_CHANGE_THRESHOLD
+
+
+async def require_book(db: AsyncSession, org_id: _uuid.UUID, book_id: _uuid.UUID):
+    """Return the live Book ``book_id`` if it belongs to ``org_id``, else 404.
+
+    Another org's book and a missing book are indistinguishable on purpose.
+    """
+    from sqlalchemy.orm import noload
+
+    from app.models.project import Book, Project
+
+    book = (
+        await db.execute(
+            select(Book)
+            .join(Project, Book.project_id == Project.id)
+            .where(
+                Book.id == book_id,
+                Book.deleted_at.is_(None),
+                Project.org_id == org_id,
+                Project.deleted_at.is_(None),
+            )
+            .options(noload("*"))
+        )
+    ).scalar_one_or_none()
+    if book is None:
+        raise NotFoundError("Book", "Book not found")
+    return book
+
+
+async def resolve_book_ref(db: AsyncSession, org_id: _uuid.UUID, ref_id: _uuid.UUID):
+    """Resolve a Writing Studio "manuscript id" to the org's Book.
+
+    The frontend uses the book id everywhere it says manuscript id; a real
+    Manuscript id is accepted too, so either works.
+    """
+    try:
+        return await require_book(db, org_id, ref_id)
+    except NotFoundError:
+        pass
+    book_id = await db.scalar(
+        select(Manuscript.book_id).where(Manuscript.id == ref_id, Manuscript.deleted_at.is_(None))
+    )
+    if book_id is None:
+        raise NotFoundError("Book", "Book not found")
+    return await require_book(db, org_id, book_id)
+
+
+async def _require_project(db: AsyncSession, org_id: _uuid.UUID, project_id: _uuid.UUID):
+    from app.models.project import Project
+
+    project = (
+        await db.execute(
+            select(Project).where(
+                Project.id == project_id,
+                Project.org_id == org_id,
+                Project.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if project is None:
+        raise NotFoundError("Project", "Project not found")
+    return project
+
+
+async def _book_entries(db: AsyncSession, org_id: _uuid.UUID, book_ids: list[_uuid.UUID] | None = None) -> list[dict]:
+    """Build BookEntry dicts for the org's live books (optionally a subset)."""
+    from app.models.project import Book, Project
+
+    stmt = (
+        select(Book, Project)
+        .join(Project, Book.project_id == Project.id)
+        .where(
+            Book.deleted_at.is_(None),
+            Project.org_id == org_id,
+            Project.deleted_at.is_(None),
+        )
+        .order_by(Book.updated_at.desc(), Book.created_at.desc())
+    )
+    if book_ids is not None:
+        stmt = stmt.where(Book.id.in_(book_ids))
+    from sqlalchemy.orm import noload
+
+    stmt = stmt.options(noload("*"))
+    rows = (await db.execute(stmt)).all()
+    if not rows:
+        return []
+
+    ids = [book.id for book, _ in rows]
+    stats_rows = (
+        await db.execute(
+            select(
+                Manuscript.book_id,
+                func.count(Chapter.id),
+                func.coalesce(func.sum(Chapter.word_count), 0),
+            )
+            .join(Chapter, Chapter.manuscript_id == Manuscript.id)
+            .where(
+                Manuscript.book_id.in_(ids),
+                Manuscript.deleted_at.is_(None),
+                Chapter.deleted_at.is_(None),
+            )
+            .group_by(Manuscript.book_id)
+        )
+    ).all()
+    stats = {row[0]: (int(row[1] or 0), int(row[2] or 0)) for row in stats_rows}
+
+    entries = []
+    for book, project in rows:
+        meta = dict(book.metadata_ or {})
+        chapter_count, word_count = stats.get(book.id, (0, 0))
+        entries.append(
+            {
+                "id": book.id,
+                "title": book.title,
+                "subtitle": book.subtitle,
+                "status": _enum_value(book.status),
+                "format": _enum_value(book.format) if book.format is not None else None,
+                "project_id": book.project_id,
+                "genre": project.genre,
+                "description": project.description,
+                "metadata": meta,
+                "chapter_count": chapter_count,
+                "word_count": word_count,
+                "target_word_count": _target_word_count(meta, project.target_word_count),
+                "cover_url": meta.get("cover_url") or project.cover_image_url,
+                "created_at": book.created_at,
+                "updated_at": book.updated_at,
+            }
+        )
+    return entries
+
+
+async def list_books(db: AsyncSession, org_id: _uuid.UUID) -> list[dict]:
+    """All live books in the organization, most recently updated first."""
+    return await _book_entries(db, org_id)
+
+
+async def get_book_entry(db: AsyncSession, org_id: _uuid.UUID, book_id: _uuid.UUID) -> dict:
+    entries = await _book_entries(db, org_id, [book_id])
+    if not entries:
+        raise NotFoundError("Book", "Book not found")
+    return entries[0]
+
+
+async def create_book(db: AsyncSession, org_id: _uuid.UUID, data) -> dict:
+    """Create a Book (and its Manuscript) for the org.
+
+    ``books.project_id`` is NOT NULL, so a book created without a project gets
+    its own Project of type "book" -- what the /writing/new form describes.
+    """
+    from app.models.project import Book, BookFormat, BookStatus, Project, ProjectStatus, ProjectType
+
+    if data.project_id is not None:
+        project = await _require_project(db, org_id, data.project_id)
+    else:
+        project = Project(
+            id=_uuid.uuid4(),
+            org_id=org_id,
+            title=data.title,
+            description=data.description,
+            type=ProjectType.BOOK,
+            status=ProjectStatus.DRAFT,
+            genre=data.genre,
+            target_word_count=data.target_word_count or None,
+        )
+        db.add(project)
+        await db.flush()
+
+    metadata: dict = {}
+    if data.type:
+        metadata["type"] = data.type
+    if data.target_word_count:
+        metadata["target_word_count"] = data.target_word_count
+
+    book = Book(
+        id=_uuid.uuid4(),
+        project_id=project.id,
+        title=data.title,
+        subtitle=data.subtitle,
+        format=BookFormat(data.format),
+        status=BookStatus.DRAFT,
+        metadata_=metadata or None,
+    )
+    db.add(book)
+    await db.flush()
+
+    db.add(
+        Manuscript(
+            id=_uuid.uuid4(),
+            book_id=book.id,
+            content_type=ContentType(data.content_type.value),
+            status=ManuscriptStatus.DRAFT,
+            word_count=0,
+        )
+    )
+    await db.flush()
+    return await get_book_entry(db, org_id, book.id)
+
+
+async def update_book(db: AsyncSession, org_id: _uuid.UUID, book_id: _uuid.UUID, data) -> dict:
+    """Partial update of a book; ``project_id`` moves it to another org project."""
+    from app.models.project import BookStatus, Project
+
+    book = await require_book(db, org_id, book_id)
+    fields = data.model_dump(exclude_unset=True)
+
+    if fields.get("title") is not None:
+        book.title = fields["title"]
+    if "subtitle" in fields:
+        book.subtitle = fields["subtitle"]
+    if fields.get("status") is not None:
+        book.status = BookStatus(fields["status"])
+    if fields.get("project_id") is not None:
+        target = await _require_project(db, org_id, fields["project_id"])
+        book.project_id = target.id
+    if "target_word_count" in fields:
+        meta = dict(book.metadata_ or {})
+        if fields["target_word_count"]:
+            meta["target_word_count"] = fields["target_word_count"]
+        else:
+            meta.pop("target_word_count", None)
+        book.metadata_ = meta
+
+    if "genre" in fields or "description" in fields:
+        project = (await db.execute(select(Project).where(Project.id == book.project_id))).scalar_one()
+        if "genre" in fields:
+            project.genre = fields["genre"]
+        if "description" in fields:
+            project.description = fields["description"]
+
+    book.updated_at = datetime.now(UTC)
+    await db.flush()
+    return await get_book_entry(db, org_id, book.id)
+
+
+async def delete_book(db: AsyncSession, org_id: _uuid.UUID, book_id: _uuid.UUID) -> dict:
+    """Soft-delete a book with its manuscripts and chapters."""
+    book = await require_book(db, org_id, book_id)
+    now = datetime.now(UTC)
+    book.deleted_at = now
+    manuscript_ids = select(Manuscript.id).where(Manuscript.book_id == book.id).scalar_subquery()
+    await db.execute(
+        update(Chapter)
+        .where(Chapter.manuscript_id.in_(manuscript_ids), Chapter.deleted_at.is_(None))
+        .values(deleted_at=now)
+    )
+    await db.execute(
+        update(Manuscript).where(Manuscript.book_id == book.id, Manuscript.deleted_at.is_(None)).values(deleted_at=now)
+    )
+    await db.flush()
+    return {"id": book.id, "deleted_at": now.isoformat()}
+
+
+async def delete_chapter(db: AsyncSession, book_id: _uuid.UUID, chapter_id: _uuid.UUID) -> dict:
+    """Soft-delete one chapter of the book's manuscript (404 if not in it)."""
+    manuscript = await _get_or_create_manuscript(db, book_id)
+    chapter = (
+        await db.execute(
+            select(Chapter).where(
+                Chapter.id == chapter_id,
+                Chapter.manuscript_id == manuscript.id,
+                Chapter.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if chapter is None:
+        raise NotFoundError("Chapter", "Chapter not found")
+    chapter.deleted_at = datetime.now(UTC)
+    await db.flush()
+    return {"message": "Chapter deleted", "chapter_id": str(chapter_id)}
+
+
+async def _require_book_chapter(db: AsyncSession, book_id: _uuid.UUID, chapter_id: _uuid.UUID) -> Chapter:
+    manuscript = await _get_or_create_manuscript(db, book_id)
+    chapter = (
+        await db.execute(
+            select(Chapter).where(
+                Chapter.id == chapter_id,
+                Chapter.manuscript_id == manuscript.id,
+                Chapter.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if chapter is None:
+        raise NotFoundError("Chapter", "Chapter not found")
+    return chapter
+
+
+async def list_chapter_versions(db: AsyncSession, book_id: _uuid.UUID, chapter_id: _uuid.UUID) -> list[dict]:
+    """Snapshots of a chapter of this book, newest first, with content."""
+    await _require_book_chapter(db, book_id, chapter_id)
+    result = await db.execute(
+        select(ChapterVersion)
+        .where(ChapterVersion.chapter_id == chapter_id, ChapterVersion.deleted_at.is_(None))
+        .order_by(ChapterVersion.created_at.desc())
+        .limit(50)
+    )
+    return [
+        {
+            "id": v.id,
+            "chapter_id": v.chapter_id,
+            "content": _content_to_str(v.content),
+            "word_count": v.word_count or 0,
+            "created_at": v.created_at,
+        }
+        for v in result.scalars().all()
+    ]
+
+
+async def restore_chapter_version(
+    db: AsyncSession,
+    book_id: _uuid.UUID,
+    chapter_id: _uuid.UUID,
+    version_id: _uuid.UUID,
+) -> ChapterContent:
+    """Restore a chapter of this book to a snapshot (current content is kept
+    as a new snapshot first, by ``restore_version``)."""
+    await _require_book_chapter(db, book_id, chapter_id)
+    await restore_version(db, chapter_id, version_id)
+    return await get_chapter(db, book_id, chapter_id)
+
+
+async def get_chapter_readability(db: AsyncSession, org_id: _uuid.UUID, chapter_id: _uuid.UUID) -> dict:
+    """Readability metrics for one chapter, if it belongs to the org."""
+    from app.models.project import Book, Project
+
+    chapter = (
+        await db.execute(
+            select(Chapter)
+            .join(Manuscript, Chapter.manuscript_id == Manuscript.id)
+            .join(Book, Manuscript.book_id == Book.id)
+            .join(Project, Book.project_id == Project.id)
+            .where(
+                Chapter.id == chapter_id,
+                Chapter.deleted_at.is_(None),
+                Book.deleted_at.is_(None),
+                Project.org_id == org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if chapter is None:
+        raise NotFoundError("Chapter", "Chapter not found")
+
+    content = chapter.content
+    text = tiptap_to_text(content) if isinstance(content, dict) else strip_tags(content or "", " ")
+    metrics = analyze_readability(text)
+    computed = compute_readability(text)
+    return {
+        "chapter_id": chapter.id,
+        "flesch_kincaid_grade": metrics.flesch_kincaid_grade,
+        "flesch_reading_ease": metrics.flesch_reading_ease,
+        "gunning_fog": metrics.gunning_fog,
+        "smog_index": metrics.smog_index,
+        "word_count": metrics.word_count,
+        "sentence_count": metrics.sentence_count,
+        "syllable_count": metrics.syllable_count,
+        "avg_words_per_sentence": metrics.avg_words_per_sentence,
+        "avg_syllables_per_word": metrics.avg_syllables_per_word,
+        "reading_level": metrics.reading_level,
+        "passive_voice_pct": computed.passive_voice_pct,
+        "suggestions": list(computed.suggestions),
+    }
+
+
+async def export_book(db: AsyncSession, book_id: _uuid.UUID, fmt: str) -> dict:
+    """Export the book's manuscript and return it inline as a data: URL."""
+    from app.modules.ai_writing.export_service import export_manuscript
+
+    manuscript = await _get_or_create_manuscript(db, book_id)
+    await db.flush()
+    data, filename, content_type = await export_manuscript(db, manuscript.id, fmt)  # type: ignore[arg-type]
+    mime = content_type.split(";")[0].strip()
+    encoded = base64.b64encode(data).decode("ascii")
+    return {
+        "download_url": f"data:{mime};base64,{encoded}",
+        "format": fmt,
+        "filename": filename,
+        "size_bytes": len(data),
+    }
+
+
+async def create_book_from_outline(db: AsyncSession, org_id: _uuid.UUID, data) -> ManuscriptResponse:
+    """Create a book whose manuscript has one empty chapter per outline entry."""
+    from app.modules.ai_writing.schemas import BookCreateRequest
+
+    total_target = sum(ch.target_words for ch in data.outline.chapters) or None
+    entry = await create_book(
+        db,
+        org_id,
+        BookCreateRequest(title=data.title, project_id=data.project_id, target_word_count=total_target),
+    )
+    book_id = entry["id"]
+    manuscript = await _get_or_create_manuscript(db, book_id)
+    for index, outline_chapter in enumerate(data.outline.chapters, start=1):
+        db.add(
+            Chapter(
+                id=_uuid.uuid4(),
+                manuscript_id=manuscript.id,
+                title=outline_chapter.title,
+                content="",
+                order_index=index,
+                word_count=0,
+                target_word_count=outline_chapter.target_words or None,
+                ai_metrics={"outline_summary": outline_chapter.summary, "key_points": outline_chapter.key_points},
+            )
+        )
+    await db.flush()
+    return await get_manuscript(db, book_id)
+
+
+# ---------------------------------------------------------------------------
+# Writing sessions + analytics (org-scoped)
+# ---------------------------------------------------------------------------
+
+
+def _session_entry(session: WritingSession, book_title: str | None, chapter_title: str | None) -> dict:
+    return {
+        "id": session.id,
+        "user_id": session.user_id,
+        "book_id": session.book_id,
+        "book_title": book_title or "",
+        "chapter_id": session.chapter_id,
+        "chapter_title": chapter_title,
+        "words_written": session.words_written or 0,
+        "duration_minutes": (session.duration_seconds or 0) // 60,
+        "notes": "",
+        "created_at": session.created_at,
+    }
+
+
+async def _org_sessions(
+    db: AsyncSession,
+    org_id: _uuid.UUID,
+    book_id: _uuid.UUID | None = None,
+    limit: int | None = None,
+) -> list[dict]:
+    from app.models.project import Book
+
+    stmt = (
+        select(WritingSession, Book.title, Chapter.title)
+        .join(Book, WritingSession.book_id == Book.id)
+        .outerjoin(Chapter, WritingSession.chapter_id == Chapter.id)
+        .where(WritingSession.org_id == org_id, WritingSession.deleted_at.is_(None))
+        .order_by(WritingSession.created_at.desc())
+    )
+    if book_id is not None:
+        stmt = stmt.where(WritingSession.book_id == book_id)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    rows = (await db.execute(stmt)).all()
+    return [_session_entry(session, book_title, chapter_title) for session, book_title, chapter_title in rows]
+
+
+async def list_org_sessions(
+    db: AsyncSession, org_id: _uuid.UUID, book_id: _uuid.UUID | None = None, limit: int = 20
+) -> list[dict]:
+    """The org's recent writing sessions, newest first."""
+    return await _org_sessions(db, org_id, book_id, limit)
+
+
+async def start_org_session(
+    db: AsyncSession,
+    org_id: _uuid.UUID,
+    user_id: _uuid.UUID,
+    ref_id: _uuid.UUID,
+    chapter_id: _uuid.UUID | None = None,
+) -> dict:
+    """Open a session on a book (``ref_id`` = book id or manuscript id).
+
+    The older ``start_session`` left org_id and manuscript_id unset, both
+    NOT NULL, so it could never insert.
+    """
+    book = await resolve_book_ref(db, org_id, ref_id)
+    manuscript = await _get_or_create_manuscript(db, book.id)
+    if chapter_id is not None:
+        await _require_book_chapter(db, book.id, chapter_id)
+    session = WritingSession(
+        id=_uuid.uuid4(),
+        org_id=org_id,
+        user_id=user_id,
+        manuscript_id=manuscript.id,
+        book_id=book.id,
+        chapter_id=chapter_id,
+        words_written=0,
+        duration_seconds=0,
+        started_at=datetime.now(UTC),
+        active=True,
+    )
+    db.add(session)
+    await db.flush()
+    return {"session_id": session.id, "started_at": session.started_at}
+
+
+async def end_org_session(
+    db: AsyncSession,
+    org_id: _uuid.UUID,
+    user_id: _uuid.UUID,
+    session_id: _uuid.UUID,
+    words_written: int,
+    duration_seconds: int | None,
+) -> dict:
+    """Close the caller's own session. Another user's or org's is a 404."""
+    session = (
+        await db.execute(
+            select(WritingSession).where(
+                WritingSession.id == session_id,
+                WritingSession.org_id == org_id,
+                WritingSession.user_id == user_id,
+                WritingSession.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if session is None:
+        raise NotFoundError("WritingSession", "Writing session not found")
+
+    now = datetime.now(UTC)
+    if duration_seconds is None:
+        started = session.started_at or now
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=UTC)
+        duration_seconds = max(0, int((now - started).total_seconds()))
+    session.words_written = words_written
+    session.duration_seconds = duration_seconds
+    session.ended_at = now
+    session.active = False
+    await db.flush()
+    return {
+        "session_id": session.id,
+        "duration_seconds": duration_seconds,
+        "words_written": words_written,
+        "ended_at": now,
+    }
+
+
+_PERIOD_DAYS = {"7d": 7, "30d": 30, "90d": 90, "365d": 365, "all": None}
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+async def writing_analytics(db: AsyncSession, org_id: _uuid.UUID, period: str = "30d") -> dict:
+    """Aggregate the org's writing sessions over ``period`` (7d/30d/90d/365d/all)."""
+    if period not in _PERIOD_DAYS:
+        raise AppException(
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message=f"Invalid period: {period}. Use one of {', '.join(_PERIOD_DAYS)}.",
+        )
+    days = _PERIOD_DAYS[period]
+    now = datetime.now(UTC)
+    since = now - timedelta(days=days) if days else None
+
+    # Filtered in Python: the session timestamps are compared timezone-aware,
+    # which SQLite (tests) and Postgres store differently.
+    sessions = [s for s in await _org_sessions(db, org_id) if since is None or _as_utc(s["created_at"]) >= since]
+
+    total_words = sum(s["words_written"] for s in sessions)
+    total_minutes = sum(s["duration_minutes"] for s in sessions)
+
+    daily: dict[str, int] = {}
+    per_book: dict[_uuid.UUID, dict] = {}
+    for s in sessions:
+        day = _as_utc(s["created_at"]).date().isoformat()
+        daily[day] = daily.get(day, 0) + s["words_written"]
+        slot = per_book.setdefault(s["book_id"], {"manuscript_id": s["book_id"], "title": s["book_title"], "words": 0})
+        slot["words"] += s["words_written"]
+
+    # Streak: consecutive days with a session, ending today (or yesterday, so a
+    # streak is not lost before today's first session).
+    active_days = {_as_utc(s["created_at"]).date() for s in sessions}
+    streak = 0
+    cursor = now.date()
+    if cursor not in active_days:
+        cursor -= timedelta(days=1)
+    while cursor in active_days:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    by_manuscript = sorted(per_book.values(), key=lambda m: m["words"], reverse=True)
+    for m in by_manuscript:
+        m["pct"] = round(m["words"] / total_words * 100, 1) if total_words else 0.0
+
+    return {
+        "period": period,
+        "total_words": total_words,
+        "sessions_count": len(sessions),
+        "avg_wpm": round(total_words / total_minutes, 1) if total_minutes else 0.0,
+        "streak": streak,
+        "daily_data": [{"date": d, "words": w} for d, w in sorted(daily.items())],
+        "by_manuscript": by_manuscript,
+        "session_log": sessions[:20],
+    }

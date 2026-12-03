@@ -117,6 +117,8 @@ export interface BookEntry {
   status: string;
   format?: string;
   project_id?: string;
+  genre?: string | null;
+  description?: string | null;
   created_at?: string;
   updated_at?: string;
   metadata?: Record<string, unknown>;
@@ -151,7 +153,7 @@ export type AIAction = "write" | "rewrite" | "expand" | "shorten" | "continue" |
 
 export interface AIWriteRequest {
   manuscript_id: string;
-  chapter_id: string;
+  chapter_id?: string;
   action: AIAction;
   instruction?: string;
   selected_text?: string;
@@ -192,6 +194,7 @@ export interface EnhancedOutlineResponse {
 // ---------------------------------------------------------------------------
 
 export interface WritingAnalyticsData {
+  period?: string;
   total_words: number;
   sessions_count: number;
   avg_wpm: number;
@@ -233,6 +236,29 @@ export interface CreateManuscriptRequest {
   type?: "book" | "series" | "short_story";
 }
 
+/** Body for POST /api/v1/books. */
+export interface CreateBookRequest {
+  title: string;
+  subtitle?: string;
+  genre?: string;
+  description?: string;
+  project_id?: string;
+  format?: "ebook" | "print" | "audio";
+  type?: string;
+  target_word_count?: number;
+}
+
+/** Body for PATCH /api/v1/books/{id}. */
+export interface UpdateBookRequest {
+  title?: string;
+  subtitle?: string | null;
+  status?: "draft" | "writing" | "editing" | "formatting" | "published" | "archived";
+  genre?: string | null;
+  description?: string | null;
+  target_word_count?: number | null;
+  project_id?: string;
+}
+
 export interface ReadabilityPostResponse {
   grade_level: number;
   flesch_ease: number;
@@ -248,6 +274,9 @@ export interface ExportRequest {
 }
 
 export interface ExportResponse {
+  /** A data: URL holding the exported file. */
   download_url: string;
   format: string;
+  filename?: string;
+  size_bytes?: number;
 }
