@@ -305,9 +305,12 @@ async def test_acx_validation_measured_file_reports_failed_checks(
     client: AsyncClient, db_session: AsyncSession, org_a, monkeypatch, tmp_path
 ):
     """A readable file is measured; failing checks become readable issues."""
+    import importlib
     from types import SimpleNamespace
 
-    from app.services.voiceforge import audio_processor
+    # Resolve through sys.modules, which is what service_mastering imports from
+    # at call time (other suites reload voiceforge modules under xdist).
+    audio_processor = importlib.import_module("app.services.voiceforge.audio_processor")
 
     audio = tmp_path / "ch1.wav"
     audio.write_bytes(b"RIFF")
