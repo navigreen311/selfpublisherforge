@@ -14,10 +14,9 @@ and the page would show raw key paths).
 **Why it matters to every new-page package:** each of them hits the same gap.
 `providers.tsx` is a shared file none of us owns.
 
-**What P-06 did instead:** `src/app/(dashboard)/settings/webhooks/page.tsx` wraps its
-content in a nested `NextIntlClientProvider` that adds the `webhooks` namespace to the
-inherited messages. It is harmless once `providers.tsx` is fixed and can then be
-reduced to `<WebhooksManager />`.
+**Status:** resolved by coordinator PR #40, which registers all 14 new en
+namespaces in `providers.tsx`. P-06's page-local provider workaround has been
+removed; `/settings/webhooks` uses the global provider.
 
 **Suggested fix (owner: coordinator / P-24):** import every namespace in
 `supportedNamespaces` into `providers.tsx` (or build the map from `config.ts`).
