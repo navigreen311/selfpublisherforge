@@ -1,0 +1,112 @@
+{
+  "id": "evt_1QZy2pLkdIwHu7ixSubUpdate1",
+  "object": "event",
+  "api_version": "2024-06-20",
+  "created": 1733270405,
+  "data": {
+    "object": {
+      "id": "sub_1QZx8mLkdIwHu7ixAbCdEfGh",
+      "object": "subscription",
+      "application": null,
+      "application_fee_percent": null,
+      "automatic_tax": {
+        "enabled": false,
+        "liability": null
+      },
+      "billing_cycle_anchor": 1733184000,
+      "billing_thresholds": null,
+      "cancel_at": null,
+      "cancel_at_period_end": false,
+      "canceled_at": null,
+      "cancellation_details": {
+        "comment": null,
+        "feedback": null,
+        "reason": null
+      },
+      "collection_method": "charge_automatically",
+      "created": 1733184000,
+      "currency": "usd",
+      "current_period_end": 1735862400,
+      "current_period_start": 1733184000,
+      "customer": "{{CUSTOMER_ID}}",
+      "days_until_due": null,
+      "default_payment_method": "pm_1QZx8kLkdIwHu7ixQwErTyUi",
+      "description": null,
+      "discount": null,
+      "discounts": [],
+      "ended_at": null,
+      "items": {
+        "object": "list",
+        "data": [
+          {
+            "id": "si_RSs2n8Hq3VJb0k",
+            "object": "subscription_item",
+            "created": 1733184001,
+            "metadata": {},
+            "price": {
+              "id": "price_1QZx1bLkdIwHu7ixBizMonth",
+              "object": "price",
+              "active": true,
+              "currency": "usd",
+              "product": "prod_RSs1aBcDeFgHiJ",
+              "recurring": {
+                "interval": "month",
+                "interval_count": 1,
+                "usage_type": "licensed"
+              },
+              "type": "recurring",
+              "unit_amount": 19900
+            },
+            "quantity": 1,
+            "subscription": "sub_1QZx8mLkdIwHu7ixAbCdEfGh"
+          }
+        ],
+        "has_more": false,
+        "total_count": 1,
+        "url": "/v1/subscription_items?subscription=sub_1QZx8mLkdIwHu7ixAbCdEfGh"
+      },
+      "latest_invoice": "in_1QZx8mLkdIwHu7ixZ1x2C3v4",
+      "livemode": false,
+      "metadata": {
+        "org_id": "{{ORG_ID}}",
+        "plan_tier": "business"
+      },
+      "next_pending_invoice_item_invoice": null,
+      "pause_collection": null,
+      "payment_settings": {
+        "payment_method_options": null,
+        "payment_method_types": null,
+        "save_default_payment_method": "off"
+      },
+      "pending_setup_intent": null,
+      "pending_update": null,
+      "schedule": null,
+      "start_date": 1733184000,
+      "status": "active",
+      "test_clock": null,
+      "trial_end": null,
+      "trial_start": null
+    },
+    "previous_attributes": {
+      "items": {
+        "data": [
+          {
+            "price": {
+              "id": "price_1QZx1aLkdIwHu7ixProMonth"
+            }
+          }
+        ]
+      },
+      "metadata": {
+        "plan_tier": "pro"
+      }
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": "req_9xQwErTyUiOp1a",
+    "idempotency_key": "6a1f0c2e-58c4-4f9b-9e43-3a2c1d0b9f7e"
+  },
+  "type": "customer.subscription.updated"
+}

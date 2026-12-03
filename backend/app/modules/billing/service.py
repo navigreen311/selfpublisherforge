@@ -6,17 +6,18 @@ portal sessions, webhook event processing, and usage tracking.
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
 import stripe
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.exceptions import AppException
-from app.core.sql import assert_known_columns
-from app.models.organization import Organization as _OrgModel
+from app.core.tenant import tenant_context
 from app.modules.billing.plans import (
     PLAN_DEFINITIONS,
     get_plan_limits,
@@ -227,24 +228,27 @@ async def get_usage_stats(
     org_id: UUID,
 ) -> UsageStats:
     """Retrieve current usage stats for an organization."""
+    from app.modules.billing.usage import (
+        AI_GENERATIONS_BASIS,
+        PROJECTS_BASIS,
+        count_ai_generations_today,
+        count_projects,
+    )
+
     row = await _get_org_row(db, org_id)
     tier = PlanTier(row.get("plan_tier", "free"))
     limits = get_plan_limits(tier)
 
-    # Read usage counters from the database.
-    # In a full implementation these would come from dedicated usage tables.
-    projects_used = row.get("projects_count", 0)
-    ai_generations_used_today = row.get("ai_generations_today", 0)
-
     return UsageStats(
         org_id=org_id,
         plan_tier=tier,
-        projects_used=projects_used,
+        projects_used=await count_projects(db, org_id),
         projects_limit=limits.max_projects,
-        ai_generations_used_today=ai_generations_used_today,
+        ai_generations_used_today=await count_ai_generations_today(db, org_id),
         ai_generations_daily_limit=limits.ai_generations_per_day,
         current_period_start=row.get("current_period_start"),
         current_period_end=row.get("current_period_end"),
+        basis={"projects_used": PROJECTS_BASIS, "ai_generations_used_today": AI_GENERATIONS_BASIS},
     )
 
 
@@ -331,28 +335,33 @@ async def handle_webhook_event(
     event_type: str = event["type"]
     logger.info("Received Stripe webhook event: %s (id: %s)", event_type, event_id)
 
-    # Check idempotency - has this event already been processed?
-    from app.modules.billing.webhook_handlers import is_event_processed, mark_event_processed
-
-    if await is_event_processed(db, event_id):
-        logger.info("Event %s already processed, skipping", event_id)
-        return {"status": "duplicate", "event_type": event_type, "event_id": event_id}
-
     if event_type not in HANDLED_EVENTS:
         return {"status": "ignored", "event_type": event_type}
 
+    from app.modules.billing.webhook_handlers import claim_event
+
+    # Atomic claim (insert-on-conflict on the unique event id): exactly one
+    # delivery of an event processes it, however many arrive at once. The
+    # old is_event_processed()-then-mark_event_processed() pair let two
+    # concurrent deliveries both pass the check and both apply the event.
+    if not await claim_event(db, event_id, event_type):
+        logger.info("Event %s already processed or in progress, skipping", event_id)
+        return {"status": "duplicate", "event_type": event_type, "event_id": event_id}
+
     data_object: dict[str, Any] = event["data"]["object"]
 
-    # Process the event
-    if event_type.startswith("customer.subscription."):
-        await _handle_subscription_event(db, event_type, data_object, event_id)
-    elif event_type == "invoice.paid":
-        await _handle_invoice_paid(db, data_object, event_id)
-    elif event_type == "invoice.payment_failed":
-        await _handle_invoice_payment_failed(db, data_object, event_id)
+    # A webhook request has no signed-in user, so no tenant context. Act as
+    # the event's organization (when it resolves) so tenant-scoped reads the
+    # handlers make — notifications, preferences — are scoped to it.
+    org_hint = await _resolve_event_org(db, event_type, data_object)
+    with tenant_context(org_hint) if org_hint else nullcontext():
+        if event_type.startswith("customer.subscription."):
+            await _handle_subscription_event(db, event_type, data_object, event_id)
+        elif event_type == "invoice.paid":
+            await _handle_invoice_paid(db, data_object, event_id)
+        elif event_type == "invoice.payment_failed":
+            await _handle_invoice_payment_failed(db, data_object, event_id)
 
-    # Mark event as processed for idempotency
-    await mark_event_processed(db, event_id, event_type)
     await db.commit()
 
     return {"status": "processed", "event_type": event_type, "event_id": event_id}
@@ -361,6 +370,23 @@ async def handle_webhook_event(
 # ---------------------------------------------------------------------------
 # Internal webhook handlers
 # ---------------------------------------------------------------------------
+
+
+async def _resolve_event_org(db: AsyncSession, event_type: str, obj: dict[str, Any]) -> UUID | None:
+    """The organization a Stripe object belongs to, or None.
+
+    Subscriptions carry ``metadata.org_id`` (set at checkout); anything else
+    resolves through the Stripe customer id stored on the organization.
+    """
+    if event_type.startswith("customer.subscription."):
+        raw = (obj.get("metadata") or {}).get("org_id")
+        if raw:
+            try:
+                return UUID(str(raw))
+            except ValueError:
+                logger.warning("Stripe %s carries a malformed metadata.org_id", event_type)
+    found = await _org_id_from_customer(db, obj.get("customer"))
+    return UUID(found) if found else None
 
 
 async def _handle_subscription_event(
@@ -372,6 +398,8 @@ async def _handle_subscription_event(
     """Process subscription created / updated / deleted events with upgrade/downgrade detection."""
     from app.modules.billing.plans import is_upgrade
     from app.modules.billing.webhook_handlers import (
+        UNRESOLVED_ORG_ID,
+        _log_billing_event,
         handle_subscription_canceled,
         handle_subscription_downgrade,
         handle_subscription_upgrade,
@@ -387,13 +415,20 @@ async def _handle_subscription_event(
 
     if not org_id_str:
         logger.warning("No org_id found for subscription event %s", event_type)
+        await _log_billing_event(
+            db,
+            UNRESOLVED_ORG_ID,
+            "unresolved",
+            {"stripe_event_type": event_type, "subscription_id": subscription.get("id")},
+            stripe_event_id=event_id,
+        )
         return
 
     org_id = UUID(org_id_str) if isinstance(org_id_str, str) else org_id_str
 
     # Special handling for specific events
     if event_type == "customer.subscription.deleted":
-        await handle_subscription_canceled(db, org_id, subscription)
+        await handle_subscription_canceled(db, org_id, subscription, event_id=event_id)
         return
 
     if event_type == "customer.subscription.trial_will_end":
@@ -401,7 +436,7 @@ async def _handle_subscription_event(
         trial_end = subscription.get("trial_end")
         if trial_end:
             days_remaining = max(0, int((trial_end - datetime.now(UTC).timestamp()) / 86400))
-            await handle_trial_will_end(db, org_id, subscription, days_remaining)
+            await handle_trial_will_end(db, org_id, subscription, days_remaining, event_id=event_id)
         return
 
     # For created/updated events, detect upgrade/downgrade
@@ -430,6 +465,13 @@ async def _handle_subscription_event(
                 "current_period_end": current_period_end,
             },
         )
+        await _log_billing_event(
+            db,
+            org_id,
+            "subscription_updated",
+            {"subscription_id": subscription.get("id"), "status": status, "plan_tier": None},
+            stripe_event_id=event_id,
+        )
         return
 
     new_tier = PlanTier(plan_tier_value)
@@ -441,9 +483,9 @@ async def _handle_subscription_event(
     # Detect upgrade vs downgrade
     if old_tier != new_tier:
         if is_upgrade(old_tier, new_tier):
-            await handle_subscription_upgrade(db, org_id, subscription, old_tier, new_tier)
+            await handle_subscription_upgrade(db, org_id, subscription, old_tier, new_tier, event_id=event_id)
         else:
-            await handle_subscription_downgrade(db, org_id, subscription, old_tier, new_tier)
+            await handle_subscription_downgrade(db, org_id, subscription, old_tier, new_tier, event_id=event_id)
     else:
         # Same tier, just update subscription data
         status = subscription.get("status", "active")
@@ -467,6 +509,13 @@ async def _handle_subscription_event(
                 "current_period_end": current_period_end,
             },
         )
+        await _log_billing_event(
+            db,
+            org_id,
+            "subscription_updated",
+            {"subscription_id": subscription.get("id"), "status": status, "plan_tier": new_tier.value},
+            stripe_event_id=event_id,
+        )
 
     logger.info(
         "Processed %s for org %s: %s -> %s",
@@ -489,7 +538,9 @@ async def _handle_invoice_paid(
     org_id_str = await _org_id_from_customer(db, customer_id)
     if org_id_str:
         org_id = UUID(org_id_str)
-        await handle_invoice_paid(db, org_id, invoice)
+        await handle_invoice_paid(db, org_id, invoice, event_id=event_id)
+    else:
+        await _record_unresolved(db, "invoice.paid", invoice, event_id)
 
 
 async def _handle_invoice_payment_failed(
@@ -512,7 +563,23 @@ async def _handle_invoice_payment_failed(
         # Get attempt count for this invoice
         attempt_count = await get_payment_attempt_count(db, org_id, str(invoice_id))
 
-        await handle_payment_failure(db, org_id, invoice, attempt_count)
+        await handle_payment_failure(db, org_id, invoice, attempt_count, event_id=event_id)
+    else:
+        await _record_unresolved(db, "invoice.payment_failed", invoice, event_id)
+
+
+async def _record_unresolved(db: AsyncSession, event_type: str, obj: dict[str, Any], event_id: str) -> None:
+    """Mark a claimed event whose organization could not be resolved."""
+    from app.modules.billing.webhook_handlers import UNRESOLVED_ORG_ID, _log_billing_event
+
+    logger.warning("No organization for Stripe %s %s (customer %s)", event_type, event_id, obj.get("customer"))
+    await _log_billing_event(
+        db,
+        UNRESOLVED_ORG_ID,
+        "unresolved",
+        {"stripe_event_type": event_type, "object_id": obj.get("id"), "customer": obj.get("customer")},
+        stripe_event_id=event_id,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -546,17 +613,17 @@ async def _ensure_stripe_customer(
 
 
 async def _get_org_row(db: AsyncSession, org_id: UUID) -> dict[str, Any]:
-    """Fetch organization row as a dict.
+    """Fetch the organization row as a dict of its columns.
 
-    Uses raw SQL so we do not depend on a SQLAlchemy model that is
-    owned by the organizations / W02 module.
+    A Core select on the organizations table (not the ORM entity, whose
+    relationships reach tenant tables), so the id is bound with the column's
+    own type: the raw ``WHERE id = :org_id`` string compare this replaced
+    matched nothing on a backend that stores UUIDs in another format.
     """
-    from sqlalchemy import text
+    from app.models.organization import Organization
 
-    row = await db.execute(
-        text("SELECT * FROM organizations WHERE id = :org_id AND deleted_at IS NULL LIMIT 1"),
-        {"org_id": str(org_id)},
-    )
+    table = Organization.__table__
+    row = await db.execute(select(table).where(table.c.id == org_id, table.c.deleted_at.is_(None)).limit(1))
     result = row.mappings().first()
     if not result:
         raise AppException(
@@ -564,7 +631,12 @@ async def _get_org_row(db: AsyncSession, org_id: UUID) -> dict[str, Any]:
             code="ORG_NOT_FOUND",
             message=f"Organization {org_id} not found.",
         )
-    return dict(result)
+    out = dict(result)
+    for key in ("plan_tier", "subscription_status"):
+        value = out.get(key)
+        if value is not None and hasattr(value, "value"):
+            out[key] = value.value
+    return out
 
 
 async def _update_org(
@@ -572,19 +644,10 @@ async def _update_org(
     org_id: UUID,
     data: dict[str, Any],
 ) -> None:
-    """Update columns on the organizations table."""
-    from sqlalchemy import text
+    """Update columns on the organizations table (validated column names)."""
+    from app.modules.billing.webhook_handlers import _update_org as _orm_update_org
 
-    if not data:
-        return
-    assert_known_columns(_OrgModel, data)
-    set_clauses = ", ".join(f"{key} = :{key}" for key in data)
-    params = {**data, "org_id": str(org_id)}
-    await db.execute(
-        text(f"UPDATE organizations SET {set_clauses}, updated_at = NOW() WHERE id = :org_id"),  # noqa: S608  # column names validated by assert_known_columns; values are bound
-        params,
-    )
-    await db.flush()
+    await _orm_update_org(db, org_id, data)
 
 
 async def _org_id_from_customer(
@@ -594,11 +657,11 @@ async def _org_id_from_customer(
     """Resolve an org_id from a Stripe customer ID."""
     if not customer_id:
         return None
-    from sqlalchemy import text
+    from app.models.organization import Organization
 
+    table = Organization.__table__
     row = await db.execute(
-        text("SELECT id FROM organizations WHERE stripe_customer_id = :cid AND deleted_at IS NULL LIMIT 1"),
-        {"cid": customer_id},
+        select(table.c.id).where(table.c.stripe_customer_id == customer_id, table.c.deleted_at.is_(None)).limit(1)
     )
     result = row.mappings().first()
     return str(result["id"]) if result else None

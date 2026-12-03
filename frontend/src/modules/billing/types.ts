@@ -35,6 +35,8 @@ export interface UsageStats {
   ai_generations_daily_limit: number;
   current_period_start: string | null;
   current_period_end: string | null;
+  /** How each figure is counted, e.g. { projects_used: "projects not deleted ..." }. */
+  basis?: Record<string, string>;
 }
 
 export interface InvoiceItem {
