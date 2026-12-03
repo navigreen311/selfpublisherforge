@@ -19,6 +19,7 @@ SSE streaming format:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import re
@@ -28,6 +29,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.config import get_settings
+from app.core.exceptions import AppException
 from app.modules.ai_writing.prompts import get_action_prompt, get_prompt
 from app.modules.ai_writing.readability import analyze_readability
 from app.modules.ai_writing.schemas import (
@@ -42,28 +44,74 @@ settings = get_settings()
 
 
 # ---------------------------------------------------------------------------
-# LLM SDK availability check (fail fast at import time)
+# LLM provider resolution (lazy: decided on use, never at import time)
 # ---------------------------------------------------------------------------
+#
+# This used to raise RuntimeError at *import* time when neither the anthropic
+# nor the openai SDK was installed. Every route in the module imports this
+# file, so a missing SDK took down manuscript and chapter CRUD -- which needs no
+# LLM at all -- along with the generation endpoints. It also only checked that
+# an SDK was importable, not that a key was configured, so with the default
+# placeholder keys a generation call reached the provider and failed there.
+#
+# The provider is now resolved when a generation is requested, and "no
+# provider" is a 503 the caller can show, not an import error.
 
-_LLM_PROVIDER: str  # "anthropic" | "openai"
+_PLACEHOLDER_KEYS = frozenset({"", "YOUR_ANTHROPIC_API_KEY_HERE", "YOUR_OPENAI_API_KEY_HERE"})
 
-try:
-    import anthropic  # noqa: F401
 
-    _LLM_PROVIDER = "anthropic"
-    logger.info("Using Anthropic SDK for LLM generation")
-except ImportError:
-    try:
-        import openai  # noqa: F401
+class LLMUnavailableError(AppException):
+    """No usable LLM provider is configured (503)."""
 
-        _LLM_PROVIDER = "openai"
-        logger.info("Anthropic SDK not found; falling back to OpenAI SDK for LLM generation")
-    except ImportError:
-        raise RuntimeError(
-            "No LLM SDK available. Install at least one of: "
-            "'pip install anthropic' or 'pip install openai'. "
-            "The AI writing module requires an LLM provider to function."
-        ) from None
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(
+            status_code=503,
+            code="LLM_NOT_CONFIGURED",
+            message=message
+            or (
+                "AI generation is unavailable: no LLM provider is configured. "
+                "Set ANTHROPIC_API_KEY or OPENAI_API_KEY and install the matching SDK."
+            ),
+        )
+
+
+class LLMProviderError(AppException):
+    """The configured provider failed to answer (502)."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(
+            status_code=502,
+            code="LLM_PROVIDER_ERROR",
+            message=f"The AI provider failed to generate a response: {detail}",
+        )
+
+
+def _sdk_installed(module: str) -> bool:
+    return importlib.util.find_spec(module) is not None
+
+
+def _key_configured(value: str | None) -> bool:
+    return bool(value) and value not in _PLACEHOLDER_KEYS
+
+
+def get_llm_provider() -> str | None:
+    """Return "anthropic" or "openai" for the first usable provider, else None.
+
+    Usable means the SDK is importable AND a real (non-placeholder) key is set.
+    """
+    if _sdk_installed("anthropic") and _key_configured(settings.ANTHROPIC_API_KEY):
+        return "anthropic"
+    if _sdk_installed("openai") and _key_configured(settings.OPENAI_API_KEY):
+        return "openai"
+    return None
+
+
+def ensure_llm_available() -> str:
+    """Return the provider name, or raise LLMUnavailableError (503)."""
+    provider = get_llm_provider()
+    if provider is None:
+        raise LLMUnavailableError()
+    return provider
 
 
 # ---------------------------------------------------------------------------
@@ -385,9 +433,9 @@ async def generate_stream(request: GenerateRequest) -> AsyncGenerator[str, None]
             collected_content += chunk
             tokens_used += 1  # approximate token count by chunk count
             yield f"event: token\ndata: {json.dumps({'text': chunk})}\n\n"
-    except (ConnectionError, TimeoutError, ValueError) as exc:
+    except (ConnectionError, TimeoutError, ValueError, AppException) as exc:
         logger.error("Stream generation failed: %s", exc, exc_info=True)
-        yield f"event: error\ndata: {json.dumps({'error': str(exc)})}\n\n"
+        yield f"event: error\ndata: {json.dumps({'error': getattr(exc, 'message', str(exc))})}\n\n"
         return
 
     # Quality checks
@@ -507,14 +555,14 @@ async def action_generate_stream(
             tokens_used += 1  # approximate token count by chunk count
             # Emit token event in the specified SSE format
             yield _sse_data({"type": "token", "content": chunk})
-    except (ConnectionError, TimeoutError, ValueError) as exc:
+    except (ConnectionError, TimeoutError, ValueError, AppException) as exc:
         logger.error(
             "Action stream generation failed: action=%s error=%s",
             request.action.value,
             exc,
             exc_info=True,
         )
-        yield _sse_data({"type": "error", "error": str(exc)})
+        yield _sse_data({"type": "error", "error": getattr(exc, "message", str(exc))})
         return
 
     word_count = len(collected_content.split())
@@ -709,33 +757,32 @@ async def _openai_call(messages: list[dict[str, str]], model: str) -> str:
 async def _call_llm_stream(messages: list[dict[str, str]], model: str) -> AsyncGenerator[str, None]:
     """Stream responses from the configured LLM provider.
 
-    Dispatches to Anthropic or OpenAI based on SDK availability
-    (determined at module import time).
+    Raises LLMUnavailableError when no provider is configured. Provider
+    failures propagate to the caller (``generate_stream`` turns them into an
+    ``error`` event); they used to be yielded as "[Generation error: ...]" text,
+    which the client could not tell apart from generated prose.
     """
-    try:
-        if _LLM_PROVIDER == "anthropic":
-            async for text in _anthropic_stream(messages, model):
-                yield text
-        else:
-            async for text in _openai_stream(messages, model):
-                yield text
-    except (ConnectionError, TimeoutError) as exc:
-        logger.error("LLM stream network error: %s", exc, exc_info=True)
-        yield f"[Generation error: {exc}]"
-    except ValueError as exc:
-        logger.error("LLM stream value error: %s", exc, exc_info=True)
-        yield f"[Generation error: {exc}]"
+    provider = ensure_llm_available()
+    if provider == "anthropic":
+        async for text in _anthropic_stream(messages, model):
+            yield text
+    else:
+        async for text in _openai_stream(messages, model):
+            yield text
 
 
 async def _call_llm(messages: list[dict[str, str]], model: str) -> str:
-    """Non-streaming call to the LLM. Returns full text response."""
+    """Non-streaming call to the LLM. Returns full text response.
+
+    Raises LLMUnavailableError (503) when no provider is configured and
+    LLMProviderError (502) when the provider fails -- never an error string
+    dressed up as generated content.
+    """
+    provider = ensure_llm_available()
     try:
-        if _LLM_PROVIDER == "anthropic":
+        if provider == "anthropic":
             return await _anthropic_call(messages, model)
         return await _openai_call(messages, model)
-    except (ConnectionError, TimeoutError) as exc:
-        logger.error("LLM call network error: %s", exc, exc_info=True)
-        return f"[Generation error: {exc}]"
-    except ValueError as exc:
-        logger.error("LLM call value error: %s", exc, exc_info=True)
-        return f"[Generation error: {exc}]"
+    except (ConnectionError, TimeoutError, ValueError) as exc:
+        logger.error("LLM call failed: %s", exc, exc_info=True)
+        raise LLMProviderError(str(exc)) from exc
