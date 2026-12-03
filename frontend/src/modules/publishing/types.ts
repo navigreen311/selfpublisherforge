@@ -51,7 +51,7 @@ export interface ExportResponse {
   completed_at?: string | null;
 }
 
-/** pending -> processing -> completed | failed */
+/** processing (queued or running) -> completed | failed; "pending" is accepted for older rows. */
 export type ExportStatus = "pending" | "processing" | "completed" | "failed";
 
 export interface ExportDetail extends ExportResponse {

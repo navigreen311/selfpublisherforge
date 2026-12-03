@@ -31,8 +31,9 @@ from app.modules.publishing_ops import storage as export_storage
 from app.modules.publishing_ops.export_runner import (
     STATUS_COMPLETED,
     STATUS_FAILED,
-    STATUS_PENDING,
+    STATUS_PROCESSING,
     build_export_payload,
+    is_stale,
     run_export_job,
 )
 from app.modules.publishing_ops.listing_sync import record_sync_attempt
@@ -238,7 +239,8 @@ async def generate_export(
 
     One job per (org, book, format, input fingerprint): asking again for an
     export that is already queued or done returns that job instead of a
-    duplicate; a failed one is re-run in place. The job is committed before it
+    duplicate; a failed one (or one stuck past the task's time limit) is re-run
+    in place. The job is committed before it
     is queued, so the worker can always find it. If the broker is unreachable
     the export runs here and ends ``completed`` with real stored bytes or
     ``failed`` with the reason -- never with a made-up link.
@@ -279,7 +281,7 @@ async def generate_export(
         )
     ).scalar_one_or_none()
 
-    if job is not None and job.status != STATUS_FAILED:
+    if job is not None and job.status != STATUS_FAILED and not is_stale(job):
         note = "already completed" if job.status == STATUS_COMPLETED else "already in progress"
         return _export_response(job, f"An identical {fmt_str.upper()} export is {note}")
 
@@ -288,13 +290,14 @@ async def generate_export(
             org_id=org_id,
             book_id=request.book_id,
             format=fmt_str,
-            status=STATUS_PENDING,
+            status=STATUS_PROCESSING,
             input_fingerprint=fingerprint,
             message=f"{fmt_str.upper()} export queued",
         )
         db.add(job)
-    else:  # a failed job for the same input: run it again, same row, same key
-        job.status = STATUS_PENDING
+    else:  # a failed (or dead) job for the same input: run it again, same row, same key
+        job.status = STATUS_PROCESSING
+        job.started_at = None
         job.error = None
         job.completed_at = None
         job.message = f"{fmt_str.upper()} export queued again"
@@ -312,7 +315,7 @@ async def generate_export(
 
     # Under an eager Celery (tests) the task has already run in its own session.
     await db.refresh(job)
-    if job.status == STATUS_PENDING:
+    if job.status == STATUS_PROCESSING:
         job.celery_task_id = result.id
         await db.flush()
     logger.info("Export %s queued as Celery task %s (%s)", export_id, result.id, fmt_str)

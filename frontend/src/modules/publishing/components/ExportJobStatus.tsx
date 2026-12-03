@@ -49,7 +49,7 @@ export function ExportJobStatus({ job }: ExportJobStatusProps) {
   return (
     <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-5" role="status">
       <h3 className="font-semibold text-indigo-800">
-        {format} export {current.status === "processing" ? "in progress" : "queued"}
+        {format} export in progress
       </h3>
       <p className="mt-1 text-sm text-indigo-700">This updates by itself when the file is ready.</p>
     </div>

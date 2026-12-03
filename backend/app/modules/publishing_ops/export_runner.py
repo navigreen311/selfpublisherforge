@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -31,8 +31,7 @@ logger = logging.getLogger(__name__)
 EVENT_EXPORT_COMPLETED = "publishing.export.completed"
 _MAX_ERROR_CHARS = 2000
 
-# Statuses: pending (queued) -> processing (a worker has it) -> completed | failed
-STATUS_PENDING = "pending"
+# Statuses: processing (queued or running) -> completed | failed
 STATUS_PROCESSING = "processing"
 STATUS_COMPLETED = "completed"
 STATUS_FAILED = "failed"
@@ -126,6 +125,22 @@ def render_export(payload: dict[str, Any]) -> bytes:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+# A job still "processing" this long after it started (or was queued) is dead:
+# the task's hard time limit is one hour. Such a job may be run again.
+STALE_PROCESSING_AFTER = timedelta(hours=2)
+
+
+def is_stale(job: ExportJob, now: datetime | None = None) -> bool:
+    if job.status != STATUS_PROCESSING:
+        return False
+    since = job.started_at or job.created_at
+    if since is None:
+        return False
+    if since.tzinfo is None:  # SQLite returns naive datetimes; they are UTC
+        since = since.replace(tzinfo=UTC)
+    return (now or _now()) - since > STALE_PROCESSING_AFTER
 
 
 def _fail(job: ExportJob, reason: str) -> None:

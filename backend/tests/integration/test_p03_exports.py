@@ -170,7 +170,7 @@ async def test_storage_failure_on_last_attempt_sets_failed(
     from app.tasks.publishing_ops import task_finalize_export
 
     book = await _seed_book(db_session, org_a.org_id)
-    job = ExportJob(org_id=org_a.org_id, book_id=book.id, format="epub", status="pending")
+    job = ExportJob(org_id=org_a.org_id, book_id=book.id, format="epub", status="processing")
     db_session.add(job)
     await db_session.commit()
     fake_storage.fail = True
@@ -404,3 +404,26 @@ async def test_account_connect_and_disconnect_are_audited(
 
     count = (await db_session.execute(select(func.count()).select_from(PlatformAuditLog))).scalar_one()
     assert count == 2
+
+
+async def test_stuck_processing_job_can_be_run_again(
+    client: AsyncClient, db_session: AsyncSession, org_a, celery_eager, fake_storage, task_db, tenant_bypass
+):
+    from datetime import UTC, datetime, timedelta
+
+    book = await _seed_book(db_session, org_a.org_id)
+    with patch("app.modules.publishing_ops.service.task_finalize_export") as task:
+        task.delay.return_value.id = "lost-message"
+        queued = await client.post(f"{PUB}/export/epub", json=_payload(book.id), headers=org_a.headers)
+    assert queued.json()["status"] == "processing"  # queued; the message is then lost
+
+    again = await client.post(f"{PUB}/export/epub", json=_payload(book.id), headers=org_a.headers)
+    assert again.json()["id"] == queued.json()["id"]
+    assert "already in progress" in again.json()["message"]
+
+    [job] = await _jobs(db_session, org_a.org_id)
+    job.created_at = datetime.now(UTC) - timedelta(hours=3)
+    await db_session.commit()
+    rerun = await client.post(f"{PUB}/export/epub", json=_payload(book.id), headers=org_a.headers)
+    assert rerun.json()["id"] == queued.json()["id"]
+    assert rerun.json()["status"] == "completed"

@@ -134,7 +134,7 @@ describe("ExportWizard KDP pre-flight", () => {
 
   it("follows a queued export until it completes", async () => {
     mockPost.mockImplementation((url: string) =>
-      Promise.resolve({ data: url.endsWith("/validate") ? report("passed") : { ...JOB, status: "pending" } }),
+      Promise.resolve({ data: url.endsWith("/validate") ? report("passed") : { ...JOB, status: "processing" } }),
     );
     renderWizard();
     await goToReview();
