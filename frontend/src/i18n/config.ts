@@ -79,6 +79,21 @@ export const supportedNamespaces = [
   "reviews",
   "style-profiles",
   "writing",
+  // Platform sprint (P-00): one empty English file per new module, each
+  // owned and filled by its package. Spanish and German follow in P-24.
+  "bulk-ops",
+  "dictation",
+  "favorites",
+  "forecast",
+  "pen-names",
+  "preferences",
+  "privacy",
+  "proof-orders",
+  "royalties",
+  "series",
+  "tax",
+  "team",
+  "webhooks",
 ] as const;
 
 export type Namespace = (typeof supportedNamespaces)[number];

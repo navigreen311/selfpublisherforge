@@ -61,7 +61,9 @@ jobs:
     # exists because pytest has finished its run and then failed to exit,
     # burning the full six-hour default before the runner cancelled it; see
     # pytest_sessionfinish in tests/conftest.py.
-    timeout-minutes: 45  # measured 28m42s on 2026-12-03 after the FX sprint
+    # Measured 28m42s serial on 2026-12-03 after the FX sprint. Since P-00 the
+    # suite runs sharded across the runner's cores with pytest-xdist (-n auto).
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: backend
@@ -134,9 +136,14 @@ jobs:
       # Ratchet: measured 62.3% on 2026-12-02 when the suite first ran in full.
       # Target 75. Never lower this; raise it as tests land.
       # Raised to 65 on 2026-12-03: measured 65.07% on main after the FX sprint (PR #31).
+      # -n auto (pytest-xdist): one worker per core. pytest-cov combines the
+      # workers' coverage before --cov-fail-under is checked, so the gate
+      # still applies to the whole suite. Each worker uses its own in-memory
+      # SQLite (tests/conftest.py), so the shards share no database.
       - name: Run unit tests with coverage
         run: |
           pytest tests/ -v \
+            -n auto \
             --timeout=120 \
             --timeout-method=thread \
             --cov=app \
@@ -152,6 +159,35 @@ jobs:
         with:
           name: backend-coverage
           path: backend/coverage.xml
+
+  # ---------------------------------------------------------------------------
+  # API contract check (REPORT-ONLY until P-24 switches on --enforce)
+  # ---------------------------------------------------------------------------
+  # Lists frontend /api/v1 calls (method + path) that match no backend
+  # operation in app.openapi(). Each one is a request that 404s/405s in
+  # production. Report-only: it prints the list and never fails the build.
+  contract-check:
+    name: API Contract Check (report-only)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Report frontend calls with no backend operation
+        env:
+          ENVIRONMENT: test
+          SECRET_KEY: test-secret-key-for-ci-only
+        run: python .github/scripts/contract_check.py
 
   # ---------------------------------------------------------------------------
   # Backend: Security Scan
@@ -230,11 +266,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Ratchet: the global thresholds sit at the values measured on
+      # 2026-12-03 (P-00): statements 18.96%, branches 13.91%, functions
+      # 14.00%, lines 19.77% (1417 tests). Never lower them; raise them as
+      # tests land.
       - name: Run Jest tests with coverage
         run: |
           npx jest --coverage --ci --passWithNoTests \
             --reporters=default --reporters=jest-junit \
-            --coverageThreshold='{"global":{"branches":5,"functions":5,"lines":5,"statements":5}}'
+            --coverageThreshold='{"global":{"branches":13,"functions":14,"lines":19,"statements":18}}'
         env:
           JEST_JUNIT_OUTPUT_DIR: ./reports
 
