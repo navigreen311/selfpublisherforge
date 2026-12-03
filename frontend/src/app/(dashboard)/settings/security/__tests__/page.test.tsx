@@ -211,7 +211,10 @@ import SecuritySettingsPage from "../page";
 
 const mockSetupResponse = {
   secret: "JBSWY3DPEHPK3PXP",
-  qr_code_url: "https://example.com/qr-code.png",
+  // P-01: the backend returns an otpauth:// URI (never an image URL); the
+  // page renders it as an SVG QR code.
+  otpauth_uri: "otpauth://totp/SelfPublisherForge%3Atest%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=SelfPublisherForge",
+  qr_code_url: "otpauth://totp/SelfPublisherForge%3Atest%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=SelfPublisherForge",
   backup_codes: [
     "abc12-def34",
     "ghi56-jkl78",
@@ -307,9 +310,11 @@ describe("SecuritySettingsPage", () => {
     // The MFASetupFlow component immediately calls api.post on mount
     await waitFor(() => {
       // The QR code image should be rendered
-      const qrImg = screen.getByAltText(/scan this qr code with your authenticator app/i);
-      expect(qrImg).toBeInTheDocument();
-      expect(qrImg).toHaveAttribute("src", mockSetupResponse.qr_code_url);
+      const qr = screen.getByRole("img", { name: /scan this qr code with your authenticator app/i });
+      expect(qr).toBeInTheDocument();
+      // A rendered QR code (an <svg>), not an <img> pointed at the otpauth URI.
+      expect(qr.tagName.toLowerCase()).toBe("svg");
+      expect(qr.querySelector("path")).not.toBeNull();
     });
   });
 
@@ -404,6 +409,30 @@ describe("SecuritySettingsPage", () => {
       name: /disable mfa/i,
     });
     expect(disableBtn).toBeDisabled();
+  });
+
+  it("disabling MFA sends the password and a current code to the settings route", async () => {
+    const user = userEvent.setup();
+    mockUseCurrentUser.mockReturnValue(userWithMfaOn);
+    mockPost.mockResolvedValue({ data: { message: "2FA disabled successfully" } });
+    render(<SecuritySettingsPage />);
+
+    await user.click(screen.getByRole("button", { name: /disable two-factor authentication/i }));
+    const disableBtn = await screen.findByRole("button", { name: /disable mfa/i });
+
+    await user.type(screen.getByPlaceholderText(/enter your password/i), "my-password");
+    // Password alone is not enough (P-01): the code is required too.
+    expect(disableBtn).toBeDisabled();
+    await user.type(screen.getByPlaceholderText(/123456 or a backup code/i), "654321");
+    expect(disableBtn).toBeEnabled();
+
+    await user.click(disableBtn);
+    await waitFor(() => {
+      expect(mockPost).toHaveBeenCalledWith("/api/v1/settings/security/disable-2fa", {
+        password: "my-password",
+        code: "654321",
+      });
+    });
   });
 
   it("displays backup codes during setup", async () => {

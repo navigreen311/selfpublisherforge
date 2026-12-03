@@ -48,7 +48,7 @@ export default function LoginPage() {
 
   const handleOAuth = (start: () => Promise<void>) => () => {
     setError("");
-    start().catch((err: unknown) => {
+    Promise.resolve(start()).catch((err: unknown) => {
       const detail =
         typeof err === "object" && err !== null && "response" in err
           ? (err as { response?: { data?: { detail?: string; message?: string; error?: { message?: string } } } })
