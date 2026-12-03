@@ -7,30 +7,64 @@ Endpoints:
   GET  /competitors/{id}/opportunity  - Get opportunity blueprint
   POST /competitors/gap-analysis     - Cover/title/content gap analysis
   GET  /competitors/alerts           - Get competitor alerts
+
+Tracked competitors and read-backs (P-18; every answer comes from stored rows
+of the caller's organisation, see tracking.py):
+  POST   /competitors                       - Track a competitor (ASIN / URL / title)
+  GET    /competitors                       - List tracked competitors
+  DELETE /competitors/{id}                  - Stop tracking
+  GET    /competitors/{id}/bsr-history      - Stored BSR points
+  GET    /competitors/{id}/reviews          - Stored reviews
+  POST   /competitors/compare               - Side by side (+ optional LLM strategy, 503 without a key)
+  GET    /competitors/analyses              - Stored analyses
+  GET    /competitors/analyses/{id}         - One analysis with weaknesses, blueprint, book
+  GET    /competitors/gap-analysis/{id}     - One stored gap analysis
+  PATCH  /competitors/alerts/{id}           - Mark read / dismissed
+  DELETE /competitors/alerts/{id}           - Delete an alert
+  GET    /competitors/alerts/history        - All stored alerts, newest first
+
+Removed: POST /competitors/alerts. It echoed the body back as an "alert
+rule", but nothing evaluates custom rules (alerts come from the fixed
+thresholds in tasks/competitor_finder.check_competitor_alerts), so a created
+rule could never fire.
 """
 
 from __future__ import annotations
 
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_role
 from app.database import get_db
+from app.modules.competitor_finder import tracking
 from app.modules.competitor_finder.schemas import (
+    AddCompetitorRequest,
+    AlertHistoryResponse,
+    AlertUpdateRequest,
     BatchAnalyzeRequest,
     BatchAnalyzeResponse,
+    BsrHistoryResponse,
+    CompareRequest,
+    ComparisonResult,
     CompetitorAlertSchema,
+    CompetitorAnalysisDetail,
     CompetitorAnalysisSchema,
     CompetitorAnalyzeRequest,
+    CompetitorReviewsResponse,
     GapAnalysisRequest,
     GapAnalysisSchema,
     OpportunityBlueprintSchema,
+    TrackedCompetitor,
+    TrackedCompetitorList,
     WeaknessSignalSchema,
 )
 from app.modules.competitor_finder.service import CompetitorFinderService
 from app.tasks.competitor_finder import process_batch_analysis, process_single_analysis
+
+# D-3 role vocabulary: viewers read, these roles change tracked data.
+WRITE_ROLES = ("owner", "admin", "editor", "writer")
 
 VALID_MARKETPLACES = {"US", "UK", "DE", "FR", "JP", "IT", "ES", "IN", "CA", "AU"}
 
@@ -201,123 +235,168 @@ async def get_alerts(
 
 
 # ------------------------------------------------------------------
-# Enhanced Competitor CRUD Endpoints
+# Tracked competitors (P-18)
 # ------------------------------------------------------------------
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, response_model=TrackedCompetitor, summary="Track a competitor")
 async def add_competitor(
-    body: dict,
-    current_user: dict = Depends(get_current_user),
+    body: AddCompetitorRequest,
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
     db: AsyncSession = Depends(get_db),
 ):
-    """Add competitor by ASIN/URL/title."""
-    return {
-        "id": str(uuid4()),
-        "asin": body.get("identifier", ""),
-        "title": "Pending lookup",
-        "author": "",
-        "tracked": True,
-    }
+    """Track a competitor by ASIN, Amazon URL or title.
+
+    The book is looked up through market_intelligence. Without live market
+    data an ASIN/URL is still tracked, but only the identifier (and an
+    optional ``title`` from the request) is stored, with
+    ``data_source: "unavailable"``; a title search answers 503.
+    """
+    return await tracking.add_competitor(db, current_user["org_id"], body)
 
 
-@router.get("")
+@router.get("", response_model=TrackedCompetitorList, summary="List tracked competitors")
 async def list_tracked(
-    project_id: str = Query(None),
+    project_id: str | None = Query(None, max_length=64),
     sort: str = Query("bsr"),
-    page: int = Query(1),
-    limit: int = Query(20),
+    order: str = Query("asc", pattern="^(asc|desc)$"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """List tracked competitors."""
-    return {"competitors": [], "total": 0}
+    if sort not in tracking.SORT_FIELDS:
+        raise HTTPException(status_code=422, detail=f"sort must be one of: {', '.join(sorted(tracking.SORT_FIELDS))}")
+    return await tracking.list_tracked(
+        db, current_user["org_id"], project_id=project_id, sort=sort, order=order, page=page, limit=limit
+    )
 
 
-@router.delete("/{competitor_id}")
+@router.get("/analyses", response_model=list[CompetitorAnalysisSchema], summary="List stored analyses")
+async def list_analyses(
+    limit: int = Query(50, ge=1, le=200),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await tracking.list_analyses(db, current_user["org_id"], limit)
+
+
+@router.get(
+    "/analyses/{analysis_id}",
+    response_model=CompetitorAnalysisDetail,
+    summary="One analysis with its weaknesses, blueprint and book",
+)
+async def get_analysis(
+    analysis_id: UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    found = await tracking.get_analysis_detail(db, current_user["org_id"], analysis_id)
+    base = CompetitorAnalysisSchema.model_validate(found["analysis"]).model_dump()
+    return CompetitorAnalysisDetail(
+        **base,
+        weaknesses=[WeaknessSignalSchema.model_validate(w) for w in found["weaknesses"]],
+        opportunity=(OpportunityBlueprintSchema.model_validate(found["opportunity"]) if found["opportunity"] else None),
+        book=found["book"],
+    )
+
+
+@router.get("/gap-analysis/{gap_id}", response_model=GapAnalysisSchema, summary="One stored gap analysis")
+async def get_gap_analysis(
+    gap_id: UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await tracking.get_gap_analysis(db, current_user["org_id"], gap_id)
+
+
+@router.delete("/{competitor_id}", summary="Stop tracking a competitor")
 async def remove_competitor(
     competitor_id: UUID,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
     db: AsyncSession = Depends(get_db),
 ):
-    """Remove competitor from tracking."""
-    return {"status": "removed"}
+    await tracking.remove_competitor(db, current_user["org_id"], competitor_id)
+    return {"status": "removed", "id": str(competitor_id)}
 
 
-@router.get("/{competitor_id}/bsr-history")
+@router.get("/{competitor_id}/bsr-history", response_model=BsrHistoryResponse, summary="Stored BSR history")
 async def bsr_history(
     competitor_id: UUID,
-    period: str = Query("90d"),
+    period: str = Query("90d", max_length=8),
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get BSR history."""
-    return {"data": []}
+    return await tracking.bsr_history(db, current_user["org_id"], competitor_id, period)
 
 
-@router.get("/{competitor_id}/reviews")
+@router.get("/{competitor_id}/reviews", response_model=CompetitorReviewsResponse, summary="Stored reviews")
 async def competitor_reviews(
     competitor_id: UUID,
     sort: str = Query("recent"),
-    page: int = Query(1),
+    sentiment: str | None = Query(None),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get competitor reviews."""
-    return {"reviews": [], "total": 0}
+    if sort not in tracking.REVIEW_SORTS:
+        raise HTTPException(status_code=422, detail=f"sort must be one of: {', '.join(sorted(tracking.REVIEW_SORTS))}")
+    if sentiment is not None and sentiment not in tracking.REVIEW_SENTIMENTS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"sentiment must be one of: {', '.join(sorted(tracking.REVIEW_SENTIMENTS))}",
+        )
+    return await tracking.competitor_reviews(
+        db, current_user["org_id"], competitor_id, sort=sort, sentiment=sentiment, page=page, limit=limit
+    )
 
 
-@router.post("/compare")
+@router.post("/compare", response_model=ComparisonResult, summary="Compare tracked books side by side")
 async def compare_books(
-    body: dict,
-    current_user: dict = Depends(get_current_user),
-):
-    """Compare books side by side."""
-    return {"books": [], "feature_list": []}
-
-
-# ------------------------------------------------------------------
-# Alert CRUD Endpoints
-# ------------------------------------------------------------------
-
-
-@router.post("/alerts", status_code=201)
-async def create_alert(
-    body: dict,
+    body: CompareRequest,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Create alert."""
-    return {"id": str(uuid4()), **body, "active": True, "created_at": "now"}
+    """Stored figures and analysis weaknesses per book.
+
+    ``generate_strategy: true`` also asks the LLM (llm_orchestration factory)
+    for a positioning strategy built only from those stored facts; 503 when
+    no provider is configured.
+    """
+    return await tracking.compare(db, current_user["org_id"], body)
 
 
-@router.patch("/alerts/{alert_id}")
+# ------------------------------------------------------------------
+# Alerts (P-18)
+# ------------------------------------------------------------------
+
+
+@router.get("/alerts/history", response_model=AlertHistoryResponse, summary="All stored alerts")
+async def alert_history(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await tracking.alert_history(db, current_user["org_id"], page, limit)
+
+
+@router.patch("/alerts/{alert_id}", response_model=CompetitorAlertSchema, summary="Mark an alert read/dismissed")
 async def update_alert(
     alert_id: UUID,
-    body: dict,
+    body: AlertUpdateRequest,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Update alert."""
-    return {"id": str(alert_id), **body}
+    return await tracking.update_alert(db, current_user["org_id"], alert_id, body)
 
 
-@router.delete("/alerts/{alert_id}")
+@router.delete("/alerts/{alert_id}", summary="Delete an alert")
 async def delete_alert(
     alert_id: UUID,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Delete alert."""
-    return {"status": "deleted"}
-
-
-@router.get("/alerts/history")
-async def alert_history(
-    page: int = Query(1),
-    limit: int = Query(20),
-    current_user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Alert event history."""
-    return {"events": []}
+    await tracking.delete_alert(db, current_user["org_id"], alert_id)
+    return {"status": "deleted", "id": str(alert_id)}

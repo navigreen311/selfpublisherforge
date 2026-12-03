@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from enum import Enum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -38,6 +39,9 @@ class AlertType(str, Enum):
     BSR_SHIFT = "bsr_shift"
     NEW_BOOK = "new_book"
     REVIEW_SPIKE = "review_spike"
+    # Written by tasks/competitor_finder.check_competitor_alerts; without it
+    # GET /alerts failed response validation on the first such row.
+    RATING_DROP = "rating_drop"
 
 
 class AlertSeverity(str, Enum):
@@ -225,6 +229,7 @@ class CompetitorAnalysisDetail(CompetitorAnalysisSchema):
 
     weaknesses: list[WeaknessSignalSchema] = Field(default_factory=list)
     opportunity: OpportunityBlueprintSchema | None = None
+    book: "TrackedCompetitor | None" = None
 
 
 # ---------------------------------------------------------------------------
@@ -315,3 +320,139 @@ class BatchAnalyzeResponse(BaseModel):
     analyses_created: int
     book_ids: list[UUID]
     message: str = "Batch analysis started"
+
+
+# ---------------------------------------------------------------------------
+# Tracked competitors (P-18)
+# ---------------------------------------------------------------------------
+
+
+class AddCompetitorRequest(BaseModel):
+    """Track a competitor by ASIN, Amazon URL or title."""
+
+    identifier: str = Field(..., min_length=1, max_length=1000)
+    type: Literal["asin", "url", "title"] = "asin"
+    project_id: UUID | None = None
+    marketplace: str = Field(default="US", min_length=2, max_length=2)
+    # Optional display title, used only when no live market data is available.
+    title: str | None = Field(default=None, max_length=500)
+
+
+class TrackedCompetitor(BaseModel):
+    """A tracked competitor, built only from the stored row."""
+
+    id: UUID
+    asin: str
+    title: str
+    author: str | None = None
+    bsr: int | None = None
+    bsr_change: int | None = None
+    price: float | None = None
+    rating: float | None = None
+    review_count: int | None = None
+    category: str | None = None
+    image_url: str | None = None
+    project_id: str | None = None
+    tracked: bool = True
+    # Where the stored figures came from ("live", ..., or "unavailable" when
+    # nothing could be looked up and only the identifier is known).
+    data_source: str
+    data_note: str | None = None
+    added_at: datetime
+
+
+class TrackedCompetitorList(BaseModel):
+    competitors: list[TrackedCompetitor]
+    total: int
+    page: int
+    limit: int
+
+
+class BsrPoint(BaseModel):
+    date: datetime
+    bsr: int
+    price: float | None = None
+
+
+class BsrHistoryResponse(BaseModel):
+    competitor_id: UUID
+    period: str
+    data_source: str
+    data: list[BsrPoint]
+
+
+class StoredReview(BaseModel):
+    id: UUID
+    reviewer_name: str | None = None
+    rating: float | None = None
+    title: str | None = None
+    review_text: str | None = None
+    review_date: datetime | None = None
+    verified_purchase: bool = False
+    helpful_votes: int = 0
+
+
+class CompetitorReviewsResponse(BaseModel):
+    reviews: list[StoredReview]
+    total: int
+    page: int
+    limit: int
+
+
+class CompareRequest(BaseModel):
+    book_ids: list[UUID] = Field(..., min_length=2, max_length=4)
+    # The tracked competitor the author marks as "my book" (UI column 1).
+    my_project_id: UUID | None = None
+    # Ask the LLM for a positioning strategy (503 when no provider is set).
+    generate_strategy: bool = False
+
+
+class ComparisonBook(BaseModel):
+    id: UUID
+    title: str
+    author: str | None = None
+    bsr: int | None = None
+    price: float | None = None
+    reviews_count: int | None = None
+    rating: float | None = None
+    # Weakness signals from this book's latest completed analysis.
+    weaknesses: list[str] = Field(default_factory=list)
+    analysis_id: UUID | None = None
+    is_user_book: bool = False
+
+
+class ComparisonResult(BaseModel):
+    books: list[ComparisonBook]
+    feature_list: list[str] = Field(default_factory=list)
+    strategy: str | None = None
+
+
+class AlertUpdateRequest(BaseModel):
+    read: bool | None = None
+    dismissed: bool | None = None
+
+
+class AlertEvent(BaseModel):
+    """One stored competitor alert, shaped for the alert history view."""
+
+    id: UUID
+    alert_id: UUID
+    alert_type: str
+    severity: str
+    message: str
+    event_data: dict
+    read: bool
+    dismissed: bool
+    # Alerts are shown in the app only; nothing is emailed or pushed.
+    delivered_channels: list[str] = Field(default_factory=lambda: ["in_app"])
+    created_at: datetime
+
+
+class AlertHistoryResponse(BaseModel):
+    events: list[AlertEvent]
+    total: int
+    page: int
+    limit: int
+
+
+CompetitorAnalysisDetail.model_rebuild()

@@ -48,7 +48,8 @@
     "remove": "Remove",
     "removing": "Removing...",
     "confirmRemove": "Remove this competitor from tracking?",
-    "by": "by"
+    "by": "by",
+    "noMarketData": "No live market data yet: only the ASIN is stored."
   },
 
   "detail": {
@@ -152,6 +153,7 @@
     "exportComparison": "Export Comparison",
     "generateStrategy": "Generate Differentiation Strategy",
     "generatingStrategy": "Generating...",
+    "strategyUnavailable": "Could not compare or generate a strategy. AI strategy needs an AI provider configured on the server.",
     "noBooks": "Select at least 2 books to compare.",
     "mealPlans": "Meal Plans",
     "shoppingLists": "Shopping Lists",
@@ -162,12 +164,15 @@
 
   "alerts": {
     "title": "Alerts",
-    "subtitle": "Get notified when competitors make changes.",
+    "subtitle": "Changes detected in the books you track: price, rank, reviews and rating.",
     "createAlert": "+ Create Alert",
     "activeAlerts": "Active Alerts",
     "activeCount": "{count} active",
     "alertHistory": "Recent Alert History",
-    "noAlerts": "No alerts configured yet. Create an alert to start monitoring.",
+    "noAlerts": "No alerts yet. They appear when a tracked book's price, rank, reviews or rating changes.",
+    "unreadCount": "{count} unread of {total}",
+    "markRead": "Mark as read",
+    "dismiss": "Dismiss",
     "noHistory": "No alert events yet.",
     "bsrDrop": "BSR Drop Alert",
     "priceChange": "Price Change Alert",

@@ -4,7 +4,12 @@ Provides endpoints for:
 - Launch plan generation and management
 - Email sequence CRUD and sending
 - Social media content generation and calendar
-- ARC campaign management
+- ARC campaign management (all under /arc: list, create, get, delete,
+  add recipients, send copies, send reminders). Send and reminders email
+  through notifications.email_channel; see arc_delivery.py. The former
+  /arc-campaigns/{id}/recipients and /arc-campaigns/{id}/send-reminder
+  routes were removed: the frontend called /arc/..., and send-reminder only
+  counted the whole org's overdue recipients without sending anything.
 """
 
 from __future__ import annotations
@@ -18,13 +23,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.contracts import PaginatedResponse, SuccessResponse
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_role
 from app.database import get_db
 from app.modules.marketing.launch_planner import LaunchPlanner
 from app.modules.marketing.schemas import (
     ARCCampaignCreate,
     ARCCampaignResponse,
     ARCCampaignSummary,
+    ARCRecipientsAddRequest,
+    ARCReminderRequest,
+    ARCSendResponse,
     EmailSequenceCreate,
     EmailSequenceResponse,
     EmailSequenceSummary,
@@ -43,6 +51,9 @@ from app.modules.marketing.service import MarketingService
 from app.modules.marketing.social_generator import SocialContentGenerator
 
 router = APIRouter()
+
+# D-3 role vocabulary: these roles may change ARC campaigns and send email.
+WRITE_ROLES = ("owner", "admin", "editor", "writer")
 
 
 # ---------------------------------------------------------------------------
@@ -398,31 +409,102 @@ async def list_arc_campaigns(
     }
 
 
+@router.get(
+    "/arc/{campaign_id}",
+    response_model=SuccessResponse[ARCCampaignResponse],
+    summary="Get one ARC campaign with its recipients",
+)
+async def get_arc_campaign(
+    campaign_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
+    campaign = await MarketingService(db).get_arc_campaign(campaign_id, current_user["org_id"])
+    if not campaign:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="ARC campaign not found")
+    return {"data": campaign}
+
+
+@router.delete("/arc/{campaign_id}", summary="Delete an ARC campaign")
+async def delete_arc_campaign(
+    campaign_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+) -> dict[str, Any]:
+    if not await MarketingService(db).delete_arc_campaign(campaign_id, current_user["org_id"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="ARC campaign not found")
+    return {"data": {"id": str(campaign_id), "deleted": True}}
+
+
+@router.post(
+    "/arc/{campaign_id}/recipients",
+    response_model=SuccessResponse[ARCCampaignResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="Add recipients to an ARC campaign",
+)
+async def add_arc_recipients(
+    campaign_id: uuid.UUID,
+    data: ARCRecipientsAddRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+) -> dict[str, Any]:
+    campaign = await MarketingService(db).add_arc_recipients(campaign_id, current_user["org_id"], data.recipients)
+    if not campaign:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="ARC campaign not found")
+    return {"data": campaign}
+
+
 @router.post(
     "/arc/{campaign_id}/send",
-    response_model=SuccessResponse[ARCCampaignResponse],
-    summary="Send ARC copies to recipients",
-    description="Send ARC copies to selected recipients with an optional custom message.",
+    response_model=ARCSendResponse,
+    summary="Email ARC copies to recipients",
+    description=(
+        "Emails the copy to each selected pending (or previously failed) recipient through the "
+        "notifications email path. A recipient is marked sent only when the mail server accepted "
+        "the message; `delivery` reports what was sent and what failed. 503 when email is not "
+        "configured (nothing is changed)."
+    ),
 )
 async def send_arc_copies(
     campaign_id: uuid.UUID,
     data: SendARCRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ) -> dict[str, Any]:
-    service = MarketingService(db)
-    campaign = await service.send_arc_copies(
+    result = await MarketingService(db).send_arc_copies(
         campaign_id=campaign_id,
         org_id=current_user["org_id"],
         recipient_ids=data.recipient_ids,
         custom_message=data.custom_message,
     )
-    if not campaign:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="ARC campaign not found",
-        )
-    return {"data": campaign}
+    if not result:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="ARC campaign not found")
+    campaign, report = result
+    return {"data": campaign, "delivery": report.as_dict()}
+
+
+@router.post(
+    "/arc/{campaign_id}/send-reminder",
+    response_model=ARCSendResponse,
+    summary="Email a review reminder to this campaign's recipients",
+    description=(
+        "Emails a reminder to each recipient of this campaign who has the copy but has not "
+        "reviewed. 503 when email is not configured."
+    ),
+)
+async def send_arc_reminder(
+    campaign_id: uuid.UUID,
+    data: ARCReminderRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+) -> dict[str, Any]:
+    result = await MarketingService(db).send_arc_reminders(
+        campaign_id, current_user["org_id"], data.custom_message if data else None
+    )
+    if not result:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="ARC campaign not found")
+    campaign, report = result
+    return {"data": campaign, "delivery": report.as_dict()}
 
 
 # ---------------------------------------------------------------------------
@@ -541,35 +623,3 @@ async def update_social_post(
     if not result:
         raise HTTPException(status_code=404, detail="Post not found")
     return {"data": result}
-
-
-# ---------------------------------------------------------------------------
-# Enhanced ARC endpoints
-# ---------------------------------------------------------------------------
-
-
-@router.post("/arc-campaigns/{campaign_id}/recipients")
-async def add_arc_recipients(
-    campaign_id: uuid.UUID,
-    recipients: list[dict],
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    from app.modules.marketing.arc_manager import ARCManager
-
-    mgr = ARCManager(db)
-    result = await mgr.add_recipients(campaign_id, current_user["org_id"], recipients)
-    return {"data": [{"id": str(r.id), "name": r.name, "email": r.email} for r in result]}
-
-
-@router.post("/arc-campaigns/{campaign_id}/send-reminder")
-async def send_arc_reminder(
-    campaign_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    from app.modules.marketing.arc_manager import ARCManager
-
-    mgr = ARCManager(db)
-    pending = await mgr.get_pending_follow_ups(current_user["org_id"])
-    return {"data": {"campaign_id": str(campaign_id), "pending_follow_ups": len(pending)}}
