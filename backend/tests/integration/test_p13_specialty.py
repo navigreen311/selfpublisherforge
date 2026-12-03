@@ -166,7 +166,7 @@ async def _seed_recipe(db, org_id, ingredients):
         id=uuid.uuid4(),
         org_id=org_id,
         title="Kitchen",
-        cookbook_type="cultural_cuisine",
+        cookbook_type="general",
         chapter_organization="by_course",
         recipe_layout="classic",
         illustration_method="ai_generated",
@@ -718,3 +718,17 @@ async def test_series_rejects_an_unknown_book_type(client, org_a):
         f"{API}/specialty/series", json={"name": "Odd", "book_type": "screenplay"}, headers=org_a.headers
     )
     _assert_error(resp, 422, "INVALID_BOOK_TYPE")
+
+
+@pytest.mark.asyncio
+async def test_chapter_list_carries_its_recipes(client, db_session, org_a, org_b):
+    """The cookbook editor lists recipes from the chapters response (main: chapters had no recipes)."""
+    cookbook, recipe = await _seed_recipe(db_session, org_a.org_id, [])
+    url = f"{API}/specialty/cookbook-books/{cookbook.id}/chapters"
+
+    resp = await client.get(url, headers=org_a.headers)
+
+    assert resp.status_code == 200, resp.text
+    chapters = resp.json()["data"]
+    assert [r["id"] for r in chapters[0]["recipes"]] == [str(recipe.id)]
+    assert (await client.get(url, headers=org_b.headers)).status_code == 404

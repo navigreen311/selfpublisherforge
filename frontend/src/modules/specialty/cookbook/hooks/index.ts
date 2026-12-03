@@ -3,6 +3,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { unwrapData } from "@/modules/specialty/api-envelope";
 import { extractApiError } from "@/hooks/use-api";
 import type {
   Cookbook,
@@ -71,7 +72,7 @@ export function useCookbooks(
       const { data } = await api.get(API_BASE, {
         params: { page, page_size: pageSize, ...filters },
       });
-      return data;
+      return unwrapData(data);
     },
   });
 }
@@ -81,7 +82,7 @@ export function useCookbookStats() {
     queryKey: cookbookKeys.stats(),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/stats`);
-      return data;
+      return unwrapData(data);
     },
   });
 }
@@ -95,7 +96,7 @@ export function useCookbook(id: string) {
     queryKey: cookbookKeys.detail(id),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${id}`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!id,
   });
@@ -106,7 +107,7 @@ export function useCreateCookbook() {
   return useMutation<Cookbook, Error, CreateCookbookRequest>({
     mutationFn: async (payload) => {
       const { data } = await api.post(API_BASE, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.all });
@@ -121,7 +122,7 @@ export function useUpdateCookbook(id: string) {
   return useMutation<Cookbook, Error, UpdateCookbookRequest>({
     mutationFn: async (payload) => {
       const { data } = await api.patch(`${API_BASE}/${id}`, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.detail(id) });
@@ -152,7 +153,7 @@ export function useCookbookChapters(cookbookId: string) {
     queryKey: cookbookKeys.chapters(cookbookId),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${cookbookId}/chapters`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!cookbookId,
   });
@@ -163,7 +164,7 @@ export function useCreateChapter(cookbookId: string) {
   return useMutation<CookbookChapter, Error, { title: string; chapter_type: string; description?: string }>({
     mutationFn: async (payload) => {
       const { data } = await api.post(`${API_BASE}/${cookbookId}/chapters`, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.chapters(cookbookId) });
@@ -178,7 +179,7 @@ export function useUpdateChapter(cookbookId: string) {
   return useMutation<CookbookChapter, Error, { chapterId: string; payload: Partial<CookbookChapter> }>({
     mutationFn: async ({ chapterId, payload }) => {
       const { data } = await api.patch(`${API_BASE}/${cookbookId}/chapters/${chapterId}`, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.chapters(cookbookId) });
@@ -206,49 +207,61 @@ export function useDeleteChapter(cookbookId: string) {
 // Recipes
 // ---------------------------------------------------------------------------
 
-export function useChapterRecipes(chapterId: string) {
+// Every recipe route is nested under its cookbook
+// (`/cookbook-books/{cookbook_id}/...`); the hooks used to drop the cookbook
+// id and call paths the API never had.
+
+export function useChapterRecipes(cookbookId: string, chapterId: string) {
   return useQuery<CookbookRecipe[]>({
     queryKey: cookbookKeys.recipes(chapterId),
     queryFn: async () => {
-      const { data } = await api.get(`${API_BASE}/chapters/${chapterId}/recipes`);
-      return data;
+      const { data } = await api.get(`${API_BASE}/${cookbookId}/chapters/${chapterId}/recipes`);
+      return unwrapData(data);
     },
-    enabled: !!chapterId,
+    enabled: !!cookbookId && !!chapterId,
   });
 }
 
-export function useRecipe(recipeId: string) {
+/** All recipes in a cookbook, flattened from its chapters (each chapter carries its recipes). */
+export function useCookbookRecipes(cookbookId: string) {
+  const chapters = useCookbookChapters(cookbookId);
+  const recipes = (chapters.data ?? []).flatMap((ch) => ch.recipes ?? []);
+  return { ...chapters, data: chapters.data ? recipes : undefined };
+}
+
+export function useRecipe(cookbookId: string, recipeId: string) {
   return useQuery<CookbookRecipe>({
     queryKey: cookbookKeys.recipe(recipeId),
     queryFn: async () => {
-      const { data } = await api.get(`${API_BASE}/recipes/${recipeId}`);
-      return data;
+      const { data } = await api.get(`${API_BASE}/${cookbookId}/recipes/${recipeId}`);
+      return unwrapData(data);
     },
-    enabled: !!recipeId,
+    enabled: !!cookbookId && !!recipeId,
   });
 }
 
-export function useCreateRecipe(chapterId: string) {
+export function useCreateRecipe(cookbookId: string) {
   const queryClient = useQueryClient();
-  return useMutation<CookbookRecipe, Error, Partial<CookbookRecipe>>({
-    mutationFn: async (payload) => {
-      const { data } = await api.post(`${API_BASE}/chapters/${chapterId}/recipes`, payload);
-      return data;
+  return useMutation<CookbookRecipe, Error, Partial<CookbookRecipe> & { chapter_id: string }>({
+    mutationFn: async ({ chapter_id, ...payload }) => {
+      const { data } = await api.post(`${API_BASE}/${cookbookId}/chapters/${chapter_id}/recipes`, payload);
+      return unwrapData(data);
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: cookbookKeys.recipes(chapterId) });
+    onSuccess: (_recipe, { chapter_id }) => {
+      queryClient.invalidateQueries({ queryKey: cookbookKeys.recipes(chapter_id) });
+      queryClient.invalidateQueries({ queryKey: cookbookKeys.chapters(cookbookId) });
       toast.success("Recipe created");
     },
     onError: (error) => { toast.error(extractApiError(error)); },
   });
 }
 
-export function useUpdateRecipe(recipeId: string) {
+export function useUpdateRecipe(cookbookId: string, recipeId: string) {
   const queryClient = useQueryClient();
   return useMutation<CookbookRecipe, Error, Partial<CookbookRecipe>>({
     mutationFn: async (payload) => {
-      const { data } = await api.patch(`${API_BASE}/recipes/${recipeId}`, payload);
-      return data;
+      const { data } = await api.patch(`${API_BASE}/${cookbookId}/recipes/${recipeId}`, payload);
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.recipe(recipeId) });
@@ -259,10 +272,10 @@ export function useUpdateRecipe(recipeId: string) {
   });
 }
 
-export function useDeleteRecipe(recipeId: string) {
+export function useDeleteRecipe(cookbookId: string, recipeId: string) {
   const queryClient = useQueryClient();
   return useMutation<void, Error, void>({
-    mutationFn: async () => { await api.delete(`${API_BASE}/recipes/${recipeId}`); },
+    mutationFn: async () => { await api.delete(`${API_BASE}/${cookbookId}/recipes/${recipeId}`); },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.all });
       toast.success("Recipe deleted");
@@ -280,7 +293,7 @@ export function useGenerateRecipe(cookbookId: string) {
   return useMutation<CookbookRecipe, Error, { chapter_id: string; prompt?: string; cookbook_type?: string }>({
     mutationFn: async (payload) => {
       const { data } = await api.post(`${API_BASE}/${cookbookId}/generate-recipe`, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.all });
@@ -290,15 +303,16 @@ export function useGenerateRecipe(cookbookId: string) {
   });
 }
 
-export function useGenerateRecipeImage(recipeId: string) {
+export function useGenerateRecipeImage(cookbookId: string, recipeId: string) {
   const queryClient = useQueryClient();
   return useMutation<{ image_url: string }, Error, void>({
     mutationFn: async () => {
-      const { data } = await api.post(`${API_BASE}/recipes/${recipeId}/generate-image`);
-      return data;
+      const { data } = await api.post(`${API_BASE}/${cookbookId}/recipes/${recipeId}/generate-image`, {});
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.recipe(recipeId) });
+      queryClient.invalidateQueries({ queryKey: cookbookKeys.chapters(cookbookId) });
       toast.success("Recipe image generated");
     },
     onError: (error) => { toast.error(extractApiError(error)); },
@@ -309,27 +323,40 @@ export function useGenerateRecipeImage(recipeId: string) {
 // Nutrition & Scaling
 // ---------------------------------------------------------------------------
 
-export function useCalculateNutrition(recipeId: string) {
+export interface NutritionEstimateResult {
+  recipe_id: string;
+  status: "estimated" | "insufficient_data";
+  nutrition: Record<string, unknown> & { estimate: true; unmatched_ingredients: string[] };
+}
+
+export function useCalculateNutrition(cookbookId: string, recipeId: string) {
   const queryClient = useQueryClient();
-  return useMutation<CookbookRecipe, Error, void>({
+  return useMutation<NutritionEstimateResult, Error, void>({
     mutationFn: async () => {
-      const { data } = await api.post(`${API_BASE}/recipes/${recipeId}/calculate-nutrition`);
-      return data;
+      const { data } = await api.post(`${API_BASE}/${cookbookId}/recipes/${recipeId}/nutrition`);
+      return unwrapData(data);
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.recipe(recipeId) });
-      toast.success("Nutrition calculated");
+      queryClient.invalidateQueries({ queryKey: cookbookKeys.chapters(cookbookId) });
+      if (result.status === "estimated") {
+        toast.success("Nutrition estimated from common-ingredient values");
+      } else {
+        toast.warning("No ingredients matched the nutrition table; nothing saved");
+      }
     },
     onError: (error) => { toast.error(extractApiError(error)); },
   });
 }
 
-export function useScaleRecipe(recipeId: string) {
+export function useScaleRecipe(cookbookId: string, recipeId: string) {
   const queryClient = useQueryClient();
   return useMutation<CookbookRecipe, Error, { scaling_factor: number }>({
-    mutationFn: async (payload) => {
-      const { data } = await api.post(`${API_BASE}/recipes/${recipeId}/scale`, payload);
-      return data;
+    mutationFn: async ({ scaling_factor }) => {
+      const { data } = await api.post(`${API_BASE}/${cookbookId}/recipes/${recipeId}/scale`, {
+        factor: scaling_factor,
+      });
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.recipe(recipeId) });
@@ -348,7 +375,7 @@ export function useMealPlans(cookbookId: string) {
     queryKey: cookbookKeys.mealPlans(cookbookId),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${cookbookId}/meal-plans`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!cookbookId,
   });
@@ -359,7 +386,7 @@ export function useCreateMealPlan(cookbookId: string) {
   return useMutation<CookbookMealPlan, Error, { title: string; plan_type: string; description?: string }>({
     mutationFn: async (payload) => {
       const { data } = await api.post(`${API_BASE}/${cookbookId}/meal-plans`, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.mealPlans(cookbookId) });
@@ -374,7 +401,7 @@ export function useAutoFillMealPlan(cookbookId: string) {
   return useMutation<CookbookMealPlan, Error, { planId: string }>({
     mutationFn: async ({ planId }) => {
       const { data } = await api.post(`${API_BASE}/${cookbookId}/meal-plans/${planId}/auto-fill`);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.mealPlans(cookbookId) });
@@ -384,12 +411,12 @@ export function useAutoFillMealPlan(cookbookId: string) {
   });
 }
 
-export function useGenerateShoppingList(planId: string) {
+export function useGenerateShoppingList(cookbookId: string, planId: string) {
   const queryClient = useQueryClient();
   return useMutation<{ shopping_list: unknown[] }, Error, void>({
     mutationFn: async () => {
-      const { data } = await api.post(`${API_BASE}/meal-plans/${planId}/generate-shopping-list`);
-      return data;
+      const { data } = await api.post(`${API_BASE}/${cookbookId}/meal-plans/${planId}/shopping-list`);
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.all });
@@ -407,7 +434,7 @@ export function useExportCookbook(cookbookId: string) {
   return useMutation<Blob, Error, { format?: string }>({
     mutationFn: async (payload) => {
       const { data } = await api.post(`${API_BASE}/${cookbookId}/export`, payload, { responseType: "blob" });
-      return data;
+      return unwrapData(data);
     },
     onSuccess: (blob) => {
       const url = window.URL.createObjectURL(blob);
@@ -427,7 +454,7 @@ export function usePreflight(cookbookId: string) {
   return useMutation<{ passed: boolean; issues: { severity: string; message: string }[] }, Error, void>({
     mutationFn: async () => {
       const { data } = await api.post(`${API_BASE}/${cookbookId}/preflight`);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.detail(cookbookId) });
@@ -446,9 +473,10 @@ export function useImproveInstructions(cookbookId: string) {
   return useMutation<CookbookRecipe, Error, { recipeId: string }>({
     mutationFn: async ({ recipeId }) => {
       const { data } = await api.post(
-        `${API_BASE}/${cookbookId}/recipes/${recipeId}/improve-instructions`
+        `${API_BASE}/${cookbookId}/recipes/${recipeId}/improve`,
+        {},
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: cookbookKeys.chapters(cookbookId) });

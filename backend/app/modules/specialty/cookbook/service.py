@@ -448,8 +448,20 @@ async def list_chapters(db: AsyncSession, org_id: UUID, cookbook_id: UUID) -> li
         )
         .order_by(CookbookChapter.chapter_order)
     )
-    result = await db.execute(stmt)
-    return [_chapter_to_dict(ch) for ch in result.scalars().all()]
+    chapters = list((await db.execute(stmt)).scalars().all())
+
+    # Each chapter carries its recipes: the cookbook editor's chapter tree and
+    # the meal-plan builder list recipes from here (one query, not N).
+    recipes_by_chapter: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
+    if chapters:
+        recipe_stmt = (
+            select(Recipe)
+            .where(Recipe.chapter_id.in_([ch.id for ch in chapters]), Recipe.deleted_at.is_(None))
+            .order_by(Recipe.recipe_order)
+        )
+        for r in (await db.execute(recipe_stmt)).scalars().all():
+            recipes_by_chapter[r.chapter_id].append(_recipe_to_dict(r))
+    return [{**_chapter_to_dict(ch), "recipes": recipes_by_chapter[ch.id]} for ch in chapters]
 
 
 async def create_chapter(db: AsyncSession, org_id: UUID, cookbook_id: UUID, payload: dict[str, Any]) -> dict:
