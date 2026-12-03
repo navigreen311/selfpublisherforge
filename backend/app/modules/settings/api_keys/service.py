@@ -1,112 +1,86 @@
-"""Settings service: api keys.
+"""Settings service: API keys.
 
-Moved verbatim from app/modules/settings/service.py by the P-00 settings split.
+Delegates to ``app.modules.users.api_keys``, the single key implementation
+(SHA-256 lookup hash, org + owner scoped, revocable, audited). This module
+only maps it onto the field names the settings API has always used
+(``key_prefix``, ``permissions``). Keys used to be bcrypt-hashed here, which
+made them impossible to look up, so no key minted here ever authenticated.
 """
 
-import secrets
-from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
-from fastapi import HTTPException, status
-from sqlalchemy import select
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import hash_password
-from app.models.user import ApiKey
+from app.core.exceptions import AppException
+from app.modules.users import api_keys
+
+
+def _listing(key: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": key["id"],
+        "name": key["name"],
+        "key_prefix": key["prefix"],
+        "permissions": key["scopes"],
+        "last_used_at": key["last_used_at"],
+        "expires_at": key["expires_at"],
+        "created_at": key["created_at"],
+    }
+
+
+def _created(key: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": key["id"],
+        "name": key["name"],
+        "key": key["key"],  # shown once
+        "key_prefix": key["prefix"],
+        "permissions": key["scopes"],
+        "expires_at": key["expires_at"],
+    }
+
+
+def _http(exc: AppException) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
 async def list_api_keys(db: AsyncSession, user_id: UUID, org_id: UUID) -> list[dict]:
-    """List all API keys for organization."""
-    result = await db.execute(select(ApiKey).where(ApiKey.org_id == org_id, ApiKey.deleted_at.is_(None)))
-    keys = result.scalars().all()
-
-    return [
-        {
-            "id": key.id,
-            "name": key.name,
-            "key_prefix": key.prefix,
-            "permissions": key.scopes or ["read"],
-            "last_used_at": key.last_used_at,
-            "created_at": key.created_at,
-        }
-        for key in keys
-    ]
+    """List the organization's live API keys."""
+    return [_listing(k) for k in await api_keys.list_api_keys(db, org_id)]
 
 
-async def create_api_key(db: AsyncSession, user_id: UUID, org_id: UUID, data: dict) -> dict:
-    """Create a new API key."""
-    # Generate random API key
-    raw_key = f"spf_{secrets.token_urlsafe(32)}"
-    key_hash = hash_password(raw_key)
-    prefix = raw_key[:12]
-
-    api_key = ApiKey(
+async def create_api_key(db: AsyncSession, user_id: UUID, org_id: UUID, data: dict, ip: str | None = None) -> dict:
+    """Create a key owned by the caller in the caller's organization."""
+    key = await api_keys.create_api_key(
+        db,
         org_id=org_id,
-        created_by=user_id,
-        key_hash=key_hash,
-        prefix=prefix,
+        owner_user_id=user_id,
         name=data["name"],
-        scopes=data.get("permissions", ["read"]),
-        is_active=True,
+        scopes=data.get("permissions"),
+        expires_in_days=data.get("expires_in_days"),
+        ip=ip,
     )
-
-    db.add(api_key)
     await db.commit()
-    await db.refresh(api_key)
-
-    return {
-        "id": api_key.id,
-        "name": api_key.name,
-        "key": raw_key,  # Only shown once
-        "permissions": api_key.scopes or ["read"],
-    }
+    return _created(key)
 
 
-async def delete_api_key(db: AsyncSession, user_id: UUID, key_id: UUID, org_id: UUID | None = None) -> dict:
-    """Delete (soft delete) an API key."""
-    query = select(ApiKey).where(ApiKey.id == key_id, ApiKey.deleted_at.is_(None))
-    if org_id is not None:
-        # Scope to the caller's organization: an admin of one org must not be
-        # able to delete or regenerate another org's key by guessing its id.
-        query = query.where(ApiKey.org_id == org_id)
-    result = await db.execute(query)
-    api_key = result.scalar_one_or_none()
-
-    if not api_key:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found")
-
-    api_key.deleted_at = datetime.now(UTC)
+async def delete_api_key(db: AsyncSession, user_id: UUID, key_id: UUID, org_id: UUID, ip: str | None = None) -> dict:
+    """Revoke an API key of the caller's organization (404 for any other)."""
+    try:
+        await api_keys.revoke_api_key(db, org_id=org_id, key_id=key_id, actor_user_id=user_id, ip=ip)
+    except AppException as exc:
+        raise _http(exc) from exc
     await db.commit()
-
     return {"message": "API key deleted successfully"}
 
 
-async def regenerate_api_key(db: AsyncSession, user_id: UUID, key_id: UUID, org_id: UUID | None = None) -> dict:
-    """Regenerate an API key."""
-    query = select(ApiKey).where(ApiKey.id == key_id, ApiKey.deleted_at.is_(None))
-    if org_id is not None:
-        # Scope to the caller's organization: an admin of one org must not be
-        # able to delete or regenerate another org's key by guessing its id.
-        query = query.where(ApiKey.org_id == org_id)
-    result = await db.execute(query)
-    api_key = result.scalar_one_or_none()
-
-    if not api_key:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found")
-
-    # Generate new key
-    raw_key = f"spf_{secrets.token_urlsafe(32)}"
-    key_hash = hash_password(raw_key)
-    prefix = raw_key[:12]
-
-    api_key.key_hash = key_hash
-    api_key.prefix = prefix
+async def regenerate_api_key(
+    db: AsyncSession, user_id: UUID, key_id: UUID, org_id: UUID, ip: str | None = None
+) -> dict:
+    """Replace the secret of an API key of the caller's organization."""
+    try:
+        key = await api_keys.regenerate_api_key(db, org_id=org_id, key_id=key_id, actor_user_id=user_id, ip=ip)
+    except AppException as exc:
+        raise _http(exc) from exc
     await db.commit()
-    await db.refresh(api_key)
-
-    return {
-        "id": api_key.id,
-        "name": api_key.name,
-        "key": raw_key,  # Only shown once
-        "permissions": api_key.scopes or ["read"],
-    }
+    return _created(key)
