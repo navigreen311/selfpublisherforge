@@ -270,7 +270,8 @@ async def test_own_org_room_join_is_admitted(app, org_a, rooms, channel, kind):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("room", ["book-1", str(uuid.uuid4())])
+# Fixed id: xdist workers must collect identical parameter ids.
+@pytest.mark.parametrize("room", ["book-1", "5b1e0f3a-9c4d-4e8b-a6f2-3d7c1b9e0a44"])
 async def test_unknown_book_room_is_refused(app, org_a, room):
     ws = FakeWebSocket(app)
     await realtime._ws_handler(ws, WSChannel.WRITING, room, org_a.token)
