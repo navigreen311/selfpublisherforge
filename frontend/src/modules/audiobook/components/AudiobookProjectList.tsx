@@ -31,14 +31,12 @@ import {
   FileEdit,
   Pause,
   Play,
-  Download,
   FileUp,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   useAudiobookProjects,
-  useUpdateAudiobookProject,
-  useExportAudiobook,
+  usePauseGeneration,
 } from "../hooks";
 
 // ---------------------------------------------------------------------------
@@ -169,19 +167,12 @@ function ProjectCard({
   const progress = getProgress(project.completed_chapters, project.chapter_count);
   const cost = project.actual_cost > 0 ? project.actual_cost : project.estimated_cost;
 
-  const { mutate: updateProject, isPending: isUpdating } =
-    useUpdateAudiobookProject(project.id);
-  const { mutate: exportAudiobook, isPending: isExporting } =
-    useExportAudiobook(project.id);
+  const { mutate: pauseGeneration, isPending: isUpdating } =
+    usePauseGeneration(project.id);
 
   const handlePause = (e: React.MouseEvent) => {
     e.stopPropagation();
-    updateProject(
-      { status: "draft" },
-      {
-        onSuccess: () => toast.success("Generation paused"),
-      }
-    );
+    pauseGeneration();
   };
 
   const handleContinueSetup = (e: React.MouseEvent) => {
@@ -195,33 +186,12 @@ function ProjectCard({
     toast.info("Navigate to project to approve chapters individually");
   };
 
-  const handleDownload = (e: React.MouseEvent) => {
+  const handleOpen = (e: React.MouseEvent) => {
     e.stopPropagation();
-    exportAudiobook(
-      { format: "mp3" },
-      {
-        onSuccess: (result) => {
-          toast.success("Export ready!");
-          window.open(result.download_url, "_blank");
-        },
-      }
-    );
+    router.push(`/audiobook-studio/${project.id}`);
   };
 
-  const handleExportACX = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    exportAudiobook(
-      { format: "acx" },
-      {
-        onSuccess: (result) => {
-          toast.success("ACX export ready!");
-          window.open(result.download_url, "_blank");
-        },
-      }
-    );
-  };
-
-  const isBusy = isUpdating || isExporting;
+  const isBusy = isUpdating;
 
   return (
     <Card
@@ -325,32 +295,17 @@ function ProjectCard({
             </Button>
           )}
           {project.status === "complete" && (
-            <>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 text-xs"
-                onClick={handleDownload}
-                disabled={isBusy}
-              >
-                {isExporting ? (
-                  <Loader2 className="h-3 w-3 mr-1 animate-spin" />
-                ) : (
-                  <Download className="h-3 w-3 mr-1" />
-                )}
-                Download
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 text-xs"
-                onClick={handleExportACX}
-                disabled={isBusy}
-              >
-                <FileUp className="h-3 w-3 mr-1" />
-                Export ACX
-              </Button>
-            </>
+            // No download here: exports have no worker yet. Mastering and ACX
+            // validation run from the studio.
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
+              onClick={handleOpen}
+            >
+              <FileUp className="h-3 w-3 mr-1" />
+              Open in Studio
+            </Button>
           )}
         </div>
       </CardContent>
@@ -382,8 +337,8 @@ export function AudiobookProjectList({ onCreateNew }: AudiobookProjectListProps)
       title: item.title ?? "Untitled",
       status: (item.status ?? "draft") as ProjectStatus,
       total_duration: item.total_duration_seconds ?? 0,
-      estimated_cost: item.total_cost_usd ?? 0,
-      actual_cost: item.total_cost_usd ?? 0,
+      estimated_cost: Number(item.estimated_cost ?? 0),
+      actual_cost: Number(item.actual_cost ?? 0),
       chapter_count: item.total_chapters ?? 0,
       completed_chapters: item.completed_chapters ?? 0,
       created_at: item.created_at ?? "",

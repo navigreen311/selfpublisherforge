@@ -33,7 +33,8 @@ import { SentenceHighlighter } from "./SentenceHighlighter";
 interface ChapterAudioPlayerProps {
   chapter: AudiobookChapter;
   onApprove: (approved: boolean, notes?: string) => void;
-  onRegenerateSegment: (segmentIndex: number) => void;
+  // No per-segment regenerate: the backend answers 501 by design (segment
+  // boundaries are not recorded). Regenerate the whole chapter instead.
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -47,7 +48,6 @@ function formatTime(seconds: number): string {
 export function ChapterAudioPlayer({
   chapter,
   onApprove,
-  onRegenerateSegment,
 }: ChapterAudioPlayerProps) {
   const waveformRef = useRef<HTMLDivElement>(null);
   const wavesurferRef = useRef<any>(null);
@@ -58,7 +58,6 @@ export function ChapterAudioPlayer({
   const [speed, setSpeed] = useState(1.0);
   const [volume, setVolume] = useState(0.8);
   const [isMuted, setIsMuted] = useState(false);
-  const [selectedSegment, setSelectedSegment] = useState<number | null>(null);
   const [reviewNotes, setReviewNotes] = useState("");
   const [showReviewNotes, setShowReviewNotes] = useState(false);
 
@@ -229,17 +228,6 @@ export function ChapterAudioPlayer({
     },
     [navigateToSentence]
   );
-
-  const handleSegmentSelect = useCallback((segmentIndex: number) => {
-    setSelectedSegment((prev) => (prev === segmentIndex ? null : segmentIndex));
-  }, []);
-
-  const handleRegenerateSelected = useCallback(() => {
-    if (selectedSegment !== null) {
-      onRegenerateSegment(selectedSegment);
-      setSelectedSegment(null);
-    }
-  }, [selectedSegment, onRegenerateSegment]);
 
   const handleApprove = useCallback(() => {
     onApprove(true, reviewNotes || undefined);
@@ -418,35 +406,8 @@ export function ChapterAudioPlayer({
           <SentenceHighlighter
             sentences={chapter.sentence_timings}
             activeSentenceIndex={activeSentenceIndex}
-            selectedSegment={selectedSegment}
             onSentenceClick={handleSentenceClick}
-            onSegmentSelect={handleSegmentSelect}
           />
-        )}
-
-        {/* Segment Regeneration */}
-        {selectedSegment !== null && (
-          <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 dark:border-amber-900 dark:bg-amber-950">
-            <span className="text-sm text-amber-800 dark:text-amber-200">
-              Sentence {selectedSegment + 1} selected for regeneration
-            </span>
-            <div className="ml-auto flex gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setSelectedSegment(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="default"
-                size="sm"
-                onClick={handleRegenerateSelected}
-              >
-                Regenerate Segment
-              </Button>
-            </div>
-          </div>
         )}
 
         {/* Review Notes Input */}
