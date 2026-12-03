@@ -24,16 +24,19 @@ OPPORTUNITY_MIDPOINT = int(os.environ.get("MI_OPPORTUNITY_MIDPOINT", "500"))
 class NicheMetrics:
     """Raw metrics collected for a niche / category."""
 
-    # Demand signals
-    avg_monthly_search_volume: float = 0
+    # Demand signals. ``None`` means "not measured" (PA-API, for one, has no
+    # search volume, trend or review counts); an unmeasured signal is left
+    # out of the score and its weight shared by the measured ones, instead of
+    # standing in as an invented "neutral" value.
+    avg_monthly_search_volume: float | None = 0
     bsr_values: list[int] = field(default_factory=list)
-    trend_slope: float = 0  # positive = growing, negative = declining
+    trend_slope: float | None = 0  # positive = growing, negative = declining
 
     # Supply signals
     total_competing_titles: int = 0
-    avg_review_count: float = 0
-    avg_rating: float = 0
-    top_10_avg_reviews: float = 0  # avg reviews of top-10 competitors
+    avg_review_count: float | None = 0
+    avg_rating: float | None = 0  # 0 / None = no ratings measured
+    top_10_avg_reviews: float | None = 0  # avg reviews of top-10 competitors
 
     # Optional revenue hints
     avg_price: float = 0
@@ -54,6 +57,27 @@ class NicheScores:
 
 def _clamp(value: float, lo: float = 0.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, value))
+
+
+def _weighted(components: list[tuple[float, float]]) -> float | None:
+    """Weighted mean of the (score, weight) pairs given, or None if there are none."""
+    total = sum(w for _, w in components)
+    if not components or total <= 0:
+        return None
+    return sum(score * w for score, w in components) / total
+
+
+def measured_signals(m: NicheMetrics) -> tuple[list[str], list[str]]:
+    """Names of the signals that were measured / missing for these metrics."""
+    signals = {
+        "search_volume": m.avg_monthly_search_volume is not None,
+        "bsr": bool(m.bsr_values),
+        "trend": m.trend_slope is not None,
+        "title_count": True,
+        "review_counts": m.top_10_avg_reviews is not None,
+        "ratings": bool(m.avg_rating),
+    }
+    return [k for k, v in signals.items() if v], [k for k, v in signals.items() if not v]
 
 
 def _sigmoid_scale(x: float, midpoint: float, steepness: float = 1.0) -> float:
@@ -91,26 +115,27 @@ def calculate_niche_scores(metrics: NicheMetrics) -> NicheScores:
 
 
 def _compute_demand(m: NicheMetrics) -> float:
-    # 1. Search volume component (40 %)
-    #    sigmoid centred at 5000 monthly searches
-    sv_score = _sigmoid_scale(m.avg_monthly_search_volume, midpoint=DEMAND_MIDPOINT, steepness=0.0006)
+    """Search volume 40 %, BSR 40 %, trend 20 % -- over the measured signals only."""
+    components: list[tuple[float, float]] = []
 
-    # 2. BSR component (40 %)
-    #    Lower average BSR => more demand
+    # 1. Search volume: sigmoid centred at 5000 monthly searches
+    if m.avg_monthly_search_volume is not None:
+        components.append(
+            (_sigmoid_scale(m.avg_monthly_search_volume, midpoint=DEMAND_MIDPOINT, steepness=0.0006), 0.40)
+        )
+
+    # 2. BSR: lower median BSR => more demand (median 50k maps to ~50)
     if m.bsr_values:
         median_bsr = statistics.median(m.bsr_values)
-        # sigmoid: median BSR of 50k maps to ~50
-        bsr_score = 100 - _sigmoid_scale(median_bsr, midpoint=COMPETITION_MIDPOINT, steepness=0.00004)
-    else:
-        bsr_score = 50  # neutral when no data
+        components.append((100 - _sigmoid_scale(median_bsr, midpoint=COMPETITION_MIDPOINT, steepness=0.00004), 0.40))
 
-    # 3. Trend component (20 %)
-    #    Positive slope is good, negative is bad.
-    #    slope of +0.1 => score ~65;  -0.1 => ~35
-    trend_score = _clamp(50 + m.trend_slope * 150)
+    # 3. Trend: slope of +0.1 => ~65; -0.1 => ~35
+    if m.trend_slope is not None:
+        components.append((_clamp(50 + m.trend_slope * 150), 0.20))
 
-    demand = sv_score * 0.40 + bsr_score * 0.40 + trend_score * 0.20
-    return _clamp(demand)
+    demand = _weighted(components)
+    # No demand signal at all: the midpoint, and measured_signals() says so.
+    return _clamp(demand if demand is not None else 50.0)
 
 
 # ---------------------------------------------------------------------------
@@ -119,19 +144,18 @@ def _compute_demand(m: NicheMetrics) -> float:
 
 
 def _compute_supply(m: NicheMetrics) -> float:
-    # 1. Title count component (35 %)
-    title_score = _sigmoid_scale(m.total_competing_titles, midpoint=OPPORTUNITY_MIDPOINT, steepness=0.006)
-
-    # 2. Review barrier component (40 %)
-    #    High average reviews in top-10 means hard to break in
-    review_barrier = _sigmoid_scale(m.top_10_avg_reviews, midpoint=200, steepness=0.015)
-
-    # 3. Quality saturation (25 %)
-    #    Higher avg rating in the category -> less quality gap
-    quality_saturation = _clamp((m.avg_rating / 5.0) * 100) if m.avg_rating else 50
-
-    supply = title_score * 0.35 + review_barrier * 0.40 + quality_saturation * 0.25
-    return _clamp(supply)
+    """Title count 35 %, review barrier 40 %, quality saturation 25 % -- measured signals only."""
+    components: list[tuple[float, float]] = [
+        (_sigmoid_scale(m.total_competing_titles, midpoint=OPPORTUNITY_MIDPOINT, steepness=0.006), 0.35)
+    ]
+    # High average reviews in top-10 means hard to break in
+    if m.top_10_avg_reviews is not None:
+        components.append((_sigmoid_scale(m.top_10_avg_reviews, midpoint=200, steepness=0.015), 0.40))
+    # Higher avg rating in the category -> less quality gap
+    if m.avg_rating:
+        components.append((_clamp((m.avg_rating / 5.0) * 100), 0.25))
+    supply = _weighted(components)
+    return _clamp(supply if supply is not None else 50.0)
 
 
 # ---------------------------------------------------------------------------

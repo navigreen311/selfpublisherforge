@@ -1,0 +1,7 @@
+{
+  "_fixture": "contract fixture, not a recording (PA-API 5.0 error response shape)",
+  "__type": "com.amazon.paapi5#TooManyRequestsException",
+  "Errors": [
+    {"Code": "TooManyRequests", "Message": "The request was denied due to request throttling. Please verify the number of requests made per second to the Amazon Product Advertising API."}
+  ]
+}

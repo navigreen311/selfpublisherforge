@@ -1,20 +1,18 @@
 """AI-powered insights, keyword suggestions, and bid optimization for Advertising Intelligence."""
 
-import random
 from datetime import datetime, timedelta
-from typing import cast
 
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.advertising.models import Campaign, CampaignPerformance, KeywordBid
+from app.modules.advertising.models import AdSearchTerm, Campaign, CampaignPerformance, KeywordBid
 
 
 async def get_ai_insights(db: AsyncSession, org_id) -> list[dict]:
     """Analyze campaigns and generate actionable insights.
 
-    Returns mock/calculated insights based on campaign performance data,
-    including budget suggestions, ACOS warnings, and keyword opportunities.
+    Rule-based insights computed from the org's own campaign performance data
+    (budget use, ACOS, CTR, keywords with spend and no sales).
     """
     insights = []
 
@@ -188,12 +186,45 @@ async def get_ai_insights(db: AsyncSession, org_id) -> list[dict]:
     return insights
 
 
-async def suggest_keywords(db: AsyncSession, org_id, book_id=None) -> list[dict]:
-    """Generate keyword suggestions with mock search volumes and suggested bids.
+# Why every suggestion carries no search volume, bid or competition figure:
+# this module has no source for them. The Amazon Ads client (amazon_ads.py)
+# manages campaigns, keywords and reports; it does not call a keyword
+# recommendation or bid recommendation endpoint, and nothing else here
+# measures market-wide search volume. The numbers these fields used to hold
+# came from ``random``. A suggestion now says where it came from (``source``),
+# whether it has measured data (``data_state``) and, when it has none, why.
+KEYWORD_DATA_UNAVAILABLE_REASON = (
+    "Search volume, suggested bid and competition are not available: no keyword-data "
+    "source (such as the Amazon Ads keyword recommendations API) is connected."
+)
 
-    Uses existing campaign keywords and book data to generate related suggestions.
+# Expansion patterns for keyword ideas built from the author's own keywords.
+# They are ideas to test, not measured demand.
+_IDEA_TEMPLATES = (
+    "books like {keyword}",
+    "{keyword} series",
+    "{keyword} kindle",
+    "best {keyword}",
+    "{keyword} books",
+)
+
+
+async def suggest_keywords(db: AsyncSession, org_id, book_id=None) -> list[dict]:
+    """Suggest keywords from the org's own advertising data, deterministically.
+
+    Two sources, in this order:
+
+    1. **Search terms** from the org's search-term reports that are not yet
+       keywords and have at least one click. These carry the *observed*
+       impressions, clicks, spend, sales and orders for the term
+       (``data_state="observed"``), ordered by orders, then clicks.
+    2. **Ideas** expanded from the org's existing keywords with fixed
+       templates (``source="keyword_expansion"``). They have no data
+       (``data_state="unavailable"`` with a reason).
+
+    Same input, same output: there is no randomness. With no keywords and no
+    search terms the result is an empty list.
     """
-    # Get existing keywords from the org's campaigns
     campaign_ids_q = select(Campaign.id).where(
         and_(
             Campaign.org_id == org_id,
@@ -211,76 +242,76 @@ async def suggest_keywords(db: AsyncSession, org_id, book_id=None) -> list[dict]
         )
         .distinct()
     )
-    existing_keywords = list(kw_result.scalars().all())
+    existing_keywords = sorted({k.strip().lower() for k in kw_result.scalars().all() if k and k.strip()})
+    existing_set = set(existing_keywords)
 
-    # Generate mock keyword suggestions based on existing keywords
-    suggestion_templates = [
-        "best {genre} books",
-        "{genre} kindle books",
-        "{genre} ebook",
-        "new {genre} releases",
-        "{genre} paperback",
-        "{genre} audiobook",
-        "top rated {genre}",
-        "{genre} book series",
-        "best selling {genre}",
-        "{genre} must read",
-        "books like {keyword}",
-        "{keyword} similar books",
-        "{keyword} series",
-        "best {keyword}",
-        "{keyword} kindle",
-    ]
+    st_result = await db.execute(
+        select(AdSearchTerm).where(
+            AdSearchTerm.campaign_id.in_(campaign_ids_q),
+            AdSearchTerm.deleted_at.is_(None),
+            AdSearchTerm.clicks > 0,
+        )
+    )
+    # Aggregate the same term across campaigns / report rows.
+    observed: dict[str, dict] = {}
+    for term in st_result.scalars().all():
+        text = (term.search_term or "").strip().lower()
+        if not text or text in existing_set:
+            continue
+        agg = observed.setdefault(
+            text,
+            {"impressions": 0, "clicks": 0, "spend": 0.0, "sales": 0.0, "orders": 0},
+        )
+        agg["impressions"] += term.impressions or 0
+        agg["clicks"] += term.clicks or 0
+        agg["spend"] += float(term.spend or 0)
+        agg["sales"] += float(term.sales or 0)
+        agg["orders"] += term.orders or 0
 
-    genres = [
-        "romance",
-        "thriller",
-        "mystery",
-        "fantasy",
-        "sci-fi",
-        "self-help",
-        "business",
-        "horror",
-        "historical fiction",
-        "literary fiction",
-    ]
+    suggestions: list[dict] = []
+    seen: set[str] = set(existing_set)
+    for text, agg in sorted(observed.items(), key=lambda kv: (-kv[1]["orders"], -kv[1]["clicks"], kv[0])):
+        seen.add(text)
+        clicks = agg["clicks"]
+        suggestions.append(
+            {
+                "keyword": text,
+                "search_volume": None,
+                "suggested_bid": None,
+                "competition": None,
+                "source": "search_term_report",
+                "data_state": "observed",
+                "reason": "Customers searched this term and clicked your ad; it is not a keyword yet.",
+                "observed": {
+                    "impressions": agg["impressions"],
+                    "clicks": clicks,
+                    "spend": round(agg["spend"], 2),
+                    "sales": round(agg["sales"], 2),
+                    "orders": agg["orders"],
+                    "cpc": round(agg["spend"] / clicks, 2) if clicks else None,
+                },
+            }
+        )
 
-    suggestions = []
-    seen = set()
+    for kw in existing_keywords:
+        for template in _IDEA_TEMPLATES:
+            idea = template.format(keyword=kw)
+            if idea in seen:
+                continue
+            seen.add(idea)
+            suggestions.append(
+                {
+                    "keyword": idea,
+                    "search_volume": None,
+                    "suggested_bid": None,
+                    "competition": None,
+                    "source": "keyword_expansion",
+                    "data_state": "unavailable",
+                    "reason": KEYWORD_DATA_UNAVAILABLE_REASON,
+                    "observed": None,
+                }
+            )
 
-    # Generate suggestions from existing keywords
-    for kw in existing_keywords[:5]:
-        for template in random.sample(suggestion_templates, min(3, len(suggestion_templates))):
-            suggestion = template.format(keyword=kw, genre=kw)
-            if suggestion not in seen and suggestion != kw:
-                seen.add(suggestion)
-                suggestions.append(
-                    {
-                        "keyword": suggestion,
-                        "search_volume": random.randint(100, 50000),
-                        "suggested_bid": round(random.uniform(0.25, 3.50), 2),
-                        "competition": random.choice(["low", "medium", "high"]),
-                    }
-                )
-
-    # If few suggestions from existing keywords, add genre-based ones
-    if len(suggestions) < 10:
-        for genre in random.sample(genres, min(5, len(genres))):
-            for template in random.sample(suggestion_templates[:10], min(2, len(suggestion_templates))):
-                suggestion = template.format(genre=genre, keyword=genre)
-                if suggestion not in seen:
-                    seen.add(suggestion)
-                    suggestions.append(
-                        {
-                            "keyword": suggestion,
-                            "search_volume": random.randint(500, 100000),
-                            "suggested_bid": round(random.uniform(0.20, 2.50), 2),
-                            "competition": random.choice(["low", "medium", "high"]),
-                        }
-                    )
-
-    # Sort by search volume descending and limit
-    suggestions.sort(key=lambda x: cast("int", x["search_volume"]), reverse=True)
     return suggestions[:20]
 
 

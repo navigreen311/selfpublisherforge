@@ -1,12 +1,20 @@
-"""Amazon Product API client with a mock/development fallback.
+"""Amazon Product Advertising API (PA-API 5.0) client.
 
-In production, the ``LiveAmazonClient`` integrates with the Amazon Product
-Advertising API (PA-API 5.0) using HMAC-SHA256 signed requests over HTTPS.
-For development and testing, the ``MockAmazonClient`` returns realistic
-synthetic data so the rest of the module can run without live credentials.
+``get_amazon_client()`` returns:
 
-The factory function ``get_amazon_client()`` inspects environment variables
-and returns the appropriate implementation automatically.
+* ``LiveAmazonClient`` when the three PA-API credentials are configured --
+  real HTTPS calls signed with AWS SigV4 (``data_source = "amazon_paapi"``);
+* ``NotConnectedAmazonClient`` otherwise (``data_source = "not_connected"``).
+  It returns no data at all, and the service refuses market-data requests
+  with ``MarketDataNotConnectedError`` (HTTP 503) so the API and the UI say
+  "not connected" instead of showing numbers.
+
+``MockAmazonClient`` (``data_source = "sample"``) generates synthetic data
+for tests and demos. The factory never returns it; it is only used when a
+caller injects it, and everything it produces is labelled ``"sample"``.
+Until this change the factory fell back to it silently (announced only in a
+log line), so un-configured deployments showed invented BSRs, prices,
+search volumes and categories as if they were Amazon's.
 """
 
 from __future__ import annotations
@@ -24,6 +32,7 @@ from typing import Any
 
 import httpx
 
+from app.core.exceptions import AppException
 from app.modules.market_intelligence.schemas import (
     BSRHistoryPoint,
     CompetitorSummary,
@@ -39,8 +48,38 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+DATA_SOURCE_PAAPI = "amazon_paapi"
+DATA_SOURCE_SAMPLE = "sample"
+DATA_SOURCE_NOT_CONNECTED = "not_connected"
+
+NOT_CONNECTED_MESSAGE = (
+    "Amazon market data is not connected. Set AMAZON_PAAPI_ACCESS_KEY, AMAZON_PAAPI_SECRET_KEY and "
+    "AMAZON_PAAPI_PARTNER_TAG to enable live data; until then no market figures are shown."
+)
+
+
+class MarketDataNotConnectedError(AppException, ConnectionError):
+    """Raised for a market-data request when PA-API is not configured.
+
+    An ``AppException`` (HTTP 503, code ``MARKET_DATA_NOT_CONNECTED``) for the
+    API, and a ``ConnectionError`` so the Celery market tasks, which skip a
+    category on ``ConnectionError``, write nothing instead of invented rows.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=503,
+            code="MARKET_DATA_NOT_CONNECTED",
+            message=NOT_CONNECTED_MESSAGE,
+            details=[{"data_source": DATA_SOURCE_NOT_CONNECTED}],
+        )
+
+
 class AmazonClientBase(ABC):
     """Interface that every Amazon API adapter must implement."""
+
+    #: Where this client's data comes from; copied into API responses.
+    data_source: str = DATA_SOURCE_NOT_CONNECTED
 
     @abstractmethod
     async def search_products(
@@ -139,7 +178,13 @@ _SAMPLE_CATEGORIES = [
 
 
 class MockAmazonClient(AmazonClientBase):
-    """Returns deterministic but realistic-looking synthetic data."""
+    """Deterministic synthetic data for tests and demos -- never real.
+
+    Not returned by ``get_amazon_client()``. Every response built from it is
+    labelled ``data_source = "sample"``.
+    """
+
+    data_source = DATA_SOURCE_SAMPLE
 
     async def search_products(
         self,
@@ -201,6 +246,7 @@ class MockAmazonClient(AmazonClientBase):
                     trend=direction,
                     trend_data=[float(v) for v in trend_data],
                     relevance_score=round(rng.uniform(40, 99), 1),
+                    data_source=self.data_source,
                 )
             )
         return results
@@ -229,6 +275,38 @@ class MockAmazonClient(AmazonClientBase):
                             return [child]  # type: ignore[list-item]
             return []
         return _SAMPLE_CATEGORIES
+
+
+class NotConnectedAmazonClient(AmazonClientBase):
+    """Stand-in when PA-API credentials are missing: returns no data.
+
+    It never invents anything. The service checks ``data_source`` and refuses
+    market-data requests before reaching it; any other caller (a Celery task)
+    simply gets empty results.
+    """
+
+    data_source = DATA_SOURCE_NOT_CONNECTED
+
+    async def search_products(
+        self,
+        keywords: str,
+        category_id: str | None = None,
+        marketplace: str = "US",
+        max_results: int = 20,
+    ) -> list[CompetitorSummary]:
+        return []
+
+    async def get_product_detail(self, asin: str, marketplace: str = "US") -> CompetitorSummary | None:
+        return None
+
+    async def get_keyword_data(self, keywords: list[str], marketplace: str = "US") -> list[KeywordData]:
+        return []
+
+    async def get_bsr_history(self, asin: str, days: int = 90, marketplace: str = "US") -> list[BSRHistoryPoint]:
+        return []
+
+    async def get_category_tree(self, root_id: str | None = None, marketplace: str = "US") -> list[dict]:
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +362,7 @@ class LiveAmazonClient(AmazonClientBase):
 
     _SERVICE = "ProductAdvertisingAPI"
     _PA_API_PATH = "/paapi5"
+    data_source = DATA_SOURCE_PAAPI
 
     def __init__(
         self,
@@ -408,7 +487,9 @@ class LiveAmazonClient(AmazonClientBase):
         marketplace = marketplace.upper()
         host = _MARKETPLACE_HOSTS.get(marketplace, _MARKETPLACE_HOSTS["US"])
         region = _MARKETPLACE_REGIONS.get(marketplace, _MARKETPLACE_REGIONS["US"])
-        path = f"{self._PA_API_PATH}/{operation}"
+        # PA-API 5.0 paths are lower case (/paapi5/searchitems); the operation
+        # name keeps its case only in the X-Amz-Target header.
+        path = f"{self._PA_API_PATH}/{operation.lower()}"
         url = f"https://{host}{path}"
 
         body = json.dumps(payload).encode("utf-8")
@@ -484,7 +565,8 @@ class LiveAmazonClient(AmazonClientBase):
         medium_img = primary.get("Medium", {})
         image_url = medium_img.get("URL")
 
-        reviews_count = 0
+        # PA-API 5.0 returns no review count or rating: not measured.
+        reviews_count: int | None = None
         rating: float | None = None
 
         return CompetitorSummary(
@@ -599,12 +681,14 @@ class LiveAmazonClient(AmazonClientBase):
         return self._parse_item(raw_items[0])
 
     async def get_keyword_data(self, keywords: list[str], marketplace: str = "US") -> list[KeywordData]:
-        """Estimate keyword metrics by issuing PA-API SearchItems for each keyword.
+        """Report what PA-API can actually say about each keyword.
 
-        PA-API does not expose search volume or CPC directly, so this method
-        uses the total number of search results and average BSR as rough
-        proxies.  For production-grade keyword data, consider supplementing
-        with a dedicated keyword-research provider.
+        PA-API exposes no search volume, CPC, competition or trend. For each
+        keyword this issues one ``SearchItems`` call and reports the measured
+        ``result_count`` (``TotalResultCount``) and the average sales rank of
+        the returned items. ``search_volume``, ``cpc``, ``competition`` and
+        ``trend_data`` are left empty rather than derived from the result
+        count (they used to be: result count was reported as search volume).
 
         Args:
             keywords: List of keyword strings to analyse.
@@ -628,36 +712,27 @@ class LiveAmazonClient(AmazonClientBase):
             }
             data = await self._call_paapi("SearchItems", payload, marketplace)
             search_result = data.get("SearchResult", {})
-            total = search_result.get("TotalResultCount", 0)
+            total = search_result.get("TotalResultCount")
             raw_items = search_result.get("Items", [])
 
-            # Estimate search volume from total result count (rough proxy).
-            search_volume = total if isinstance(total, int) else 0
-
-            # Derive competition score from the number of results.
-            competition = min(1.0, search_volume / 100_000) if search_volume else 0.5
-
-            # Average BSR of returned items can hint at demand.
             bsr_values = []
             for item in raw_items:
                 sr = item.get("BrowseNodeInfo", {}).get("WebsiteSalesRank", {}).get("SalesRank")
-                if sr is not None:
+                if isinstance(sr, int):
                     bsr_values.append(sr)
-            avg_bsr = sum(bsr_values) / len(bsr_values) if bsr_values else 0
 
-            # CPC is not available from PA-API; set to 0.
             results.append(
                 KeywordData(
                     keyword=kw,
-                    search_volume=search_volume,
-                    competition=round(competition, 2),
-                    cpc=0.0,
-                    trend=TrendDirection.STABLE,
+                    search_volume=None,
+                    competition=None,
+                    cpc=None,
+                    trend=None,
                     trend_data=[],
-                    relevance_score=round(
-                        max(0.0, min(100.0, 100.0 - (avg_bsr / 2000.0))) if avg_bsr else 50.0,
-                        1,
-                    ),
+                    relevance_score=None,
+                    result_count=total if isinstance(total, int) else None,
+                    avg_bsr=round(sum(bsr_values) / len(bsr_values), 1) if bsr_values else None,
+                    data_source=self.data_source,
                 )
             )
 
@@ -733,13 +808,13 @@ class LiveAmazonClient(AmazonClientBase):
 
 
 def get_amazon_client() -> AmazonClientBase:
-    """Return the appropriate Amazon client based on environment configuration.
+    """Return the Amazon client for the configured credentials.
 
     When the three PA-API credential environment variables are all set and
     non-empty, a ``LiveAmazonClient`` that makes real HTTPS requests to
-    Amazon PA-API 5.0 is returned.  Otherwise falls back to the
-    ``MockAmazonClient`` which provides synthetic data for development
-    and testing.
+    Amazon PA-API 5.0 is returned. Otherwise a ``NotConnectedAmazonClient``,
+    which returns no data; the service turns that into an explicit
+    "not connected" answer. There is no silent synthetic fallback.
 
     Environment variables:
         AMAZON_PAAPI_ACCESS_KEY  -- AWS access-key for PA-API
@@ -753,19 +828,12 @@ def get_amazon_client() -> AmazonClientBase:
     partner_tag = os.environ.get("AMAZON_PAAPI_PARTNER_TAG", "")
 
     if access_key and secret_key and partner_tag:
-        logger.info(
-            "PA-API credentials found. Using LiveAmazonClient (partner_tag=%s)",
-            partner_tag,
-        )
+        logger.info("PA-API credentials found. Using LiveAmazonClient.")
         return LiveAmazonClient(
             access_key=access_key,
             secret_key=secret_key,
             partner_tag=partner_tag,
         )
 
-    logger.info(
-        "PA-API credentials not configured. Using MockAmazonClient for market "
-        "intelligence data. Set AMAZON_PAAPI_ACCESS_KEY, AMAZON_PAAPI_SECRET_KEY, "
-        "and AMAZON_PAAPI_PARTNER_TAG to enable live data."
-    )
-    return MockAmazonClient()
+    logger.info("PA-API credentials not configured; market data requests will answer 'not connected'.")
+    return NotConnectedAmazonClient()

@@ -38,17 +38,19 @@ class CategoryAnalysis(BaseModel):
     category_id: str
     category_name: str
     book_count: int
-    avg_bsr: float = Field(..., description="Average Best Sellers Rank")
-    median_bsr: float
-    avg_price: float
-    avg_reviews: float
-    avg_rating: float
-    competition_score: float = Field(..., ge=0, le=100)
+    # None = not measured (no items carried the field), never a stand-in value.
+    avg_bsr: float | None = Field(None, description="Average Best Sellers Rank")
+    median_bsr: float | None = None
+    avg_price: float | None = None
+    avg_reviews: float | None = None
+    avg_rating: float | None = None
+    competition_score: float | None = Field(None, ge=0, le=100)
     bsr_distribution: dict[str, int] = Field(
         default_factory=dict,
         description="BSR range buckets, e.g. {'1-1000': 45, '1001-5000': 120}",
     )
     top_books: list[CompetitorSummary] = Field(default_factory=list)
+    data_source: str | None = Field(None, description="amazon_paapi | sample")
 
 
 # ---------------------------------------------------------------------------
@@ -63,21 +65,27 @@ class KeywordResearchRequest(BaseModel):
 
 class KeywordData(BaseModel):
     keyword: str
-    search_volume: int = Field(..., ge=0)
-    competition: float = Field(..., ge=0, le=1, description="0=low, 1=high")
-    cpc: float = Field(..., ge=0, description="Cost per click in USD")
-    trend: TrendDirection = TrendDirection.STABLE
+    # None = not measured. PA-API has no search volume, CPC, competition or
+    # trend, so a live response leaves them empty rather than guessing.
+    search_volume: int | None = Field(None, ge=0)
+    competition: float | None = Field(None, ge=0, le=1, description="0=low, 1=high")
+    cpc: float | None = Field(None, ge=0, description="Cost per click in USD")
+    trend: TrendDirection | None = TrendDirection.STABLE
     trend_data: list[float] = Field(
         default_factory=list,
         description="Monthly search volume for the last 12 months",
     )
-    relevance_score: float = Field(default=0, ge=0, le=100)
+    relevance_score: float | None = Field(default=None, ge=0, le=100)
+    result_count: int | None = Field(None, ge=0, description="PA-API TotalResultCount for the keyword")
+    avg_bsr: float | None = Field(None, description="Average sales rank of the returned items")
+    data_source: str | None = Field(None, description="amazon_paapi | sample")
 
 
 class KeywordResearchResponse(BaseModel):
     keywords: list[KeywordData]
     marketplace: str
     generated_at: datetime
+    data_source: str | None = None
 
 
 class KeywordSuggestionsParams(BaseModel):
@@ -114,6 +122,12 @@ class NicheAnalysisResponse(BaseModel):
     avg_bsr: float | None = None
     recommendation: str = ""
     analyzed_at: datetime
+    data_source: str | None = None
+    signals_used: list[str] = Field(default_factory=list)
+    signals_missing: list[str] = Field(
+        default_factory=list,
+        description="Signals not measured; the scores are computed without them",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +141,7 @@ class CompetitorSummary(BaseModel):
     author: str = ""
     bsr: int | None = None
     price: float | None = None
-    reviews_count: int = 0
+    reviews_count: int | None = 0  # None = not measured (PA-API has no review counts)
     rating: float | None = None
     image_url: str | None = None
 
@@ -200,6 +214,15 @@ class MarketTrendsResponse(BaseModel):
     trends: list[MarketTrend]
     period_start: datetime
     period_end: datetime
+    data_source: str | None = None
+
+
+class MarketDataStatus(BaseModel):
+    """Whether market data is connected, for the UI's banner."""
+
+    data_source: str = Field(..., description="amazon_paapi | not_connected | sample")
+    connected: bool
+    message: str
 
 
 class MarketSnapshot(BaseModel):
