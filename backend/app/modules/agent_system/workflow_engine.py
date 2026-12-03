@@ -13,6 +13,12 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.agent_system.audit import record_audit
+from app.modules.agent_system.cancellation import (
+    cancel_workflow_if_active,
+    is_org_stopped,
+    transition_workflow,
+    workflow_should_stop,
+)
 from app.modules.agent_system.executor import TaskExecutor
 from app.modules.agent_system.models import (
     AgentTask,
@@ -43,11 +49,25 @@ class WorkflowEngine:
         user_role: str = "viewer",
         ip_address: str | None = None,
     ) -> AgentWorkflow:
-        """Start a workflow from the beginning."""
-        workflow.status = WorkflowStatus.RUNNING
-        workflow.started_at = datetime.now(UTC)
-        workflow.current_step_index = 0
-        await self.db.flush()
+        """Start a workflow from the beginning.
+
+        A stopped org's workflow is cancelled instead of started, and a
+        workflow that is no longer DRAFT (e.g. cancelled) is left as it is.
+        """
+        if await is_org_stopped(self.db, workflow.org_id):
+            await cancel_workflow_if_active(self.db, workflow)
+            return workflow
+
+        started = await transition_workflow(
+            self.db,
+            workflow,
+            WorkflowStatus.RUNNING,
+            from_statuses=(WorkflowStatus.DRAFT,),
+            started_at=datetime.now(UTC),
+            current_step_index=0,
+        )
+        if not started:
+            return workflow
 
         await record_audit(
             self.db,
@@ -73,8 +93,17 @@ class WorkflowEngine:
         """Resume a paused or partially-completed workflow."""
         if workflow.status not in (WorkflowStatus.PAUSED, WorkflowStatus.RUNNING):
             raise ValueError(f"Cannot resume workflow in status '{workflow.status.value}'")
-        workflow.status = WorkflowStatus.RUNNING
-        await self.db.flush()
+        if await is_org_stopped(self.db, workflow.org_id):
+            await cancel_workflow_if_active(self.db, workflow)
+            return workflow
+        resumed = await transition_workflow(
+            self.db,
+            workflow,
+            WorkflowStatus.RUNNING,
+            from_statuses=(WorkflowStatus.PAUSED, WorkflowStatus.RUNNING),
+        )
+        if not resumed:
+            return workflow
         return await self._run_steps(workflow, user_role=user_role, ip_address=ip_address)
 
     # ------------------------------------------------------------------
@@ -88,13 +117,24 @@ class WorkflowEngine:
         user_role: str = "viewer",
         ip_address: str | None = None,
     ) -> AgentWorkflow:
-        """Iterate through remaining steps and execute them."""
+        """Iterate through remaining steps and execute them.
+
+        Before every step the engine re-reads the workflow row and the org
+        kill switch; if either says stop, the workflow ends CANCELLED and no
+        further step runs. Status writes are conditional on RUNNING, so a
+        workflow cancelled mid-run is never moved to PAUSED/FAILED/COMPLETED.
+        """
         steps = workflow.steps or []
         context = workflow.context or {}
 
         while workflow.current_step_index < len(steps):
             idx = workflow.current_step_index
             step_def = steps[idx]
+
+            # Checkpoint: stop before starting another step.
+            if await workflow_should_stop(self.db, workflow):
+                await cancel_workflow_if_active(self.db, workflow)
+                return workflow
 
             # Evaluate condition
             if not self._evaluate_condition(step_def.get("condition"), context):
@@ -139,6 +179,16 @@ class WorkflowEngine:
                     ip_address=ip_address,
                 )
 
+                if task.status == TaskStatus.CANCELLED:
+                    # The step's task was stopped: the workflow stops with it.
+                    step_def["status"] = WorkflowStepStatus.FAILED.value
+                    step_def["error"] = task.error_message or "cancelled"
+                    steps[idx] = step_def
+                    workflow.steps = steps
+                    workflow.context = context
+                    await cancel_workflow_if_active(self.db, workflow, reason=task.error_message or "Step cancelled")
+                    return workflow
+
                 if task.status == TaskStatus.COMPLETED:
                     step_def["status"] = WorkflowStepStatus.COMPLETED.value
                     # Store output in workflow context
@@ -152,8 +202,7 @@ class WorkflowEngine:
                     steps[idx] = step_def
                     workflow.steps = steps
                     workflow.context = context
-                    workflow.status = WorkflowStatus.PAUSED
-                    await self.db.flush()
+                    await transition_workflow(self.db, workflow, WorkflowStatus.PAUSED)
                     return workflow
 
                 if task.status == TaskStatus.FAILED:
@@ -177,10 +226,15 @@ class WorkflowEngine:
                     steps[idx] = step_def
                     workflow.steps = steps
                     workflow.context = context
-                    workflow.status = WorkflowStatus.FAILED
-                    workflow.error_message = f"Step {idx + 1} failed: {task.error_message}"
-                    workflow.completed_at = datetime.now(UTC)
-                    await self.db.flush()
+                    failed = await transition_workflow(
+                        self.db,
+                        workflow,
+                        WorkflowStatus.FAILED,
+                        error_message=f"Step {idx + 1} failed: {task.error_message}",
+                        completed_at=datetime.now(UTC),
+                    )
+                    if not failed:
+                        return workflow
 
                     await record_audit(
                         self.db,
@@ -204,10 +258,15 @@ class WorkflowEngine:
             workflow.current_step_index = idx + 1
             await self.db.flush()
 
-        # All steps completed
-        workflow.status = WorkflowStatus.COMPLETED
-        workflow.completed_at = datetime.now(UTC)
-        await self.db.flush()
+        # All steps completed -- unless the workflow was stopped meanwhile.
+        completed = await transition_workflow(
+            self.db,
+            workflow,
+            WorkflowStatus.COMPLETED,
+            completed_at=datetime.now(UTC),
+        )
+        if not completed:
+            return workflow
 
         await record_audit(
             self.db,

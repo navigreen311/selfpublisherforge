@@ -42,39 +42,21 @@ logger = logging.getLogger(__name__)
 
 
 async def _llm_generate(prompt: str, system_prompt: str = "", max_tokens: int = 4000) -> str:
-    """Call the LLM orchestration service and return generated text.
+    """Generate text through the shared LLM provider factory.
 
-    Falls back to a placeholder when the orchestration service is not
-    fully configured (e.g. during development or testing).
+    Never returns an empty string: raises ``LLMProviderNotConfiguredError``
+    when no provider is configured and ``LLMGenerationFailedError`` when the
+    providers return nothing. Both are 503s via the global error handler.
     """
-    try:
-        from app.modules.llm_orchestration.schemas import (
-            CompletionRequest,
-            ModelConfig,
-            TaskTypeEnum,
-        )
-        from app.modules.llm_orchestration.service import LLMOrchestrationService
+    from app.modules.llm_orchestration.factory import generate_text
+    from app.modules.llm_orchestration.schemas import TaskTypeEnum
 
-        svc = LLMOrchestrationService()
-        request = CompletionRequest(
-            prompt=prompt,
-            system_prompt=system_prompt,
-            task_type=TaskTypeEnum.LONG_FORM_WRITING,
-            config=ModelConfig(max_tokens=max_tokens),
-        )
-        response = await svc.complete(request)
-        return response.content
-    except Exception:
-        logger.warning("LLM orchestration unavailable; returning structured fallback", exc_info=True)
-        return json.dumps(
-            {
-                "status": "service_unavailable",
-                "message": (
-                    "The AI text-generation service is currently unavailable. "
-                    "A manual template has been provided below."
-                ),
-            }
-        )
+    return await generate_text(
+        prompt,
+        system_prompt=system_prompt,
+        task_type=TaskTypeEnum.LONG_FORM_WRITING,
+        max_tokens=max_tokens,
+    )
 
 
 # ---------------------------------------------------------------------------
