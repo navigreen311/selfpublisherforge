@@ -2,14 +2,14 @@
 
 import { useState } from "react";
 import {
-  useExportEpub,
-  useExportPdf,
   useFormattingTemplates,
+  usePreflightedExport,
   type ExportRequest,
-  type ExportResponse,
   type FormattingTemplate,
 } from "../hooks";
 import { toast } from "sonner";
+import { PreflightReport } from "./PreflightReport";
+import { ExportJobStatus } from "./ExportJobStatus";
 
 const TRIM_SIZES = [
   { value: "5x8", label: '5" x 8"' },
@@ -22,12 +22,14 @@ const TRIM_SIZES = [
 
 interface ExportWizardProps {
   bookId: string;
+  /** Used by the KDP compliance scan that runs before the export. */
+  bookTitle?: string;
   chapters?: { title: string; content: string; order: number }[];
 }
 
 type Step = "format" | "template" | "options" | "review";
 
-export function ExportWizard({ bookId, chapters = [] }: ExportWizardProps) {
+export function ExportWizard({ bookId, bookTitle, chapters = [] }: ExportWizardProps) {
   const [step, setStep] = useState<Step>("format");
   const [format, setFormat] = useState<"epub" | "pdf">("epub");
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
@@ -37,13 +39,11 @@ export function ExportWizard({ bookId, chapters = [] }: ExportWizardProps) {
   const [includeIsbn, setIncludeIsbn] = useState(false);
   const [isbn, setIsbn] = useState("");
   const [isbnTouched, setIsbnTouched] = useState(false);
-  const [result, setResult] = useState<ExportResponse | null>(null);
 
   const { data: templates = [] } = useFormattingTemplates();
-  const exportEpub = useExportEpub();
-  const exportPdf = useExportPdf();
+  const preflighted = usePreflightedExport();
 
-  const isExporting = exportEpub.isPending || exportPdf.isPending;
+  const isExporting = preflighted.isValidating || preflighted.isExporting;
 
   // ISBN validation for the export wizard
   const isValidISBN = (value: string): boolean => {
@@ -97,16 +97,23 @@ export function ExportWizard({ bookId, chapters = [] }: ExportWizardProps) {
       isbn: isbn || null,
     };
 
-    const mutation = format === "epub" ? exportEpub : exportPdf;
-    mutation.mutate(payload, {
-      onSuccess: (data) => {
-        setResult(data);
-        toast.success(`${format.toUpperCase()} export completed!`);
-      },
-      onError: () => {
-        toast.error(`Failed to generate ${format.toUpperCase()}`);
-      },
-    });
+    // KDP pre-flight first; the export starts only if it finds no errors.
+    preflighted
+      .run(payload, { bookTitle })
+      .then(({ preflight, export: job }) => {
+        if (!job) {
+          toast.error(`KDP pre-flight found ${preflight.total_errors} error(s); nothing was exported`);
+        } else if (job.status === "failed") {
+          toast.error(`Failed to generate ${format.toUpperCase()}`);
+        } else if (job.status === "completed") {
+          toast.success(`${format.toUpperCase()} ready to download`);
+        } else {
+          toast.success(`${format.toUpperCase()} export queued`);
+        }
+      })
+      .catch(() => {
+        // The hooks already reported the API error.
+      });
   };
 
   const steps: Step[] = ["format", "template", "options", "review"];
@@ -367,23 +374,8 @@ export function ExportWizard({ bookId, chapters = [] }: ExportWizardProps) {
             )}
           </div>
 
-          {result && (
-            <div className="rounded-lg border border-green-200 bg-green-50 p-5">
-              <h3 className="font-semibold text-green-800">Export Complete</h3>
-              <p className="mt-1 text-sm text-green-700">{result.message}</p>
-              {result.file_url && (
-                <p className="mt-2 text-sm">
-                  <span className="text-green-600">File: </span>
-                  <code className="text-green-800">{result.file_url}</code>
-                </p>
-              )}
-              {result.file_size_bytes && (
-                <p className="text-sm text-green-600">
-                  Size: {(result.file_size_bytes / 1024).toFixed(1)} KB
-                </p>
-              )}
-            </div>
-          )}
+          {preflighted.preflight && <PreflightReport report={preflighted.preflight} />}
+          {preflighted.exportResult && <ExportJobStatus job={preflighted.exportResult} />}
 
           <div className="flex justify-between">
             <button
@@ -397,7 +389,11 @@ export function ExportWizard({ bookId, chapters = [] }: ExportWizardProps) {
               disabled={isExporting}
               className="rounded-md bg-indigo-600 px-6 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
             >
-              {isExporting ? "Generating..." : `Generate ${format.toUpperCase()}`}
+              {preflighted.isValidating
+                ? "Running KDP pre-flight..."
+                : preflighted.isExporting
+                  ? "Generating..."
+                  : `Check & Generate ${format.toUpperCase()}`}
             </button>
           </div>
         </div>

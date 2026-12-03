@@ -7,14 +7,18 @@ Endpoints:
     POST /api/v1/publishing/validate/cover      — Cover validation
     GET  /api/v1/publishing/validate/{id}/results — Get validation results
     POST /api/v1/publishing/compliance-scan      — Content compliance scan
+
+Every endpoint requires an authenticated user; stored results are visible only
+to the organization that produced them.
 """
 
 from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.core.dependencies import get_current_user
 from app.modules.kdp_validation.schemas import (
     ComplianceScanRequest,
     CoverValidationRequest,
@@ -26,7 +30,11 @@ from app.modules.kdp_validation.schemas import (
 )
 from app.modules.kdp_validation.service import ValidationService
 
-router = APIRouter(prefix="/publishing", tags=["kdp-validation"])
+router = APIRouter(
+    prefix="/publishing",
+    tags=["kdp-validation"],
+    dependencies=[Depends(get_current_user)],
+)
 
 # Module-level service instance
 _service = ValidationService()
@@ -54,9 +62,10 @@ def get_service() -> ValidationService:
 )
 async def run_full_validation(
     request: FullValidationRequest,
+    current_user: dict = Depends(get_current_user),
 ) -> FullValidationResponse:
     service = get_service()
-    return service.run_full_validation(request)
+    return service.run_full_validation(request, org_id=current_user["org_id"])
 
 
 # ------------------------------------------------------------------
@@ -130,9 +139,10 @@ async def validate_cover(
 )
 async def get_validation_results(
     validation_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
 ) -> FullValidationResponse:
     service = get_service()
-    result = service.get_results(validation_id)
+    result = service.get_results(validation_id, org_id=current_user["org_id"])
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
