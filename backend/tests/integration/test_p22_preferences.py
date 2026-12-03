@@ -256,7 +256,7 @@ async def test_org_b_cannot_reach_org_a_favorites(client, db_session, org_a, org
         ("page", "https://evil.example", 422),
         ("page", "//evil.example", 422),
         ("project", "not-a-uuid", 404),
-        ("project", str(uuid.uuid4()), 404),
+        ("project", "00000000-0000-4000-8000-000000000000", 404),
         ("folder", "/x", 422),
     ],
 )
