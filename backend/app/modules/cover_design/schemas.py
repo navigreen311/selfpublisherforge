@@ -329,6 +329,28 @@ class VoteResponse(BaseModel):
     votes_by_cover: dict[str, int]
 
 
+class PublicVoteCover(BaseModel):
+    """What a public voter sees of a cover: nothing internal (no org, prompt)."""
+
+    id: UUID
+    title: str
+    image_url: str | None = None
+    thumbnail_url: str | None = None
+
+
+class PublicABTestResponse(BaseModel):
+    """A/B test as shown on the public vote page (looked up by share token)."""
+
+    name: str
+    status: ABTestStatus
+    covers: list[PublicVoteCover]
+
+
+class PublicVoteRequest(BaseModel):
+    cover_id: UUID
+    voter_fingerprint: str | None = Field(None, max_length=500)
+
+
 class EndABTestRequest(BaseModel):
     """Request to end an A/B test, optionally declaring the winning cover."""
 

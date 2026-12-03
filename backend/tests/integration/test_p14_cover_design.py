@@ -334,7 +334,7 @@ async def test_ab_test_lifecycle(client: AsyncClient, db_session, org_a):
     assert r.json()["data"]["status"] == "ended"
     assert r.json()["data"]["winner_cover_id"] == str(b.id)
     r = await client.post(f"{API}/ab-tests/{test_id}/vote", json={"cover_id": str(a.id)})
-    assert r.status_code == 400
+    assert r.status_code == 410
     detail = (await client.get(f"{API}/ab-tests/{test_id}", headers=org_a.headers)).json()["data"]
     assert detail["winner"]["id"] == str(b.id)
 
@@ -350,6 +350,42 @@ async def test_vote_for_a_cover_outside_the_test_is_refused(client: AsyncClient,
     r = await client.post(f"{API}/ab-tests/{test_id}/vote", json={"cover_id": str(uuid.uuid4())})
     assert r.status_code == 400
     assert (await client.post(f"{API}/ab-tests/{uuid.uuid4()}/vote", json={"choice": "a"})).status_code == 404
+
+
+async def test_public_vote_page_by_share_token(client: AsyncClient, db_session, org_a):
+    """The /vote/{token} page's two routes: no auth, no org data, one vote per fingerprint."""
+    a = await _seed_cover(db_session, org_a.org_id, title="Dark")
+    b = await _seed_cover(db_session, org_a.org_id, title="Light")
+    created = (
+        await client.post(
+            f"{API}/ab-tests", json={"name": "Pick one", "cover_ids": [str(a.id), str(b.id)]}, headers=org_a.headers
+        )
+    ).json()["data"]
+    token, test_id = created["share_token"], created["id"]
+
+    r = await client.get(f"{API}/vote/{token}")  # no auth header
+    assert r.status_code == 200, r.text
+    page = r.json()["data"]
+    assert page["name"] == "Pick one" and page["status"] == "active"
+    assert [c["title"] for c in page["covers"]] == ["Dark", "Light"]
+    assert "org_id" not in r.text and "prompt_used" not in r.text
+
+    r = await client.post(f"{API}/vote/{token}", json={"cover_id": str(b.id), "voter_fingerprint": "browser-1"})
+    assert r.status_code == 200, r.text
+    assert r.json()["data"]["success"] is True
+    assert r.json()["data"]["votes_by_cover"] == {str(a.id): 0, str(b.id): 1}
+    r = await client.post(f"{API}/vote/{token}", json={"cover_id": str(a.id), "voter_fingerprint": "browser-1"})
+    assert r.json()["data"]["success"] is False
+    assert r.json()["data"]["votes_by_cover"] == {str(a.id): 0, str(b.id): 1}
+
+    assert (await client.get(f"{API}/vote/no-such-token-123")).status_code == 404
+    assert (await client.post(f"{API}/vote/no-such-token-123", json={"cover_id": str(a.id)})).status_code == 404
+
+    await client.patch(f"{API}/ab-tests/{test_id}/end", json={}, headers=org_a.headers)
+    assert (await client.get(f"{API}/vote/{token}")).json()["data"]["status"] == "ended"
+    r = await client.post(f"{API}/vote/{token}", json={"cover_id": str(a.id), "voter_fingerprint": "browser-2"})
+    assert r.status_code == 410
+    assert r.json()["error"]["code"] == "AB_TEST_CLOSED"
 
 
 # ---------------------------------------------------------------------------

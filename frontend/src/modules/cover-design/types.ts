@@ -197,6 +197,13 @@ export interface ABTestResults {
   winner: Cover | null;
 }
 
+/** Public vote page: GET /api/v1/covers/vote/{share_token}. */
+export interface PublicABTest {
+  name: string;
+  status: ABTestStatus;
+  covers: { id: string; title: string; image_url: string | null; thumbnail_url: string | null }[];
+}
+
 export interface ColorAnalysis {
   hex_code: string;
   percentage: number;

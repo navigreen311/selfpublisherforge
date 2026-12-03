@@ -34,6 +34,8 @@ from app.modules.cover_design.schemas import (
     CoverStatus,
     CoverTemplateResponse,
     CoverVariationRequest,
+    PublicABTestResponse,
+    PublicVoteCover,
 )
 from app.modules.cover_design.templates import (
     get_all_templates,
@@ -594,7 +596,7 @@ async def vote_on_ab_test(
     """Record one vote. Public: the caller resolves the test inside a tenant bypass."""
     test = await _load_ab_test(db, test_id, None)
     if test.status != "active":
-        raise AppException(status_code=400, code="AB_TEST_NOT_ACTIVE", message="This A/B test is not active")
+        raise AppException(status_code=410, code="AB_TEST_CLOSED", message="This A/B test has ended")
     cover_ids = [str(c) for c in test.cover_ids]
     if cover_id is None and choice is not None:
         index = 0 if choice == "a" else 1
@@ -624,6 +626,47 @@ async def vote_on_ab_test(
     )
     await db.flush()
     return {"success": True, "message": "Vote recorded", "votes_by_cover": await _vote_counts(db, test)}
+
+
+async def _load_ab_test_by_token(db: AsyncSession, share_token: str) -> ABTest:
+    stmt = select(ABTest).where(ABTest.share_token == share_token, ABTest.deleted_at.is_(None))
+    test = (await db.execute(stmt)).scalar_one_or_none()
+    if test is None:
+        raise AppException(status_code=404, code="AB_TEST_NOT_FOUND", message="This A/B test does not exist")
+    return test
+
+
+async def get_public_ab_test(db: AsyncSession, share_token: str) -> dict[str, Any]:
+    """The public view of a test: its name, status and covers (no org data, no counts).
+
+    Public: the caller resolves the token inside a tenant bypass.
+    """
+    test = await _load_ab_test_by_token(db, share_token)
+    ids = [UUID(str(c)) for c in test.cover_ids]
+    rows = (await db.execute(select(Cover).where(Cover.id.in_(ids), Cover.org_id == test.org_id))).scalars().all()
+    by_id = {c.id: c for c in rows}
+    return PublicABTestResponse(
+        name=test.name,
+        status=test.status,
+        covers=[
+            PublicVoteCover(id=c.id, title=c.title, image_url=c.image_url, thumbnail_url=c.thumbnail_url)
+            for c in (by_id[i] for i in ids if i in by_id)
+        ],
+    ).model_dump(mode="json")
+
+
+async def vote_by_token(
+    db: AsyncSession,
+    share_token: str,
+    cover_id: UUID,
+    voter_fingerprint: str | None = None,
+    client_ip: str | None = None,
+) -> dict[str, Any]:
+    """Public vote addressed by share token (the link the author shares)."""
+    test = await _load_ab_test_by_token(db, share_token)
+    return await vote_on_ab_test(
+        db, test.id, voter_fingerprint=voter_fingerprint, cover_id=cover_id, client_ip=client_ip
+    )
 
 
 async def end_ab_test(

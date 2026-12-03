@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +35,8 @@ from app.modules.cover_design.schemas import (
     DuplicateCoverRequest,
     EndABTestRequest,
     ExportRequest,
+    PublicABTestResponse,
+    PublicVoteRequest,
     SetActiveCoverRequest,
     UpdateEditorStateRequest,
     VoteRequest,
@@ -268,6 +270,49 @@ async def end_ab_test_endpoint(
 ):
     test = await service.end_ab_test(db, current_user["org_id"], test_id, winner_cover_id=request.winner_cover_id)
     return SuccessResponse(data=test)
+
+
+# ---------------------------------------------------------------------------
+# Public vote page (frontend /vote/{token}): no auth, addressed by share token
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/vote/{share_token}",
+    response_model=SuccessResponse[PublicABTestResponse],
+    summary="Public: the A/B test behind a share link",
+)
+async def get_public_ab_test_endpoint(
+    share_token: str = Path(..., min_length=8, max_length=100),
+    db: AsyncSession = Depends(get_db),
+):
+    # No caller org: the unguessable share token is the capability.
+    with tenant_bypass("covers: public A/B vote page resolves the test by its share token"):
+        test = await service.get_public_ab_test(db, share_token)
+    return SuccessResponse(data=test)
+
+
+@router.post(
+    "/vote/{share_token}",
+    response_model=SuccessResponse[VoteResponse],
+    summary="Public: vote through a share link (one vote per voter fingerprint)",
+)
+async def vote_by_token_endpoint(
+    request: PublicVoteRequest,
+    http_request: Request,
+    share_token: str = Path(..., min_length=8, max_length=100),
+    db: AsyncSession = Depends(get_db),
+):
+    client_ip = http_request.client.host if http_request.client else None
+    with tenant_bypass("covers: public A/B vote resolves the test by its share token"):
+        result = await service.vote_by_token(
+            db,
+            share_token,
+            cover_id=request.cover_id,
+            voter_fingerprint=request.voter_fingerprint,
+            client_ip=client_ip,
+        )
+    return SuccessResponse(data=result)
 
 
 # ---------------------------------------------------------------------------

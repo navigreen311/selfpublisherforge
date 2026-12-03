@@ -114,7 +114,9 @@ export function CompetitorCovers({ genre }: CompetitorCoversProps) {
           {analysis.analyses && analysis.analyses.length > 0 ? (
             <>
               <p className="text-sm text-muted-foreground">
-                {t("competitor.analyzed", { count: analysis.analyses.length })}
+                {t(analysis.analyses.length === 1 ? "competitor.analyzedOne" : "competitor.analyzedMany", {
+                  count: analysis.analyses.length,
+                })}
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
                 {analysis.analyses.map((cover, index) => (

@@ -125,8 +125,27 @@
     "layout": "Layout",
     "imageryStyle": "Imagery style",
     "unavailable": "Unavailable",
-    "analyzed": "{count, plural, one {# competitor cover analyzed} other {# competitor covers analyzed}}",
     "noCovers": "No competitor covers analyzed. Add image URLs to analyze specific covers.",
-    "empty": "Enter keywords to analyze competitor covers in your niche."
+    "empty": "Enter keywords to analyze competitor covers in your niche.",
+    "analyzedOne": "{count} competitor cover analyzed",
+    "analyzedMany": "{count} competitor covers analyzed"
+  },
+  "vote": {
+    "loading": "Loading",
+    "notFoundTitle": "This vote link is not valid",
+    "notFoundBody": "The cover test may have been removed, or the link was copied incorrectly.",
+    "errorTitle": "Something went wrong",
+    "errorBody": "We could not load this cover test. Please try again later.",
+    "prompt": "Which cover would you pick up? Tap one to vote.",
+    "closed": "This cover test has ended. Thank you for your interest.",
+    "thanks": "Thanks for voting!",
+    "voteFailed": "Your vote could not be recorded. Please try again.",
+    "coverAlt": "Cover option {index}: {title}",
+    "option": "Option {index}",
+    "sending": "Sending...",
+    "voteFor": "Vote for option {index}",
+    "percent": "({percent}%)",
+    "voteOne": "{count} vote",
+    "voteMany": "{count} votes"
   }
 }
