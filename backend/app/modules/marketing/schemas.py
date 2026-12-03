@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.marketing import (
     ARCCampaignStatus,
@@ -343,10 +343,24 @@ class SocialCalendarResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _check_recipient_email(value: str) -> str:
+    """A deliverable-looking address with nothing that could break a mail header."""
+    v = value.strip()
+    local, sep, domain = v.rpartition("@")
+    if not sep or not local or "." not in domain or any(c.isspace() or c in ",;<>" for c in v):
+        raise ValueError("must be a single email address")
+    return v
+
+
 class ARCRecipientBase(BaseModel):
     name: str = Field(..., max_length=300)
     email: str = Field(..., max_length=500)
     notes: str | None = None
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        return _check_recipient_email(v)
 
 
 class ARCRecipientCreate(ARCRecipientBase):
@@ -430,10 +444,32 @@ class ARCCampaignSummary(BaseModel):
 
 
 class SendARCRequest(BaseModel):
-    """Request to send ARC copies to recipients."""
+    """Request to email ARC copies to recipients."""
 
-    recipient_ids: list[UUID] | None = None  # None means send to all pending
-    custom_message: str | None = None
+    recipient_ids: list[UUID] | None = None  # None means every pending (or failed) recipient
+    custom_message: str | None = Field(None, max_length=5000)
+
+
+class ARCReminderRequest(BaseModel):
+    custom_message: str | None = Field(None, max_length=5000)
+
+
+class ARCDeliveryFailure(BaseModel):
+    recipient_id: UUID
+    email: str
+
+
+class ARCDeliveryReport(BaseModel):
+    """What the mail server actually accepted."""
+
+    attempted: int
+    sent: int
+    failed: list[ARCDeliveryFailure] = []
+
+
+class ARCSendResponse(BaseModel):
+    data: ARCCampaignResponse
+    delivery: ARCDeliveryReport
 
 
 # ---------------------------------------------------------------------------
@@ -495,3 +531,12 @@ class ARCRecipientAdd(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=300)
     email: str = Field(..., min_length=3, max_length=500)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        return _check_recipient_email(v)
+
+
+class ARCRecipientsAddRequest(BaseModel):
+    recipients: list[ARCRecipientAdd] = Field(..., min_length=1, max_length=200)

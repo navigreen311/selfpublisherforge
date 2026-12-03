@@ -532,19 +532,35 @@ class TestSendARCCopies:
         self,
         service,
         org_id,
+        monkeypatch,
     ):
-        """send_arc_copies should mark recipients as sent."""
+        """send_arc_copies emails each recipient and marks the accepted ones sent (P-18)."""
+        from app.config import get_settings
+        from app.modules.notifications import email_channel
+
+        mailed: list[str] = []
+
+        async def _accept(to, subject, body_html, body_text=None):
+            mailed.append(to)
+            return True
+
+        monkeypatch.setattr(get_settings(), "SMTP_HOST", "smtp.test")
+        monkeypatch.setattr(email_channel, "send_email", _accept)
         campaign_id = uuid.uuid4()
         recipient1 = MagicMock(
             id=uuid.uuid4(),
             status=ARCRecipientStatus.PENDING,
             sent_at=None,
+            email="one@example.com",
         )
+        recipient1.name = "One"
         recipient2 = MagicMock(
             id=uuid.uuid4(),
             status=ARCRecipientStatus.PENDING,
             sent_at=None,
+            email="two@example.com",
         )
+        recipient2.name = "Two"
 
         campaign = MagicMock(
             id=campaign_id,
@@ -554,7 +570,11 @@ class TestSendARCCopies:
             sent_copies=0,
             recipients=[recipient1, recipient2],
             deleted_at=None,
+            cover_letter="Hello",
+            book_file_url=None,
+            deadline=None,
         )
+        campaign.name = "Campaign"
 
         mock_result = MagicMock()
         mock_result.scalar_one_or_none.return_value = campaign
@@ -562,6 +582,9 @@ class TestSendARCCopies:
 
         result = await service.send_arc_copies(campaign_id, org_id)
 
+        assert result is not None
+        assert result[1].sent == 2
+        assert mailed == ["one@example.com", "two@example.com"]
         assert campaign.status == ARCCampaignStatus.COMPLETED
         assert campaign.sent_copies == 2
         assert recipient1.status == ARCRecipientStatus.SENT

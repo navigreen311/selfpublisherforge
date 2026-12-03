@@ -21,7 +21,6 @@ import logging
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -258,14 +257,15 @@ async def add_competitor(db: AsyncSession, org_id: uuid.UUID, req: AddCompetitor
         book.author = author[:255] or None
         book.bsr_current = getattr(p, "bsr", None)
         price = getattr(p, "price", None)
-        book.price = Decimal(str(price)) if price is not None else None
+        book.price = float(price) if price is not None else None
         book.reviews_count = int(getattr(p, "reviews_count", 0) or 0)
         book.rating = getattr(p, "rating", None)
         book.cover_url = getattr(p, "image_url", None)
         if book.bsr_current is not None:
-            book.bsr_history = [
+            first_point: Any = [
                 {"date": now.isoformat(), "bsr": book.bsr_current, "price": float(price) if price else None}
             ]
+            book.bsr_history = first_point
     else:
         # Nothing real to store: keep only what the author told us.
         book.title = (req.title or "").strip()[:500] or asin
@@ -374,7 +374,7 @@ async def competitor_reviews(
         base = base.where(CompetitorReview.rating > 2, CompetitorReview.rating < 4)
 
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
-    order_by = {
+    order_by: tuple[Any, ...] = {
         "recent": (CompetitorReview.review_date.desc().nullslast(), CompetitorReview.created_at.desc()),
         "helpful": (CompetitorReview.helpful_votes.desc(), CompetitorReview.created_at.desc()),
         "rating_high": (CompetitorReview.rating.desc().nullslast(), CompetitorReview.created_at.desc()),
