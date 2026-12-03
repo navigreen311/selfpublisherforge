@@ -23,6 +23,7 @@ import importlib.util
 import json
 import logging
 import re
+import sys
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
@@ -87,7 +88,12 @@ class LLMProviderError(AppException):
 
 
 def _sdk_installed(module: str) -> bool:
-    return importlib.util.find_spec(module) is not None
+    if module in sys.modules:
+        return sys.modules[module] is not None
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def _key_configured(value: str | None) -> bool:
