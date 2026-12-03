@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.core.audit import record_audit
 from app.core.dependencies import get_current_user, require_role
 from app.core.pagination import PaginatedResponse
 from app.database import get_db
@@ -472,6 +471,15 @@ async def delete_alert_rule(
 
 
 # --- Embeddable widget, author side (the public surface is reviews_public) ---
+
+
+async def record_audit(db: AsyncSession, **kwargs) -> None:
+    # Imported on use: importing app.core.audit at module import time pulls
+    # in the model barrel and closes an import cycle through agent_system
+    # whenever this package is the first thing imported (e.g. a Celery task).
+    from app.core.audit import record_audit as _record_audit
+
+    await _record_audit(db, **kwargs)
 
 
 async def _widget_read(db: AsyncSession, org_id: UUID, widget) -> WidgetRead:
