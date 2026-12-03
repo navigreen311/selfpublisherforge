@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -116,6 +116,13 @@ class GenerationJobResponse(BaseModel):
     celery_task_id: str | None = None
     created_at: datetime
 
+    # The JSON columns are nullable and a freshly queued job has no output yet;
+    # without this, every generate call answered 500 on serialisation.
+    @field_validator("input_params", "output", mode="before")
+    @classmethod
+    def _none_to_empty(cls, v):
+        return {} if v is None else v
+
 
 class GenerateAllResponse(BaseModel):
     """Response for a batch generation request."""
@@ -149,6 +156,16 @@ class ChapterAudioResponse(BaseModel):
     cost_usd: Decimal = Decimal("0")
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("quality_metrics", mode="before")
+    @classmethod
+    def _none_to_empty_dict(cls, v):
+        return {} if v is None else v
+
+    @field_validator("audio_edits", mode="before")
+    @classmethod
+    def _none_to_empty_list(cls, v):
+        return [] if v is None else v
 
 
 class ChapterAudioFileResponse(BaseModel):

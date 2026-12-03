@@ -205,6 +205,8 @@ class DictationRefiner:
 
         # Collapse excess whitespace
         result = re.sub(r"[ \t]+", " ", result)
+        # "store ." -> "store." (spoken punctuation leaves a space before it)
+        result = re.sub(r" ([.,?!])", r"\1", result)
 
         # Capitalize sentence starts
         sentences = re.split(r"(?<=[.!?])\s+", result)
