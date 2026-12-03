@@ -30,7 +30,7 @@ async def get_org_settings(db: AsyncSession, org_id: UUID) -> dict:
             "id": str(user.id),
             "name": user.name,
             "email": user.email,
-            "role": user.role.value,
+            "role": user.role.value if hasattr(user.role, "value") else str(user.role),
             "avatar_url": user.avatar_url,
         }
         for user in users
