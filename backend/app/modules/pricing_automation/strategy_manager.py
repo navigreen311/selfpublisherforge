@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.pricing_automation.models import PricingStrategy
+from app.modules.pricing_automation.recommendation import recommend_price
 
 
 async def create_strategy(db: AsyncSession, org_id: UUID, data: dict) -> dict:
@@ -92,10 +93,11 @@ async def delete_strategy(db: AsyncSession, org_id: UUID, strategy_id: UUID) -> 
 
 
 async def run_strategy(db: AsyncSession, org_id: UUID, strategy_id: UUID) -> dict | None:
-    """Execute a strategy check (mock result).
+    """Evaluate a strategy: a price recommendation for each of its books.
 
-    In production this would apply the strategy logic to each associated book.
-    For now it updates last_run_at and returns a summary.
+    Recommendations come from ``recommendation.recommend_price`` (the method
+    is stated in each result). Nothing is applied: the run records
+    ``last_run_at`` and returns the recommendations for the author to act on.
     """
     result = await db.execute(
         select(PricingStrategy)
@@ -107,6 +109,11 @@ async def run_strategy(db: AsyncSession, org_id: UUID, strategy_id: UUID) -> dic
     if strategy is None:
         return None
 
+    recommendations = [
+        await recommend_price(db, org_id, book_id, strategy.type, strategy.config or {})
+        for book_id in (strategy.book_ids or [])
+    ]
+
     now = datetime.now(UTC)
     strategy.last_run_at = now
     await db.flush()
@@ -115,18 +122,35 @@ async def run_strategy(db: AsyncSession, org_id: UUID, strategy_id: UUID) -> dic
     return {
         "strategy_id": str(strategy.id),
         "type": strategy.type,
-        "books_evaluated": len(strategy.book_ids) if strategy.book_ids else 0,
-        "recommendations": [
-            {
-                "book_id": book_id,
-                "current_price": None,
-                "recommended_price": None,
-                "reason": f"Strategy '{strategy.type}' evaluated — no live market data available.",
-            }
-            for book_id in (strategy.book_ids or [])
-        ],
+        "books_evaluated": len(recommendations),
+        "recommendations": recommendations,
         "run_at": now.isoformat(),
     }
+
+
+async def list_recommendations(db: AsyncSession, org_id: UUID, book_id: UUID | None = None) -> list[dict]:
+    """Recommendations for every book in the org's active strategies (read only).
+
+    Unlike ``run_strategy`` this does not touch ``last_run_at``. Optional
+    ``book_id`` narrows the result to one book.
+    """
+    result = await db.execute(
+        select(PricingStrategy)
+        .where(PricingStrategy.org_id == org_id)
+        .where(PricingStrategy.deleted_at.is_(None))
+        .where(PricingStrategy.status == "active")
+        .order_by(PricingStrategy.created_at, PricingStrategy.id)
+    )
+    out: list[dict] = []
+    for strategy in result.scalars().all():
+        for raw_book_id in strategy.book_ids or []:
+            if book_id is not None and str(raw_book_id) != str(book_id):
+                continue
+            rec = await recommend_price(db, org_id, raw_book_id, strategy.type, strategy.config or {})
+            rec["strategy_id"] = str(strategy.id)
+            rec["strategy_name"] = strategy.name
+            out.append(rec)
+    return out
 
 
 def _to_dict(strategy: PricingStrategy) -> dict:

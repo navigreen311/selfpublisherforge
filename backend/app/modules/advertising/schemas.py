@@ -403,15 +403,34 @@ class AIInsightsResponse(BaseModel):
     insights: list[AIInsight]
 
 
+class ObservedKeywordMetrics(BaseModel):
+    """Metrics measured for a search term in the org's own search-term reports."""
+
+    impressions: int = 0
+    clicks: int = 0
+    spend: float = 0.0
+    sales: float = 0.0
+    orders: int = 0
+    cpc: float | None = None
+
+
 class KeywordSuggestion(BaseModel):
     keyword: str
-    search_volume: int
-    suggested_bid: float
-    competition: str = "medium"  # "low" | "medium" | "high"
+    # No keyword-data source is connected, so these are None rather than
+    # invented. They stay in the schema so a real source can fill them.
+    search_volume: int | None = None
+    suggested_bid: float | None = None
+    competition: str | None = None  # "low" | "medium" | "high" when known
+    source: str = "keyword_expansion"  # "search_term_report" | "keyword_expansion"
+    data_state: str = "unavailable"  # "observed" | "unavailable"
+    reason: str | None = None
+    observed: ObservedKeywordMetrics | None = None
 
 
 class KeywordSuggestionsResponse(BaseModel):
     keywords: list[KeywordSuggestion]
+    data_state: str = "unavailable"  # "observed" when any suggestion has measured data
+    data_note: str | None = None
 
 
 class BidRecommendation(BaseModel):

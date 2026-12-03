@@ -33,7 +33,7 @@ function ModuleCard({
   const [copiedPrompt, setCopiedPrompt] = useState(false);
 
   const handleCopyImagePrompt = async () => {
-    const prompt = `Create an A+ Content image for "${module.title}" module. Type: ${module.type}. Dimensions: ${module.image_spec.width}x${module.image_spec.height}px. Content theme: ${module.content}`;
+    const prompt = `Create an A+ Content image for "${module.title}" module. Type: ${module.module_type}. Dimensions: ${module.image_spec.width}x${module.image_spec.height}px. Content theme: ${module.content}`;
     try {
       await navigator.clipboard.writeText(prompt);
       setCopiedPrompt(true);
@@ -54,7 +54,7 @@ function ModuleCard({
             <div>
               <CardTitle className="text-sm">{module.title}</CardTitle>
               <Badge variant="secondary" className="mt-1 text-xs">
-                {module.type.replace(/_/g, " ")}
+                {(module.module_type ?? "").replace(/_/g, " ")}
               </Badge>
             </div>
           </div>
@@ -70,8 +70,21 @@ function ModuleCard({
 
         {/* AI Copy */}
         {module.ai_copy && (
-          <div className="rounded-md bg-muted p-3">
-            <p className="text-xs font-medium text-muted-foreground mb-1">AI-Generated Copy:</p>
+          <div
+            className={
+              module.data_state === "placeholder"
+                ? "rounded-md border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950/30"
+                : "rounded-md bg-muted p-3"
+            }
+            data-testid={module.data_state ? `aplus-${module.data_state}` : undefined}
+          >
+            <p className="text-xs font-medium text-muted-foreground mb-1">
+              {module.data_state === "placeholder"
+                ? "Placeholder: replace with real reviews, awards or press before publishing"
+                : module.data_state === "from_reviews"
+                  ? "Quoted from your book's reviews:"
+                  : "Draft copy:"}
+            </p>
             <p className="text-sm">{module.ai_copy}</p>
           </div>
         )}

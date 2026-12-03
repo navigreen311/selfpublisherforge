@@ -1,0 +1,17 @@
+{
+  "_fixture": "contract fixture, not a recording (PA-API 5.0 GetBrowseNodes response shape)",
+  "BrowseNodesResult": {
+    "BrowseNodes": [
+      {
+        "Id": "154606011",
+        "DisplayName": "Kindle Store",
+        "ContextFreeName": "Kindle Store",
+        "IsRoot": true,
+        "Children": [
+          {"Id": "157028011", "DisplayName": "Kindle eBooks", "ContextFreeName": "Kindle eBooks"},
+          {"Id": "2245146011", "DisplayName": "Kindle Unlimited", "ContextFreeName": "Kindle Unlimited"}
+        ]
+      }
+    ]
+  }
+}

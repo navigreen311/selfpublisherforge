@@ -16,6 +16,8 @@ const mockTrackCompetitor = jest.fn();
 const mockUseNicheAnalysis = jest.fn();
 
 jest.mock("@/modules/market/hooks", () => ({
+  // P-17: the page shows a "not connected" banner from this status query.
+  useMarketDataStatus: () => ({ data: undefined }),
   useNicheAnalysis: () => mockUseNicheAnalysis(),
   useTrackCompetitor: () => ({
     mutate: mockTrackCompetitor,

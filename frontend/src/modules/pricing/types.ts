@@ -193,11 +193,11 @@ export interface ScheduledChangePayload {
 export interface PriceHistoryEntry {
   id: string;
   book_id: string;
-  old_price?: number;
+  old_price?: number | null;
   new_price: number;
-  reason?: string;
+  reason?: string | null;
   source: string;
-  revenue_impact_pct?: number;
+  revenue_impact_pct?: number | null;
   created_at: string;
 }
 
@@ -214,9 +214,30 @@ export interface RoyaltyAnalysisRow {
 
 export interface RoyaltyAnalysisResponse {
   rows: RoyaltyAnalysisRow[];
-  totals: { revenue: number; royalty: number };
+  totals: { total_units: number; total_revenue: number; total_royalty: number };
+  /** Fraction (0.68 = 68%). */
   effective_rate: number;
   optimization_tips: string[];
+}
+
+export type PriceRecommendationState =
+  | "ok"
+  | "insufficient_data"
+  | "not_applicable"
+  | "invalid_book_id";
+
+/** One price recommendation, computed server-side from the book's own history. */
+export interface PriceRecommendation {
+  book_id: string;
+  strategy_type: string;
+  strategy_id?: string;
+  strategy_name?: string | null;
+  current_price: number | null;
+  recommended_price: number | null;
+  data_state: PriceRecommendationState;
+  method: string;
+  reason: string;
+  evidence: Array<Record<string, number | string>>;
 }
 
 export interface EnhancedSimulationResponse extends PriceSimulationResponse {

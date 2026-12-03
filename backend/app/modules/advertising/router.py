@@ -698,7 +698,7 @@ async def get_ai_insights_endpoint(
 
 
 class _SuggestKeywordsBody(BaseModel):
-    book_id: str | None = None
+    book_id: UUID | None = None
 
 
 @router.post(
@@ -712,15 +712,26 @@ async def suggest_keywords_endpoint(
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get keyword suggestions based on book and campaign data."""
-    from app.modules.advertising.ai_service import suggest_keywords
+    """Keyword suggestions from the org's own search terms and keywords (no invented volumes)."""
+    from app.modules.advertising.ai_service import KEYWORD_DATA_UNAVAILABLE_REASON, suggest_keywords
 
     book_id = body.book_id
     keywords = await suggest_keywords(db, org_id=current_user["org_id"], book_id=book_id)
 
     from app.modules.advertising.schemas import KeywordSuggestion
 
-    return SuccessResponse(data=KeywordSuggestionsResponse(keywords=[KeywordSuggestion(**kw) for kw in keywords]))
+    has_observed = any(kw["data_state"] == "observed" for kw in keywords)
+    if not keywords:
+        note = "No keywords or search-term reports yet for this selection; add keywords or import a search-term report."
+    else:
+        note = KEYWORD_DATA_UNAVAILABLE_REASON
+    return SuccessResponse(
+        data=KeywordSuggestionsResponse(
+            keywords=[KeywordSuggestion(**kw) for kw in keywords],
+            data_state="observed" if has_observed else "unavailable",
+            data_note=note,
+        )
+    )
 
 
 @router.post(

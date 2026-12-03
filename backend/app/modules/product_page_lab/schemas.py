@@ -361,9 +361,12 @@ class KeywordRecommendation(BaseModel):
     """A single keyword recommendation."""
 
     keyword: str
-    search_volume: int = 0
-    competition: str = "medium"  # low, medium, high
+    # None = not measured. No keyword-data source is connected, so the
+    # optimizer does not invent these.
+    search_volume: int | None = None
+    competition: str | None = None  # low, medium, high when known
     relevance: int = Field(default=3, ge=1, le=5)
+    data_state: str = "unavailable"
 
 
 class OptimizeKeywordsResponse(BaseModel):
@@ -371,6 +374,8 @@ class OptimizeKeywordsResponse(BaseModel):
 
     recommended: list[KeywordRecommendation] = Field(default_factory=list)
     optimal_seven: list[str] = Field(default_factory=list)
+    data_state: str = "unavailable"
+    data_note: str | None = None
     analysis_notes: str = ""
 
 
@@ -382,6 +387,10 @@ class APlusModuleSpec(BaseModel):
     content: str = ""
     image_spec: dict = Field(default_factory=dict)  # {width, height}
     ai_copy: str = ""
+    # social_proof only: "from_reviews" when the copy quotes the author's own
+    # stored reviews, "placeholder" when the author must fill it in.
+    data_state: str | None = None
+    source_review_ids: list[str] = Field(default_factory=list)
 
 
 class APlusPlanRequest(BaseModel):

@@ -167,11 +167,27 @@ export interface AIInsight {
   severity: "info" | "warning" | "success";
 }
 
+/**
+ * A keyword suggestion. Volume, bid and competition are null: no keyword-data
+ * source is connected (they used to be random numbers). Search-term
+ * suggestions carry what was actually observed in the org's own reports.
+ */
 export interface KeywordSuggestion {
   keyword: string;
-  search_volume: number;
-  suggested_bid: number;
-  competition: "low" | "medium" | "high";
+  search_volume: number | null;
+  suggested_bid: number | null;
+  competition: "low" | "medium" | "high" | null;
+  source: "search_term_report" | "keyword_expansion";
+  data_state: "observed" | "unavailable";
+  reason?: string | null;
+  observed?: {
+    impressions: number;
+    clicks: number;
+    spend: number;
+    sales: number;
+    orders: number;
+    cpc: number | null;
+  } | null;
 }
 
 export interface BidRecommendation {

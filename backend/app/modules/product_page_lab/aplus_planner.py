@@ -46,23 +46,110 @@ DEFAULT_MODULES = [
     {
         "module_type": "social_proof",
         "title": "Social Proof Banner",
-        "content": "Feature reader testimonials, review quotes, awards, or media mentions. Use star ratings and pull quotes for visual impact.",
+        "content": "Feature real reader reviews, awards, or media mentions -- quoted exactly, never invented. Use star ratings and pull quotes for visual impact.",
         "image_spec": {"width": 970, "height": 400},
         "ai_copy": "",
     },
 ]
 
 
+SOCIAL_PROOF_PLACEHOLDER = (
+    "[ADD REAL SOCIAL PROOF - replace this text before publishing. Paste a quote from a genuine "
+    "review of this book (with the reviewer's name or source as it appears), a real award, or a "
+    "real media mention. Never invent or paraphrase a review: fabricated reviews and testimonials "
+    "are prohibited by Amazon and by consumer-protection law.]"
+)
+
+# How many review quotes the social-proof module may use, and their length.
+_MAX_QUOTES = 3
+_MAX_QUOTE_CHARS = 200
+_MIN_STARS = 4.0
+
+
 def _generate_module_copy(module_type: str, book_title: str, genre: str) -> str:
-    """Generate placeholder AI copy for each module type."""
+    """Draft copy for each module type.
+
+    The drafts describe the book; they make no claim about readers, sales,
+    reviews or the author's credentials, because the planner knows none of
+    those. ``social_proof`` is not drafted here: it is built from the
+    author's real reviews (see ``_social_proof_copy``).
+    """
     copy_templates = {
-        "hero_banner": f'Discover "{book_title}" \u2014 a {genre} book that will transform how you think. This compelling read combines expert insights with practical strategies you can use today.',
-        "comparison_chart": f"See how {book_title} compares: comprehensive coverage, actionable advice, real-world examples, and bonus resources included. Everything you need in one book.",
-        "feature_grid": f"Why readers love {book_title}: Expert-backed content | Easy-to-follow format | Proven strategies that work. Start your journey today.",
-        "author_story": f"After years of experience in {genre}, the author brings deep expertise and personal insight to {book_title}. This book represents a passion for helping readers succeed.",
-        "social_proof": f'"One of the best {genre} books I\'ve read this year." \u2014 Early Reader Review. Join thousands of readers who have already discovered {book_title}.',
+        "hero_banner": f'Discover "{book_title}" — a {genre} book. [Add your one-line hook: what the reader gets from this book.]',
+        "comparison_chart": f"See what {book_title} covers: list the topics, format, length and any bonus material the book really includes.",
+        "feature_grid": f"Why read {book_title}: [key benefit 1] | [key benefit 2] | [key benefit 3]. Replace each with a real feature of the book.",
+        "author_story": f"[Author story - write in your own words: your real background, why you wrote {book_title}, and what readers will get from it.]",
     }
     return copy_templates.get(module_type, f"Content for {module_type} module of {book_title}.")
+
+
+def _quote(body: str) -> str:
+    text = " ".join(body.split())
+    if len(text) <= _MAX_QUOTE_CHARS:
+        return text
+    cut = text[:_MAX_QUOTE_CHARS].rsplit(" ", 1)[0]
+    return cut + "…"
+
+
+async def _social_proof_copy(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    book_id: uuid.UUID | None,
+) -> tuple[str, str, list[str]]:
+    """Return (copy, data_state, review_ids) for the social-proof module.
+
+    Reads the book's own stored reviews (review_intelligence, read only):
+    the org's non-competitor reviews of this book with at least four stars
+    and a body, most helpful first. Quotes are verbatim (trimmed to
+    ``_MAX_QUOTE_CHARS``) and attributed to their source. With no book or
+    no such review, the module is a clearly marked placeholder the author
+    must replace -- never an invented quote.
+    """
+    if book_id is None:
+        return SOCIAL_PROOF_PLACEHOLDER, "placeholder", []
+
+    from sqlalchemy import select
+
+    from app.modules.review_intelligence.models import BookReview
+
+    stmt = (
+        select(BookReview)
+        .where(
+            BookReview.org_id == org_id,
+            BookReview.book_id == book_id,
+            BookReview.is_competitor.is_(False),
+            BookReview.star_rating >= _MIN_STARS,
+            BookReview.body.is_not(None),
+            BookReview.body != "",
+            BookReview.deleted_at.is_(None),
+        )
+        .order_by(
+            BookReview.helpful_count.desc(),
+            BookReview.star_rating.desc(),
+            BookReview.id,
+        )
+        .limit(_MAX_QUOTES)
+    )
+    reviews = list((await db.execute(stmt)).scalars().all())
+    if not reviews:
+        return SOCIAL_PROOF_PLACEHOLDER, "placeholder", []
+
+    parts = []
+    for review in reviews:
+        who = review.reviewer_name.strip() if review.reviewer_name and review.reviewer_name.strip() else "A reader"
+        source = (review.source or "").strip().title() or "a review site"
+        stars = f"{review.star_rating:g}-star"
+        parts.append(f'"{_quote(review.body or "")}" — {who}, {stars} review on {source}')
+    return " ".join(parts), "from_reviews", [str(r.id) for r in reviews]
+
+
+def _coerce_uuid(value: uuid.UUID | str | None) -> uuid.UUID | None:
+    if value is None or isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
 
 
 async def generate_aplus_plan(
@@ -70,16 +157,26 @@ async def generate_aplus_plan(
     org_id: uuid.UUID,
     book_title: str = "",
     genre: str = "other",
-    book_id: uuid.UUID | None = None,
+    book_id: uuid.UUID | str | None = None,
 ) -> dict:
     """Generate an A+ content plan with 5 default modules.
 
-    Returns a structured plan with module specs, suggested copy, and image dimensions.
+    Returns a structured plan with module specs, suggested copy, and image
+    dimensions. The social-proof module quotes the book's real reviews or is
+    a marked placeholder (see ``_social_proof_copy``).
     """
+    book_uuid = _coerce_uuid(book_id)
+    social_copy, social_state, review_ids = await _social_proof_copy(db, org_id, book_uuid)
+
     modules: list[dict[str, Any]] = []
     for template in DEFAULT_MODULES:
         module: dict[str, Any] = dict(template)
-        module["ai_copy"] = _generate_module_copy(str(module["module_type"]), book_title or "Your Book", genre)
+        if module["module_type"] == "social_proof":
+            module["ai_copy"] = social_copy
+            module["data_state"] = social_state
+            module["source_review_ids"] = review_ids
+        else:
+            module["ai_copy"] = _generate_module_copy(str(module["module_type"]), book_title or "Your Book", genre)
         modules.append(module)
 
     # Persist to DB
@@ -89,7 +186,7 @@ async def generate_aplus_plan(
 
         plan = APlusPlan(
             org_id=org_id,
-            book_id=book_id,
+            book_id=book_uuid,
             modules=modules,
             status="draft",
         )
