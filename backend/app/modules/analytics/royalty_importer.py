@@ -29,7 +29,9 @@ A royalty row is identified, inside one organisation, by::
   ``Expanded Distribution``), casefolded.
 * format: ``ebook``, ``kenp`` (Kindle Unlimited pages read), ``paperback``,
   ``hardcover``, ``audiobook``.
-* period start: the first day of the reporting period (``YYYY-MM-DD``).
+* period start: the UTC date the reporting period starts (``YYYY-MM-DD``):
+  the first of the month for a monthly value (``2026-01``, ``January 2026``),
+  the day itself for a dated row. Daily rows stay separate records.
 * currency: ISO code, upper-cased. Two currencies never merge.
 
 The SHA-256 of that string is stored in ``royalty_records.natural_key`` with a
@@ -786,7 +788,8 @@ async def import_royalties(
     ``platform`` may be ``"auto"`` to detect the distributor from the header.
     Records an audit row (``royalties.import``) and emits
     ``royalties.import.completed`` in the caller's transaction whenever at
-    least one row was read.
+    least one row parsed (a file with no importable row writes nothing and
+    returns its row errors).
     """
     if isinstance(csv_content, bytes):
         if len(csv_content) > MAX_IMPORT_BYTES:
