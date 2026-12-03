@@ -1,1 +1,16 @@
-{}
+{
+  "title": "Favorites",
+  "description": "Books, projects and pages you have pinned. Only you can see your favorites.",
+  "pin": "Pin",
+  "unpin": "Unpin",
+  "pinned": "Pinned to favorites",
+  "unpinned": "Removed from favorites",
+  "empty": "Nothing pinned yet. Use the Pin button on a book, project or page to add it here.",
+  "loadError": "Could not load your favorites.",
+  "remove": "Remove {label} from favorites",
+  "types": {
+    "book": "Book",
+    "project": "Project",
+    "page": "Page"
+  }
+}

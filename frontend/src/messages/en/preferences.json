@@ -1,1 +1,56 @@
-{}
+{
+  "tab": "Preferences",
+  "heading": "Preferences",
+  "description": "Saved to your profile, so they follow you to every device you sign in on.",
+  "theme": "Theme",
+  "themes": {
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System"
+  },
+  "language": "Language",
+  "languageNote": "Saved to your profile. The interface is currently shown in English only.",
+  "landingPage": "Default landing page",
+  "landingPageNote": "Where you land after signing in.",
+  "landingPages": {
+    "dashboard": "Dashboard",
+    "projects": "Projects",
+    "writing": "Writing Studio",
+    "favorites": "Favorites",
+    "analytics": "Analytics",
+    "publishing": "Publishing"
+  },
+  "dateFormat": "Date format",
+  "save": "Save preferences",
+  "saving": "Saving...",
+  "saved": "Preferences saved",
+  "loadError": "Could not load your preferences.",
+  "integrations": {
+    "heading": "Integrations",
+    "description": "Connect your organization's accounts. Platform services are configured by the operator and shown read-only.",
+    "platformHeading": "Platform services",
+    "organizationHeading": "Your organization's connections",
+    "configured": "Configured",
+    "notConfigured": "Not configured",
+    "connected": "Connected",
+    "notConnected": "Not connected",
+    "keyHint": "Key ending in {hint}",
+    "connect": "Connect",
+    "replace": "Replace credentials",
+    "disconnect": "Disconnect",
+    "test": "Test connection",
+    "testing": "Testing...",
+    "save": "Save",
+    "cancel": "Cancel",
+    "secretNote": "Credentials are stored encrypted and are never shown again.",
+    "connectedToast": "{name} connected",
+    "disconnectedToast": "{name} disconnected",
+    "confirmDisconnect": "Disconnect {name}? Its stored credentials will be deleted.",
+    "lastTest": "Last test: {result}",
+    "testOk": "passed",
+    "testFailed": "failed",
+    "docs": "Documentation",
+    "manageNote": "Only owners and admins can connect or disconnect.",
+    "loadError": "Failed to load integrations"
+  }
+}
