@@ -1,8 +1,20 @@
+// Toolbar settings. Only `language` is stored on the server (voice_language);
+// the microphone, auto-refine and voice-command toggles are this browser's
+// choices for the current page.
 export interface DictationSettings {
   language: string;
   microphoneDeviceId: string;
   autoRefine: boolean;
   voiceCommandsEnabled: boolean;
+}
+
+// SettingsResponse (GET/PATCH /api/v1/dictation/settings)
+export interface DictationServerSettings {
+  auto_punctuation: boolean;
+  voice_language: string;
+  noise_cancellation: boolean;
+  auto_save_interval_seconds: number;
+  preferred_style_profile_id?: string | null;
 }
 
 export interface DictationCommand {
@@ -91,6 +103,13 @@ export interface RefineTextResponse {
   original_length: number;
   refined_length: number;
   style_profile_id?: string;
+  /** "llm" when an AI provider refined the text, "regex_fallback" otherwise. */
+  refinement_method: "llm" | "regex_fallback" | string;
+  ai_refined: boolean;
+  style_applied: boolean;
+  /** Why only basic cleanup ran (null when AI refined it). */
+  notice?: string | null;
+  diff: DiffSegment[];
 }
 
 export interface CreateCommandRequest {

@@ -171,3 +171,15 @@ async def test_refine_text_response_reports_ai(monkeypatch):
     assert response.refinement_method == "llm"
     assert response.ai_refined is True
     assert response.notice is None
+
+
+@pytest.mark.asyncio
+async def test_refine_text_response_carries_the_word_diff(monkeypatch):
+    from app.modules.dictation.service import refine_text
+
+    _no_keys(monkeypatch)
+    response = await refine_text(RefineTextRequest(text="um hello world"))
+
+    kinds = {seg.type for seg in response.diff}
+    assert "removed" in kinds or "changed" in kinds
+    assert any(seg.original_text.startswith("um") for seg in response.diff)

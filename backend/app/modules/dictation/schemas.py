@@ -124,6 +124,14 @@ class SessionListResponse(BaseModel):
     total: int
 
 
+class RefineDiffSegment(BaseModel):
+    """One word-level change between the raw and the refined text."""
+
+    type: str  # unchanged | added | removed | changed
+    original_text: str
+    new_text: str
+
+
 class RefineResponse(BaseModel):
     """Result of a transcript refinement."""
 
@@ -138,6 +146,7 @@ class RefineResponse(BaseModel):
     style_applied: bool = False
     # Human-readable explanation when the fallback was used.
     notice: str | None = None
+    diff: list[RefineDiffSegment] = []
 
 
 class CommandResponse(BaseModel):

@@ -330,6 +330,11 @@ def _method_fields(refined) -> dict:
         "ai_refined": method == "llm",
         "style_applied": bool(getattr(refined, "style_applied", False)),
         "notice": getattr(refined, "fallback_reason", None) if method != "llm" else None,
+        "diff": [
+            {"type": seg.type, "original_text": seg.original_text, "new_text": seg.new_text}
+            for seg in (getattr(refined, "diff", None) or [])
+            if hasattr(seg, "type")
+        ],
     }
 
 
