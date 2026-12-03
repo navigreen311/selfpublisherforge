@@ -473,3 +473,44 @@ def test_router_has_no_stub_routes_left():
     for fixture_title in ("The Art of Self-Publishing", "Midnight in the Garden of Words", "Marketing for Authors"):
         assert fixture_title not in source
     assert "session-001" not in source
+
+
+# ---------------------------------------------------------------------------
+# Projects: the contract the frontend projects hooks now use
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_projects_accept_type_and_list_their_books(client, org_a, org_b):
+    created = await client.post("/api/v1/projects/", json={"title": "Saga", "type": "series"}, headers=org_a.headers)
+    assert created.status_code == 201, created.text
+    project = created.json()
+    assert project["project_type"] == "series"
+    assert project["books"] == []
+
+    book = await _create_book(client, org_a, title="Saga Book One", project_id=project["id"])
+    assert book["project_id"] == project["id"]
+
+    listed = (await client.get("/api/v1/projects/", headers=org_a.headers)).json()["projects"]
+    saga = next(p for p in listed if p["id"] == project["id"])
+    assert [b["title"] for b in saga["books"]] == ["Saga Book One"]
+
+    detail = (await client.get(f"/api/v1/projects/{project['id']}", headers=org_a.headers)).json()
+    assert [b["id"] for b in detail["books"]] == [book["id"]]
+
+    updated = await client.patch(
+        f"/api/v1/projects/{project['id']}", json={"type": "course", "status": "active"}, headers=org_a.headers
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["project_type"] == "course"
+    assert updated.json()["status"] == "active"
+
+    # A status the enum does not have is a 422, not a 500.
+    bad = await client.patch(f"/api/v1/projects/{project['id']}", json={"status": "planning"}, headers=org_a.headers)
+    assert bad.status_code == 422
+
+    # Another org cannot file a book under this project.
+    foreign = await client.post(
+        "/api/v1/books", json={"title": "Intruder", "project_id": project["id"]}, headers=org_b.headers
+    )
+    assert foreign.status_code == 404

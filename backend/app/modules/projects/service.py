@@ -7,12 +7,14 @@ import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
+from sqlalchemy.exc import NoInspectionAvailable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.models.project import Project, ProjectStatus
+from app.models.project import Project, ProjectStatus, ProjectType
 from app.modules.projects.schemas import (
+    BookSummary,
     ProjectListItem,
     ProjectListRequest,
     ProjectListResponse,
@@ -20,6 +22,29 @@ from app.modules.projects.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _enum_value(value: object) -> str:
+    return str(getattr(value, "value", value))
+
+
+def _book_summaries(project: Project) -> list[BookSummary]:
+    """Live books of the project, if the relationship is already loaded.
+
+    ``Project.books`` is selectin-loaded with the project, so this costs no
+    query; when it is not loaded (a fresh insert) an async lazy load would
+    raise, and a new project has no books anyway.
+    """
+    try:
+        if "books" in inspect(project).unloaded:
+            return []
+    except NoInspectionAvailable:  # a plain object standing in for a Project
+        pass
+    return [
+        BookSummary(id=b.id, title=b.title, format=_enum_value(b.format), status=_enum_value(b.status))
+        for b in (getattr(project, "books", None) or [])
+        if getattr(b, "deleted_at", None) is None
+    ]
 
 
 def _project_to_response(
@@ -50,6 +75,7 @@ def _project_to_response(
         content_rating=project.content_rating,
         has_ai_content=project.has_ai_content,
         is_public_domain=project.is_public_domain,
+        books=_book_summaries(project),
         created_at=project.created_at,
         updated_at=project.updated_at,
     )
@@ -234,6 +260,7 @@ async def update_project(
     user_role: str,
     title: str | None = None,
     description: str | None = None,
+    project_type: str | None = None,
     book_type: str | None = None,
     target_launch_date: dt_module.date | None = None,
     status: str | None = None,
@@ -307,6 +334,8 @@ async def update_project(
         project.title = title
     if description is not None:
         project.description = description
+    if project_type is not None:
+        project.type = ProjectType(project_type)
     if book_type is not None:
         project.book_type = book_type
     if target_launch_date is not None:
@@ -412,6 +441,8 @@ async def list_projects(
             genre=p.genre,
             target_date=p.target_date,
             target_word_count=p.target_word_count,
+            description=p.description,
+            books=_book_summaries(p),
             created_at=p.created_at,
             updated_at=p.updated_at,
         )
