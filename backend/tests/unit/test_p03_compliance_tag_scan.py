@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from app.modules.kdp_validation.compliance_scanner import ComplianceScanner, find_html_tag_names
+from app.modules.kdp_validation.compliance_scanner import ComplianceScanner
 from app.modules.kdp_validation.schemas import ComplianceScanRequest
 
 OLD = re.compile(r"</?(\w+)[^>]*>")  # the pattern CodeQL flagged (alert #9)
@@ -51,10 +51,14 @@ CURATED = [
 
 @pytest.mark.parametrize("text", CURATED)
 def test_same_tags_as_the_old_regex_curated(text):
+    from app.modules.kdp_validation.compliance_scanner import find_html_tag_names
+
     assert find_html_tag_names(text) == OLD.findall(text)
 
 
 def test_same_tags_as_the_old_regex_random():
+    from app.modules.kdp_validation.compliance_scanner import find_html_tag_names
+
     rng = random.Random(9)
     alphabet = "<>/ab_1 é\n\t=\"'<<>>"
     for _ in range(50_000):

@@ -46,6 +46,24 @@ export interface ExportResponse {
   page_count: number | null;
   created_at: string;
   message: string;
+  /** Why the export failed (status "failed"). */
+  error?: string | null;
+  completed_at?: string | null;
+}
+
+/** pending -> processing -> completed | failed */
+export type ExportStatus = "pending" | "processing" | "completed" | "failed";
+
+export interface ExportDetail extends ExportResponse {
+  started_at?: string | null;
+  updated_at: string;
+}
+
+/** A short-lived signed link from GET /publishing/exports/{id}/download. */
+export interface ExportDownload {
+  download_url: string;
+  expires_in: number;
+  filename: string;
 }
 
 export interface StyleSettings {
@@ -173,26 +191,34 @@ export interface FullValidationResponse {
   created_at: string;
 }
 
+export type ISBNFormat = "print" | "hardcover" | "ebook" | "audiobook";
+export type ISBNStatus = "available" | "assigned" | "retired";
+
 export interface ISBN {
   id: string;
   isbn: string;
-  format?: string;
-  book_id?: string;
-  status: string;
+  format: ISBNFormat;
+  status: ISBNStatus;
+  book_id: string | null;
+  book_title: string | null;
+  notes: string | null;
   created_at: string;
   updated_at: string;
 }
 
 export interface CreateISBNPayload {
   isbn: string;
-  format?: string;
-  book_id?: string;
+  format?: ISBNFormat;
+  book_id?: string | null;
+  notes?: string | null;
 }
 
-export interface BarcodeResponse {
-  isbn_id: string;
-  barcode_url: string;
-  format: string;
+export interface UpdateISBNPayload {
+  format?: ISBNFormat;
+  /** null unassigns the ISBN from its book. */
+  book_id?: string | null;
+  status?: ISBNStatus;
+  notes?: string | null;
 }
 
 export interface BookPricing {
@@ -231,7 +257,9 @@ export interface ExportHistoryEntry {
   status: string;
   file_url: string | null;
   file_size_bytes: number | null;
+  error?: string | null;
   created_at: string;
+  completed_at?: string | null;
 }
 
 export interface FullValidationRequest {
