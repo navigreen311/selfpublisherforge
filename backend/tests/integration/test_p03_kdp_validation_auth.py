@@ -6,8 +6,6 @@ organization's stored results to whoever had the id.
 
 from __future__ import annotations
 
-import uuid
-
 import pytest
 from httpx import AsyncClient
 
@@ -33,7 +31,7 @@ ENDPOINTS = [
     ("POST", f"{PUB}/validate/ebook", {"file_size_bytes": 1000}),
     ("POST", f"{PUB}/validate/cover", {"width_inches": 6, "height_inches": 9, "dpi": 300, "file_format": "JPEG"}),
     ("POST", f"{PUB}/compliance-scan", _SCAN),
-    ("GET", f"{PUB}/validate/{uuid.uuid4()}/results", None),
+    ("GET", f"{PUB}/validate/00000000-0000-0000-0000-0000000000f3/results", None),  # fixed: xdist needs stable ids
 ]
 
 
