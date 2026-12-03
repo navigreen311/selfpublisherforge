@@ -46,6 +46,23 @@ export default function LoginPage() {
     }
   };
 
+  const handleOAuth = (start: () => Promise<void>) => () => {
+    setError("");
+    start().catch((err: unknown) => {
+      const detail =
+        typeof err === "object" && err !== null && "response" in err
+          ? (err as { response?: { data?: { detail?: string; message?: string; error?: { message?: string } } } })
+              .response?.data
+          : undefined;
+      setError(
+        detail?.error?.message ||
+          detail?.message ||
+          detail?.detail ||
+          (err instanceof Error ? err.message : t("invalidCredentials"))
+      );
+    });
+  };
+
   return (
     <Card className="w-full max-w-md mx-auto px-4 sm:px-6">
       <CardHeader className="text-center px-4 sm:px-6">
@@ -147,7 +164,7 @@ export default function LoginPage() {
             <Button
               type="button"
               variant="outline"
-              onClick={loginWithGoogle}
+              onClick={handleOAuth(loginWithGoogle)}
               disabled={isLoading}
               className="w-full min-h-[44px]"
             >
@@ -174,7 +191,7 @@ export default function LoginPage() {
             <Button
               type="button"
               variant="outline"
-              onClick={loginWithGitHub}
+              onClick={handleOAuth(loginWithGitHub)}
               disabled={isLoading}
               className="w-full min-h-[44px]"
             >

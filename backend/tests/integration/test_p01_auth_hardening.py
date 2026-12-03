@@ -64,22 +64,27 @@ async def test_disable_2fa_without_body_is_refused(client, db_session, org_a, ro
     assert org_a.user.mfa_enabled is True
 
 
+# Settings answers 400 (like change-password: a 401 would read as "session
+# expired" to the frontend's API client); the auth route keeps its 401.
+WRONG_FACTOR_STATUS = {DISABLE_ROUTES[0]: 400, DISABLE_ROUTES[1]: 401}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", DISABLE_ROUTES)
-async def test_disable_2fa_wrong_password_is_401(client, db_session, org_a, route):
+async def test_disable_2fa_wrong_password_is_refused(client, db_session, org_a, route):
     secret = await _enable_mfa(db_session, org_a)
     resp = await client.post(route, json={"password": "wrong-password", "code": _code(secret)}, headers=org_a.headers)
-    assert resp.status_code == 401
+    assert resp.status_code == WRONG_FACTOR_STATUS[route]
     await db_session.refresh(org_a.user)
     assert org_a.user.mfa_enabled is True
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", DISABLE_ROUTES)
-async def test_disable_2fa_wrong_code_is_401(client, db_session, org_a, route):
+async def test_disable_2fa_wrong_code_is_refused(client, db_session, org_a, route):
     await _enable_mfa(db_session, org_a)
     resp = await client.post(route, json={"password": PASSWORD, "code": "000000"}, headers=org_a.headers)
-    assert resp.status_code == 401
+    assert resp.status_code == WRONG_FACTOR_STATUS[route]
     await db_session.refresh(org_a.user)
     assert org_a.user.mfa_enabled is True
 

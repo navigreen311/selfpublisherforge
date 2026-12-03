@@ -78,12 +78,15 @@ async def disable_2fa(
     """Disable 2FA. Needs the current password and a current TOTP/backup code.
 
     The check lives in ``auth_service.disable_mfa`` (shared with
-    ``POST /auth/mfa/disable``). Wrong password or code: 401; 2FA not on: 400.
+    ``POST /auth/mfa/disable``). A wrong password or code is a 400 here, like
+    change-password's wrong current password: a 401 would make the frontend's
+    API client treat the *session* as expired and try to refresh it.
     """
     try:
         await auth_service.disable_mfa(db, user_id=user_id, password=password, code=code, ip_address=ip_address)
     except AppException as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        code_ = 400 if exc.code in ("INVALID_PASSWORD", "INVALID_MFA_CODE") else exc.status_code
+        raise HTTPException(status_code=code_, detail=exc.message) from exc
     await db.commit()
 
     return {"message": "2FA disabled successfully"}
