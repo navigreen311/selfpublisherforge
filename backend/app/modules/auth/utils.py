@@ -8,6 +8,8 @@ import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
+import bcrypt
+
 from app.config import get_settings
 
 settings = get_settings()
@@ -38,9 +40,63 @@ def token_expiry(hours: int = 24) -> datetime:
 # ---------------------------------------------------------------------------
 
 
+# Backup codes are short, human-typed secrets, so they are NOT stored with
+# generate_token_hash (plain SHA-256, fine only for high-entropy tokens).
+# They used to be: 8 hex chars = 32 bits, unsalted SHA-256, so a database
+# dump gave every code back after ~4 billion hashes. Now:
+#   * 64 bits per code (16 hex chars, shown as XXXX-XXXX-XXXX-XXXX);
+#   * stored as salted bcrypt (prefix "b1$"), the same scheme as passwords;
+#   * checked with bcrypt.checkpw (constant-time), one use each.
+# The cost factor is lower than for passwords: a 64-bit random code cannot be
+# brute-forced at any cost, and a login may check up to 8 hashes.
+# Codes stored in the old plain-SHA-256 form are no longer accepted; users who
+# had them must disable and re-enable MFA to get new codes (TOTP still works).
+_BACKUP_CODE_PREFIX = "b1$"
+_BACKUP_CODE_BYTES = 8  # 64 bits
+_BACKUP_CODE_BCRYPT_ROUNDS = 8
+
+
+def _normalize_backup_code(code: str) -> bytes:
+    return "".join(ch for ch in code if not ch.isspace() and ch != "-").upper().encode()
+
+
 def generate_backup_codes(count: int = 8) -> list[str]:
-    """Generate a list of one-time-use backup codes (8-char hex strings)."""
-    return [secrets.token_hex(4).upper() for _ in range(count)]
+    """Generate one-time-use backup codes: 64 random bits each, as XXXX-XXXX-XXXX-XXXX."""
+    codes = []
+    for _ in range(count):
+        raw = secrets.token_hex(_BACKUP_CODE_BYTES).upper()
+        codes.append("-".join(raw[i : i + 4] for i in range(0, len(raw), 4)))
+    return codes
+
+
+def hash_backup_code(code: str) -> str:
+    """Salted bcrypt hash of a backup code, for storage."""
+    hashed = bcrypt.hashpw(_normalize_backup_code(code), bcrypt.gensalt(rounds=_BACKUP_CODE_BCRYPT_ROUNDS))
+    return _BACKUP_CODE_PREFIX + hashed.decode("ascii")
+
+
+def consume_backup_code(stored: str | None, code: str) -> tuple[bool, str | None]:
+    """Check *code* against the stored comma-separated hashes.
+
+    Returns ``(matched, new_stored)``; on a match the used hash is removed so
+    the code works once. Entries not in the ``b1$`` bcrypt form (legacy
+    unsalted SHA-256) never match.
+    """
+    if not stored or not code:
+        return False, stored
+    candidate = _normalize_backup_code(code)
+    entries = [e for e in stored.split(",") if e]
+    for i, entry in enumerate(entries):
+        if not entry.startswith(_BACKUP_CODE_PREFIX):
+            continue
+        try:
+            hit = bcrypt.checkpw(candidate, entry[len(_BACKUP_CODE_PREFIX) :].encode("ascii"))
+        except ValueError:
+            hit = False
+        if hit:
+            del entries[i]
+            return True, (",".join(entries) if entries else None)
+    return False, stored
 
 
 # ---------------------------------------------------------------------------

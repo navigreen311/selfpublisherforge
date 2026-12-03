@@ -19,51 +19,114 @@ from app.database import get_db
 security = HTTPBearer()
 
 
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
+
+
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Extract and validate the current user from a JWT bearer token.
 
-    Returns a dict with ``user_id``, ``org_id``, and ``role`` keys. ``org_id``
-    is always a UUID, never None — see below.
+    Returns a dict with ``user_id``, ``org_id``, ``role`` and ``session_id``
+    keys. ``org_id`` is always a UUID, never None — see below.
+
+    A valid signature is not enough. The token must also be:
+
+    * an **access** token — refresh tokens are long-lived and carry
+      ``type: "refresh"``; accepting them here turned a 7-day credential into
+      a bearer token for every route;
+    * for a user who still exists, is not soft-deleted, and is active;
+    * bound to a login session (``sid`` claim) that belongs to that user and
+      has not been revoked. Tokens minted before session binding existed have
+      no ``sid`` and are rejected, which forces one re-login after deploy —
+      otherwise "revoke session" could never reach them.
+
+    The role and organization are read from the database, not trusted from
+    the token, so a demotion takes effect on the next request rather than
+    when the token expires.
 
     Raises
     ------
     HTTPException(401)
-        If the token is missing, invalid, lacks a subject, or carries no
-        organization.
+        If any of the above does not hold.
     """
     try:
         payload = decode_token(credentials.credentials)
-        user_id = payload.get("sub")
-        if not user_id:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token: missing subject",
-            )
-        org_id_raw = payload.get("org_id", "")
-        if not org_id_raw:
-            # Every tenant-scoped query in this codebase reads
-            # current_user["org_id"] and passes it straight into a filter.
-            # Returning None here meant those became `org_id IS NULL` rather
-            # than a refusal, across ~470 call sites. A token with no
-            # organization cannot be used for anything, so reject it at the
-            # boundary instead.
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token: missing organization",
-            )
-        return {
-            "user_id": UUID(user_id),
-            "org_id": UUID(org_id_raw),
-            "role": payload.get("role", "viewer"),
-        }
     except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token",
-        ) from e
+        raise _unauthorized("Invalid token") from e
+
+    if payload.get("type") != "access":
+        raise _unauthorized("Invalid token type: an access token is required")
+
+    user_id_raw = payload.get("sub")
+    if not user_id_raw:
+        raise _unauthorized("Invalid token: missing subject")
+    org_id_raw = payload.get("org_id", "")
+    if not org_id_raw:
+        # Every tenant-scoped query in this codebase reads
+        # current_user["org_id"] and passes it straight into a filter.
+        # Returning None here meant those became `org_id IS NULL` rather
+        # than a refusal, across ~470 call sites. A token with no
+        # organization cannot be used for anything, so reject it at the
+        # boundary instead.
+        raise _unauthorized("Invalid token: missing organization")
+    session_id_raw = payload.get("sid")
+    if not session_id_raw:
+        raise _unauthorized("Session expired: please sign in again")
+
+    try:
+        user_id = UUID(str(user_id_raw))
+        org_id = UUID(str(org_id_raw))
+        session_id = UUID(str(session_id_raw))
+    except ValueError as e:
+        raise _unauthorized("Invalid token") from e
+
+    from sqlalchemy import and_, select
+
+    from app.models.user import User, UserSession
+
+    # One round trip: the user, plus the session only if it is this user's.
+    row = (
+        await db.execute(
+            select(
+                User.org_id,
+                User.role,
+                User.is_active,
+                User.deleted_at,
+                UserSession.id,
+                UserSession.revoked_at,
+                UserSession.deleted_at,
+            )
+            .outerjoin(
+                UserSession,
+                and_(UserSession.id == session_id, UserSession.user_id == User.id),
+            )
+            .where(User.id == user_id)
+        )
+    ).first()
+
+    if row is None:
+        raise _unauthorized("User not found")
+    db_org_id, db_role, is_active, user_deleted_at, sess_id, revoked_at, sess_deleted_at = row
+    if user_deleted_at is not None or not is_active:
+        raise _unauthorized("Account is inactive")
+    if db_org_id != org_id:
+        raise _unauthorized("Invalid token: organization mismatch")
+    if sess_id is None or revoked_at is not None or sess_deleted_at is not None:
+        raise _unauthorized("Session has been revoked")
+
+    if db_role is None:
+        role = "viewer"
+    else:
+        role = db_role.value if hasattr(db_role, "value") else str(db_role)
+    return {
+        "user_id": user_id,
+        "org_id": org_id,
+        "role": role,
+        "session_id": session_id,
+    }
 
 
 def require_role(*roles: str):

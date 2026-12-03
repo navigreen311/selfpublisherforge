@@ -6,7 +6,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -31,10 +31,12 @@ from app.modules.auth.schemas import (
 )
 from app.modules.auth.utils import (
     build_totp_uri,
+    consume_backup_code,
     generate_backup_codes,
     generate_token,
     generate_token_hash,
     generate_totp_secret,
+    hash_backup_code,
     token_expiry,
     verify_totp,
 )
@@ -98,13 +100,14 @@ async def register_user(
     db.add(user)
     await db.flush()
 
-    # Build tokens
-    token_data = {"sub": str(user_id), "org_id": str(org_id), "role": "owner"}
+    # Build tokens, bound to a new session
+    session_id = uuid4()
+    token_data = {"sub": str(user_id), "org_id": str(org_id), "role": "owner", "sid": str(session_id)}
     access = create_access_token(token_data)
     refresh = create_refresh_token(token_data)
 
     # Create session
-    await _create_session(db, user_id=user_id, refresh_token=refresh)
+    await _create_session(db, session_id=session_id, user_id=user_id, refresh_token=refresh)
 
     return {
         "user": _user_dict(user),
@@ -142,6 +145,14 @@ async def authenticate(
             message="Invalid email or password.",
         )
 
+    # Checked only after the password, so it reveals nothing to a guesser.
+    if not user.is_active or user.deleted_at is not None:
+        raise AppException(
+            status_code=401,
+            code="ACCOUNT_INACTIVE",
+            message="This account is inactive.",
+        )
+
     # MFA check
     if user.mfa_enabled:
         if not mfa_code:
@@ -160,13 +171,14 @@ async def authenticate(
                 message="Invalid MFA code.",
             )
 
-    role_value = user.role.value if isinstance(user.role, UserRole) else str(user.role)
-    token_data = {"sub": str(user.id), "org_id": str(user.org_id), "role": role_value}
+    session_id = uuid4()
+    token_data = _token_claims(user, session_id)
     access = create_access_token(token_data)
     refresh = create_refresh_token(token_data)
 
     await _create_session(
         db,
+        session_id=session_id,
         user_id=user.id,
         refresh_token=refresh,
         user_agent=user_agent,
@@ -185,8 +197,16 @@ async def authenticate(
 
 
 async def refresh_access_token(db: AsyncSession, *, refresh_token: str) -> TokenResponse:
-    """Validate a refresh token, ensure the session exists, and issue a new
-    access token (rotating the refresh token as well)."""
+    """Validate a refresh token against its session and issue a new pair.
+
+    The refresh token must be bound to a session (``sid``) that belongs to
+    its subject, is not revoked or expired, and whose current refresh-token
+    hash matches — refresh tokens rotate, so presenting a superseded one
+    means it was copied. In that case the whole session is revoked.
+
+    Claims for the new tokens are rebuilt from the user row, so a role
+    change or deactivation applies at the next refresh at the latest.
+    """
     try:
         payload = decode_token(refresh_token)
     except ValueError:
@@ -195,28 +215,51 @@ async def refresh_access_token(db: AsyncSession, *, refresh_token: str) -> Token
     if payload.get("type") != "refresh":
         raise AppException(status_code=401, code="INVALID_TOKEN", message="Token is not a refresh token.")
 
-    token_hash = generate_token_hash(refresh_token)
+    try:
+        user_id = UUID(str(payload.get("sub")))
+        session_id = UUID(str(payload.get("sid")))
+    except ValueError:
+        # Includes refresh tokens minted before sessions were bound into
+        # tokens (no `sid`): they cannot be revoked, so they are not honoured.
+        raise AppException(
+            status_code=401, code="SESSION_EXPIRED", message="Session expired or invalid. Please sign in again."
+        ) from None
+
+    now = datetime.now(UTC)
     result = await db.execute(
         select(UserSession).where(
-            UserSession.refresh_token_hash == token_hash,
-            UserSession.expires_at > datetime.now(UTC),
+            UserSession.id == session_id,
+            UserSession.user_id == user_id,
+            UserSession.revoked_at.is_(None),
+            UserSession.deleted_at.is_(None),
+            UserSession.expires_at > now,
         )
     )
     session = result.scalar_one_or_none()
     if session is None:
         raise AppException(status_code=401, code="SESSION_EXPIRED", message="Session expired or invalid.")
 
-    user_id = payload["sub"]
-    org_id = payload.get("org_id", "")
-    role = payload.get("role", "viewer")
+    if session.refresh_token_hash != generate_token_hash(refresh_token):
+        # A rotated-out refresh token for a live session: treat as theft.
+        session.revoked_at = now
+        await db.flush()
+        raise AppException(status_code=401, code="SESSION_REVOKED", message="Session has been revoked.")
 
-    token_data = {"sub": user_id, "org_id": org_id, "role": role}
+    user_result = await db.execute(select(User).where(User.id == user_id))
+    user = user_result.scalar_one_or_none()
+    if user is None or not user.is_active or user.deleted_at is not None:
+        session.revoked_at = now
+        await db.flush()
+        raise AppException(status_code=401, code="ACCOUNT_INACTIVE", message="This account is inactive.")
+
+    token_data = _token_claims(user, session_id)
     new_access = create_access_token(token_data)
     new_refresh = create_refresh_token(token_data)
 
     # Rotate refresh token in session
     session.refresh_token_hash = generate_token_hash(new_refresh)
-    session.expires_at = datetime.now(UTC) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    session.expires_at = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    session.last_active_at = now
     await db.flush()
 
     return TokenResponse(
@@ -228,9 +271,18 @@ async def refresh_access_token(db: AsyncSession, *, refresh_token: str) -> Token
 
 
 async def logout(db: AsyncSession, *, refresh_token: str) -> None:
-    """Delete the session associated with the given refresh token."""
+    """Revoke the session associated with the given refresh token.
+
+    The row is kept (with ``revoked_at`` set) rather than deleted, so the
+    access tokens bound to it stop working immediately and the login still
+    shows in the user's history.
+    """
     token_hash = generate_token_hash(refresh_token)
-    await db.execute(delete(UserSession).where(UserSession.refresh_token_hash == token_hash))
+    await db.execute(
+        update(UserSession)
+        .where(UserSession.refresh_token_hash == token_hash, UserSession.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(UTC))
+    )
     await db.flush()
 
 
@@ -275,7 +327,11 @@ async def reset_password(db: AsyncSession, *, token: str, new_password: str) -> 
     await db.flush()
 
     # Invalidate all sessions on password change
-    await db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+    await db.execute(
+        update(UserSession)
+        .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(UTC))
+    )
     await db.flush()
 
 
@@ -312,7 +368,7 @@ async def setup_mfa(db: AsyncSession, *, user_id: UUID) -> MFASetupResponse:
 
     # Store hashes of backup codes so raw codes are never persisted
     user.mfa_secret = secret
-    user.mfa_backup_codes = ",".join(generate_token_hash(c) for c in backup_codes)
+    user.mfa_backup_codes = ",".join(hash_backup_code(c) for c in backup_codes)
     # MFA is *not* enabled until the user verifies with a code via /mfa/verify
     await db.flush()
 
@@ -555,25 +611,37 @@ async def handle_github_callback(
 # ---------------------------------------------------------------------------
 
 
+def _token_claims(user: User, session_id: UUID) -> dict:
+    """The claims every access/refresh token carries, from the user row."""
+    role_value = user.role.value if isinstance(user.role, UserRole) else str(user.role)
+    return {"sub": str(user.id), "org_id": str(user.org_id), "role": role_value, "sid": str(session_id)}
+
+
 async def _create_session(
     db: AsyncSession,
     *,
+    session_id: UUID,
     user_id: UUID,
     refresh_token: str,
     user_agent: str | None = None,
     ip_address: str | None = None,
 ) -> UserSession:
-    """Create a new session row, enforcing the max-sessions cap."""
+    """Create a new session row, enforcing the max-sessions cap.
+
+    ``session_id`` is chosen by the caller because it is already embedded
+    (as ``sid``) in the tokens being issued for this session.
+    """
     # Count existing sessions
     count_result = await db.execute(select(func.count()).select_from(UserSession).where(UserSession.user_id == user_id))
     count = count_result.scalar() or 0
 
     if count >= MAX_SESSIONS:
-        # Evict the oldest session(s)
+        # Evict: already-revoked rows first, then the oldest live ones.
+        # Deleting a row invalidates any token still bound to it.
         oldest = await db.execute(
             select(UserSession)
             .where(UserSession.user_id == user_id)
-            .order_by(UserSession.created_at.asc())
+            .order_by(UserSession.revoked_at.is_(None).asc(), UserSession.created_at.asc())
             .limit(count - MAX_SESSIONS + 1)
         )
         for old_session in oldest.scalars().all():
@@ -581,11 +649,12 @@ async def _create_session(
         await db.flush()
 
     session = UserSession(
-        id=uuid4(),
+        id=session_id,
         user_id=user_id,
         refresh_token_hash=generate_token_hash(refresh_token),
         user_agent=user_agent,
         ip_address=ip_address,
+        last_active_at=datetime.now(UTC),
         expires_at=datetime.now(UTC) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
     )
     db.add(session)
@@ -703,12 +772,14 @@ async def _find_or_create_oauth_user(
 
 async def _issue_oauth_tokens(db: AsyncSession, user: User) -> dict:
     """Issue JWT access and refresh tokens for an OAuth-authenticated user."""
-    role_value = user.role.value if isinstance(user.role, UserRole) else str(user.role)
-    token_data = {"sub": str(user.id), "org_id": str(user.org_id), "role": role_value}
+    if not user.is_active or user.deleted_at is not None:
+        raise AppException(status_code=401, code="ACCOUNT_INACTIVE", message="This account is inactive.")
+    session_id = uuid4()
+    token_data = _token_claims(user, session_id)
     access = create_access_token(token_data)
     refresh = create_refresh_token(token_data)
 
-    await _create_session(db, user_id=user.id, refresh_token=refresh)
+    await _create_session(db, session_id=session_id, user_id=user.id, refresh_token=refresh)
 
     return {
         "user": _user_dict(user),
@@ -749,14 +820,10 @@ def _verify_mfa(user: User, code: str) -> bool:
     if verify_totp(user.mfa_secret, code):  # type: ignore[arg-type]
         return True
 
-    # Try backup codes
-    if user.mfa_backup_codes:
-        code_hash = generate_token_hash(code)
-        hashes = user.mfa_backup_codes.split(",")
-        if code_hash in hashes:
-            # Consume the backup code
-            hashes.remove(code_hash)
-            user.mfa_backup_codes = ",".join(hashes) if hashes else None
-            return True
+    # Try backup codes (one-time: a match removes it)
+    matched, remaining = consume_backup_code(user.mfa_backup_codes, code)
+    if matched:
+        user.mfa_backup_codes = remaining
+        return True
 
     return False

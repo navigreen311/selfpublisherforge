@@ -366,9 +366,11 @@ async def org_b(db_session):
 
 async def _make_org(session, name: str, slug: str):
     """Create an organization and its owner, and return both plus a token."""
+    from datetime import timedelta
+
     from app.core.security import create_access_token, hash_password
     from app.models.organization import Organization
-    from app.models.user import User
+    from app.models.user import User, UserSession
 
     org = Organization(id=uuid.uuid4(), name=name, slug=slug)
     session.add(org)
@@ -386,7 +388,12 @@ async def _make_org(session, name: str, slug: str):
     session.add(user)
     await session.flush()
 
-    token = create_access_token({"sub": str(user.id), "org_id": str(org.id), "role": "owner"})
+    # get_current_user requires a live session bound into the token (`sid`).
+    login = UserSession(id=uuid.uuid4(), user_id=user.id, expires_at=datetime.now(UTC) + timedelta(days=7))
+    session.add(login)
+    await session.flush()
+
+    token = create_access_token({"sub": str(user.id), "org_id": str(org.id), "role": "owner", "sid": str(login.id)})
     return _Tenant(org=org, user=user, token=token)
 
 
