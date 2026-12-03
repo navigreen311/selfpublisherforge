@@ -31,6 +31,21 @@ import pricingMessages from "@/messages/en/pricing.json";
 import productPageMessages from "@/messages/en/product-page.json";
 import reviewsMessages from "@/messages/en/reviews.json";
 import styleProfilesMessages from "@/messages/en/style-profiles.json";
+// Namespaces for modules added in the platform sprint (P-00 created the files).
+import audiobookMessages from "@/messages/en/audiobook.json";
+import bulkOpsMessages from "@/messages/en/bulk-ops.json";
+import dictationMessages from "@/messages/en/dictation.json";
+import favoritesMessages from "@/messages/en/favorites.json";
+import forecastMessages from "@/messages/en/forecast.json";
+import penNamesMessages from "@/messages/en/pen-names.json";
+import preferencesMessages from "@/messages/en/preferences.json";
+import privacyMessages from "@/messages/en/privacy.json";
+import proofOrdersMessages from "@/messages/en/proof-orders.json";
+import royaltiesMessages from "@/messages/en/royalties.json";
+import seriesMessages from "@/messages/en/series.json";
+import taxMessages from "@/messages/en/tax.json";
+import teamMessages from "@/messages/en/team.json";
+import webhooksMessages from "@/messages/en/webhooks.json";
 
 // Deep-merge namespace files into the base messages so that
 // useTranslations("dashboard") finds the correct nested keys.
@@ -59,6 +74,20 @@ const messages = {
   settings: { ...(base.settings ?? {}), ...settingsMessages },
   "style-profiles": styleProfilesMessages,
   writing: { ...(base.writing ?? {}), ...writingMessages },
+  "audiobook": { ...((base["audiobook"] as object) ?? {}), ...audiobookMessages },
+  "bulk-ops": { ...((base["bulk-ops"] as object) ?? {}), ...bulkOpsMessages },
+  "dictation": { ...((base["dictation"] as object) ?? {}), ...dictationMessages },
+  "favorites": { ...((base["favorites"] as object) ?? {}), ...favoritesMessages },
+  "forecast": { ...((base["forecast"] as object) ?? {}), ...forecastMessages },
+  "pen-names": { ...((base["pen-names"] as object) ?? {}), ...penNamesMessages },
+  "preferences": { ...((base["preferences"] as object) ?? {}), ...preferencesMessages },
+  "privacy": { ...((base["privacy"] as object) ?? {}), ...privacyMessages },
+  "proof-orders": { ...((base["proof-orders"] as object) ?? {}), ...proofOrdersMessages },
+  "royalties": { ...((base["royalties"] as object) ?? {}), ...royaltiesMessages },
+  "series": { ...((base["series"] as object) ?? {}), ...seriesMessages },
+  "tax": { ...((base["tax"] as object) ?? {}), ...taxMessages },
+  "team": { ...((base["team"] as object) ?? {}), ...teamMessages },
+  "webhooks": { ...((base["webhooks"] as object) ?? {}), ...webhooksMessages },
 };
 
 export function Providers({ children }: { children: React.ReactNode }) {
