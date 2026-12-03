@@ -5,13 +5,14 @@ role validation, permission checks, and error handling.
 """
 
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
 
 from app.core.exceptions import AppException
-from app.modules.users.service import UserService, _generate_api_key, _role_level
+from app.modules.users.api_keys import generate_api_key
+from app.modules.users.service import UserService, _role_level
 
 # ─── Helper Fixtures ──────────────────────────────────────────────────────────
 
@@ -69,14 +70,14 @@ class TestRoleHierarchy:
 
 class TestApiKeyGeneration:
     def test_generate_api_key_returns_tuple(self):
-        key, prefix = _generate_api_key()
+        key, prefix, _hash = generate_api_key()  # P-01: one implementation, spf_ keys
         assert isinstance(key, str)
         assert isinstance(prefix, str)
-        assert len(prefix) == 8
+        assert len(prefix) == 12 and prefix.startswith("spf_")
         assert key.startswith(prefix)
 
     def test_generate_api_key_unique(self):
-        keys = {_generate_api_key()[0] for _ in range(100)}
+        keys = {generate_api_key()[0] for _ in range(100)}
         assert len(keys) == 100
 
 
@@ -319,7 +320,8 @@ class TestApiKeys:
         db = AsyncMock()
         user = _make_user(role="admin")
         result_mock = MagicMock()
-        result_mock.rowcount = 0
+        # P-01: revoke is an ORM lookup now (one implementation), not a raw UPDATE.
+        result_mock.scalar_one_or_none.return_value = None
         db.execute.return_value = result_mock
 
         with pytest.raises(AppException) as exc_info:
@@ -333,12 +335,14 @@ class TestApiKeys:
         db.flush = AsyncMock()
         user = _make_user(role="admin")
 
-        result = await UserService.create_api_key(
-            db,
-            user["org_id"],
-            {"name": "My Key", "scopes": ["read", "write"]},
-            user,
-        )
+        # P-01: creation is audited; the mocked session cannot host the audit chain.
+        with patch("app.modules.users.api_keys.record_audit", AsyncMock()):
+            result = await UserService.create_api_key(
+                db,
+                user["org_id"],
+                {"name": "My Key", "scopes": ["read", "write"]},
+                user,
+            )
         assert "key" in result
         assert len(result["key"]) > 8
         assert result["name"] == "My Key"

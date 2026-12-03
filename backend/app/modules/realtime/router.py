@@ -98,8 +98,11 @@ async def _room_org_matches(db: AsyncSession, channel: WSChannel, room_id: str, 
 
 async def authorize_ws_room(websocket: WebSocket, channel: WSChannel, room_id: str, org_id: UUID) -> bool:
     """Check the caller's org owns the room; close with 1008 and return False if not."""
-    async with connection_db(websocket) as db:
-        allowed = await _room_org_matches(db, channel, room_id, org_id)
+    if channel in _ORG_ROOM_CHANNELS:
+        allowed = room_id == str(org_id)
+    else:
+        async with connection_db(websocket) as db:
+            allowed = await _room_org_matches(db, channel, room_id, org_id)
     if not allowed:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Room not found")
     return allowed

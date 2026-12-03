@@ -115,6 +115,13 @@ def _as_list(scopes: Any) -> list[str]:
     return [str(s) for s in scopes]
 
 
+def _aware(value: datetime | None) -> datetime | None:
+    """SQLite hands back naive datetimes; every timestamp here is UTC."""
+    if value is None or value.tzinfo is not None:
+        return value
+    return value.replace(tzinfo=UTC)
+
+
 def serialize(key: ApiKey) -> dict[str, Any]:
     """Metadata for listing. Never includes the secret."""
     scopes = normalise_scopes(_as_list(key.scopes))
@@ -124,9 +131,9 @@ def serialize(key: ApiKey) -> dict[str, Any]:
         "prefix": key.prefix,
         "scopes": scopes,
         "created_by": key.created_by,
-        "created_at": key.created_at,
-        "expires_at": key.expires_at,
-        "last_used_at": key.last_used_at,
+        "created_at": _aware(key.created_at),
+        "expires_at": _aware(key.expires_at),
+        "last_used_at": _aware(key.last_used_at),
         "is_active": bool(key.is_active) and key.deleted_at is None,
     }
 
@@ -270,18 +277,15 @@ async def authenticate_api_key(db: AsyncSession, raw_key: str) -> dict[str, Any]
     if not key.is_active or key.deleted_at is not None:
         raise ApiKeyAuthError("Invalid API key")
     now = datetime.now(UTC)
-    if key.expires_at is not None:
-        expires_at = key.expires_at if key.expires_at.tzinfo else key.expires_at.replace(tzinfo=UTC)
-        if expires_at <= now:
-            raise ApiKeyAuthError("API key has expired")
+    expires_at = _aware(key.expires_at)
+    if expires_at is not None and expires_at <= now:
+        raise ApiKeyAuthError("API key has expired")
     if owner_deleted_at is not None or not owner_active:
         raise ApiKeyAuthError("Account is inactive")
     if owner_org_id != key.org_id:
         raise ApiKeyAuthError("Invalid API key")
 
-    last = key.last_used_at
-    if last is not None and last.tzinfo is None:
-        last = last.replace(tzinfo=UTC)
+    last = _aware(key.last_used_at)
     if last is None or now - last >= _LAST_USED_RESOLUTION:
         key.last_used_at = now
         await db.flush()

@@ -12,7 +12,8 @@ import pytest
 from app.core.exceptions import AppException
 from app.core.security import hash_password
 from app.models.user import User
-from app.modules.users.service import UserService, _generate_api_key, _role_level
+from app.modules.users.api_keys import generate_api_key
+from app.modules.users.service import UserService, _role_level
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -557,7 +558,7 @@ class TestHelperFunctions:
         assert _role_level("unknown") == 0
 
     def test_generate_api_key(self):
-        key, prefix = _generate_api_key()
+        key, prefix, _hash = generate_api_key()  # P-01: one implementation, spf_ keys
         assert len(key) > 20
-        assert len(prefix) == 8
+        assert len(prefix) == 12 and prefix.startswith("spf_")
         assert key.startswith(prefix)
