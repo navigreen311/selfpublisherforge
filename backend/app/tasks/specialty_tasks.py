@@ -309,8 +309,8 @@ async def _export_book_async(
                 book = (
                     await db.execute(
                         select(ColoringBook).where(
-                            ColoringBook.id == book_id,
-                            ColoringBook.org_id == org_id,
+                            ColoringBook.id == UUID(str(book_id)),
+                            ColoringBook.org_id == UUID(str(org_id)),
                         )
                     )
                 ).scalar_one()
@@ -319,7 +319,7 @@ async def _export_book_async(
                     (
                         await db.execute(
                             select(ColoringBookPage)
-                            .where(ColoringBookPage.book_id == book_id)
+                            .where(ColoringBookPage.book_id == UUID(str(book_id)))
                             .order_by(ColoringBookPage.page_number.asc())
                         )
                     )
@@ -334,8 +334,8 @@ async def _export_book_async(
                 book = (
                     await db.execute(
                         select(PuzzleBook).where(
-                            PuzzleBook.id == book_id,
-                            PuzzleBook.org_id == org_id,
+                            PuzzleBook.id == UUID(str(book_id)),
+                            PuzzleBook.org_id == UUID(str(org_id)),
                         )
                     )
                 ).scalar_one()
@@ -343,7 +343,9 @@ async def _export_book_async(
                 puzzles = (
                     (
                         await db.execute(
-                            select(Puzzle).where(Puzzle.book_id == book_id).order_by(Puzzle.puzzle_number.asc())
+                            select(Puzzle)
+                            .where(Puzzle.book_id == UUID(str(book_id)))
+                            .order_by(Puzzle.puzzle_number.asc())
                         )
                     )
                     .scalars()
@@ -357,8 +359,8 @@ async def _export_book_async(
                 book = (
                     await db.execute(
                         select(ChildrensBook).where(
-                            ChildrensBook.id == book_id,
-                            ChildrensBook.org_id == org_id,
+                            ChildrensBook.id == UUID(str(book_id)),
+                            ChildrensBook.org_id == UUID(str(org_id)),
                         )
                     )
                 ).scalar_one()
@@ -499,7 +501,9 @@ async def _run_batch_quality_check_async(task, book_type: str, book_id: str, org
 
                 book = (
                     await db.execute(
-                        select(ColoringBook).where(ColoringBook.id == book_id, ColoringBook.org_id == org_id)
+                        select(ColoringBook).where(
+                            ColoringBook.id == UUID(str(book_id)), ColoringBook.org_id == UUID(str(org_id))
+                        )
                     )
                 ).scalar_one()
 
@@ -507,7 +511,7 @@ async def _run_batch_quality_check_async(task, book_type: str, book_id: str, org
                     (
                         await db.execute(
                             select(ColoringBookPage)
-                            .where(ColoringBookPage.book_id == book_id)
+                            .where(ColoringBookPage.book_id == UUID(str(book_id)))
                             .order_by(ColoringBookPage.page_number.asc())
                         )
                     )
@@ -555,13 +559,19 @@ async def _run_batch_quality_check_async(task, book_type: str, book_id: str, org
                 from app.modules.specialty.models.puzzles import Puzzle, PuzzleBook
 
                 book = (
-                    await db.execute(select(PuzzleBook).where(PuzzleBook.id == book_id, PuzzleBook.org_id == org_id))
+                    await db.execute(
+                        select(PuzzleBook).where(
+                            PuzzleBook.id == UUID(str(book_id)), PuzzleBook.org_id == UUID(str(org_id))
+                        )
+                    )
                 ).scalar_one()
 
                 puzzles = (
                     (
                         await db.execute(
-                            select(Puzzle).where(Puzzle.book_id == book_id).order_by(Puzzle.puzzle_number.asc())
+                            select(Puzzle)
+                            .where(Puzzle.book_id == UUID(str(book_id)))
+                            .order_by(Puzzle.puzzle_number.asc())
                         )
                     )
                     .scalars()
@@ -698,7 +708,11 @@ async def _generate_puzzle_batch_async(
     async with async_session() as db:
         try:
             (
-                await db.execute(select(PuzzleBook).where(PuzzleBook.id == book_id, PuzzleBook.org_id == org_id))
+                await db.execute(
+                    select(PuzzleBook).where(
+                        PuzzleBook.id == UUID(str(book_id)), PuzzleBook.org_id == UUID(str(org_id))
+                    )
+                )
             ).scalar_one()
 
             total = len(puzzle_configs)
@@ -876,7 +890,9 @@ async def _process_batch_factory_async(task, job_id: str, org_id: str):
         try:
             # Load job
             job = (
-                await db.execute(select(BatchJob).where(BatchJob.id == job_id, BatchJob.org_id == org_id))
+                await db.execute(
+                    select(BatchJob).where(BatchJob.id == UUID(str(job_id)), BatchJob.org_id == UUID(str(org_id)))
+                )
             ).scalar_one()
 
             if job.status in (BatchStatus.completed, BatchStatus.cancelled):
@@ -924,7 +940,9 @@ async def _process_batch_factory_async(task, job_id: str, org_id: str):
 
                 # Check for cancellation (re-read from DB)
                 refreshed = (
-                    await db.execute(select(BatchJob).where(BatchJob.id == job_id, BatchJob.org_id == org_id))
+                    await db.execute(
+                        select(BatchJob).where(BatchJob.id == UUID(str(job_id)), BatchJob.org_id == UUID(str(org_id)))
+                    )
                 ).scalar_one_or_none()
                 if refreshed and refreshed.status == BatchStatus.cancelled:
                     logger.info("Batch job %s was cancelled.", job_id)
@@ -994,7 +1012,11 @@ async def _process_batch_factory_async(task, job_id: str, org_id: str):
             try:
                 async with async_session() as db2:
                     fail_job = (
-                        await db2.execute(select(BatchJob).where(BatchJob.id == job_id, BatchJob.org_id == org_id))
+                        await db2.execute(
+                            select(BatchJob).where(
+                                BatchJob.id == UUID(str(job_id)), BatchJob.org_id == UUID(str(org_id))
+                            )
+                        )
                     ).scalar_one_or_none()
                     if fail_job:
                         fail_job.status = BatchStatus.failed

@@ -15,7 +15,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import AppException, NotFoundError
+from app.modules.specialty.models.enums import SERIES_BOOK_TYPES
 from app.modules.specialty.models.shared import BookBundle, BookSeries
 
 # ---------------------------------------------------------------------------
@@ -109,7 +110,9 @@ async def create_series(
     name:
         Human-readable series name (e.g. "Animal Coloring Adventures").
     book_type:
-        One of ``childrens``, ``coloring``, ``puzzle``.
+        A ``BookType`` value: a specialty type (``childrens``, ``coloring``,
+        ``puzzle``, ``comic``, ``cookbook``) or a trade type (``fiction``,
+        ``nonfiction``). Anything else is a 422.
     naming_format:
         Title template with placeholders, e.g.
         ``"{series_name} Vol. {volume} - {theme}"``.
@@ -117,6 +120,14 @@ async def create_series(
         Cover & spine branding settings.  Falls back to
         ``DEFAULT_BRANDING_CONFIG`` when ``None``.
     """
+    if book_type not in SERIES_BOOK_TYPES:
+        raise AppException(
+            status_code=422,
+            code="INVALID_BOOK_TYPE",
+            message=f"book_type must be one of: {', '.join(SERIES_BOOK_TYPES)}.",
+        )
+    if not name.strip():
+        raise AppException(status_code=422, code="INVALID_SERIES_NAME", message="A series needs a name.")
     config = branding_config or dict(DEFAULT_BRANDING_CONFIG)
 
     row = BookSeries(
