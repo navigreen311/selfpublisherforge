@@ -19,7 +19,6 @@ import respx
 
 from app.config import get_settings
 from app.core.tenant import tenant_bypass
-from app.modules.proof_orders.vendors import lulu
 
 FIXTURES = Path(__file__).parent / "fixtures" / "lulu"
 BASE = "https://api.sandbox.lulu.com"
@@ -45,6 +44,8 @@ def lulu_api(monkeypatch):
 
     The token route is pre-wired; tests add the routes they exercise.
     """
+    from app.modules.proof_orders.vendors import lulu
+
     monkeypatch.setattr(get_settings(), "PROOF_VENDOR", "lulu")
     monkeypatch.setenv("LULU_CLIENT_KEY", "test-client-key")
     monkeypatch.setenv("LULU_CLIENT_SECRET", "test-client-secret")
