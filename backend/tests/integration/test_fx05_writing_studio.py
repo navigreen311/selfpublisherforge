@@ -93,7 +93,9 @@ async def test_new_book_is_a_real_row_and_appears_in_the_list(client, db_session
 
 @pytest.mark.asyncio
 async def test_new_manuscript_modal_route_creates_a_book(client, org_a):
-    resp = await client.post("/api/v1/manuscripts", json={"title": "From The Modal", "type": "series"}, headers=org_a.headers)
+    resp = await client.post(
+        "/api/v1/manuscripts", json={"title": "From The Modal", "type": "series"}, headers=org_a.headers
+    )
     assert resp.status_code == 201, resp.text
     body = resp.json()
     assert body["metadata"]["type"] == "series"
@@ -266,7 +268,9 @@ async def test_chapter_readability_and_export_use_the_real_text(client, org_a):
     assert score.json()["word_count"] == 11
     assert score.json()["reading_level"] != "N/A"
 
-    exported = await client.post(f"/api/v1/manuscripts/{book['id']}/export", json={"format": "txt"}, headers=org_a.headers)
+    exported = await client.post(
+        f"/api/v1/manuscripts/{book['id']}/export", json={"format": "txt"}, headers=org_a.headers
+    )
     assert exported.status_code == 200, exported.text
     url = exported.json()["download_url"]
     assert url.startswith("data:text/plain;base64,")

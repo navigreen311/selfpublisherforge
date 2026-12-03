@@ -145,9 +145,8 @@ class TestManuscriptEndpoints:
 
     @pytest.mark.asyncio
     async def test_get_chapter_not_found(self, async_client):
-        from app.modules.ai_writing import service
-
         from app.core.exceptions import NotFoundError
+        from app.modules.ai_writing import service
 
         with patch.object(service, "get_chapter", new_callable=AsyncMock, side_effect=NotFoundError("Chapter")):
             resp = await async_client.get(f"/api/v1/books/{BOOK_ID}/manuscript/chapters/{uuid.uuid4()}")
@@ -201,9 +200,8 @@ class TestManuscriptEndpoints:
 
     @pytest.mark.asyncio
     async def test_update_chapter_not_found(self, async_client):
-        from app.modules.ai_writing import service
-
         from app.core.exceptions import NotFoundError
+        from app.modules.ai_writing import service
 
         with patch.object(service, "update_chapter", new_callable=AsyncMock, side_effect=NotFoundError("Chapter")):
             resp = await async_client.put(
