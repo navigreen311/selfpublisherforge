@@ -196,7 +196,7 @@ Prefix: `/api/v1/publishing`
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/publishing/listings` | List all book listings across platforms |
-| `POST` | `/publishing/listings/{listing_id}/sync` | Sync a listing with its platform |
+| `POST` | `/publishing/listings/{listing_id}/sync` | Queue a listing sync. No platform adapter is implemented, so this records the attempt and returns `sync_pending` — it does not contact the platform |
 
 ---
 

@@ -161,3 +161,39 @@ Modules declare **what** they need (task type, quality level, token budget) rath
 - **Cache invalidation complexity**: Determining when to invalidate cached responses (after prompt template changes, model version updates) requires careful cache key design and manual invalidation triggers. Stale cached responses could serve outdated outputs.
 - **Single orchestration bottleneck**: All AI requests flow through one service. A bug in the orchestration layer could disable AI features across all 10+ modules simultaneously. This is mitigated by comprehensive test coverage and the ability for modules to bypass the orchestration layer in emergency situations via direct SDK access (documented as an escape hatch, not standard practice).
 - **Model pricing drift**: The cost tracker relies on hardcoded pricing tables that must be updated when providers change their pricing. Stale pricing data would produce inaccurate cost reports. A periodic pricing verification task mitigates this but does not eliminate the risk entirely.
+
+---
+
+## Audit — 2026-09-13 (T-029b)
+
+Re-read against the code as built. This is the most accurate of the four ADRs:
+all four components exist and behave as described, with one real discrepancy.
+
+**Verified.** `backend/app/modules/llm_orchestration/` contains the provider
+abstraction (`providers/`), the model router (`router.py`,
+`router_config.py` with `TaskType`, `ModelID` and `ModelRoute`), the response
+cache (`cache.py`, `SemanticCache`) and the cost tracker
+(`cost_tracker.py`, `CostTracker`), plus a `QualityAssurance` layer the ADR
+does not mention.
+
+**Verified — the budget claim, which is the one worth checking.** *"If a
+request would exceed the budget, it is rejected with a clear error rather than
+silently degraded."* `LLMOrchestrator` checks `check_budget` **before**
+dispatching, on both the generate and stream paths, and returns
+`monthly_budget_exceeded` / `finish_reason="budget_exceeded"` rather than
+falling back to a cheaper model. The code does what the ADR says.
+
+**Drifted — usage is not stored where this ADR says it is.** The cost tracker
+section states the data *"is stored in a `llm_usage` table and exposed via the
+usage tracking module for billing, analytics, and cost optimization."* There is
+no `llm_usage` table: no model declares it and no migration creates it.
+`CostTracker.record_usage` appends to an in-process list and writes to **Redis**.
+
+That is a durability question, not a naming one. This ADR's siblings are
+explicit that Redis is the weaker store — ADR-003 lists *"Redis durability
+limitations"* as a negative consequence and says *"critical state is always
+persisted to PostgreSQL before events are published."* Per-request billing
+figures held in Redis and process memory do not meet that standard, and a
+worker restart loses the in-memory half. Any package that bills from this data,
+or reports on it, should treat the absence of `llm_usage` as work to do rather
+than a table to query.

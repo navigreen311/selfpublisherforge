@@ -109,3 +109,50 @@ The frontend WebSocket client (`frontend/src/lib/websocket.ts`) implements auto-
 - **Python-only task workers**: Celery workers must be Python processes. If a future module requires a non-Python worker (e.g., for GPU-accelerated processing), a separate task execution mechanism would be needed.
 - **Redis memory pressure**: Redis Streams and Celery broker queues consume Redis memory. High task volume or slow consumers could increase memory usage. This is monitored via redis-exporter metrics and mitigated by stream trimming (`MAXLEN`) and Celery's `task_default_queue` TTL settings.
 - **Eventual consistency**: Inter-module communication via events is inherently eventually consistent. Modules may briefly see stale state after an event is published but before it is processed. The API layer and frontend handle this by designing UIs that expect and display in-progress states.
+
+---
+
+## Audit — 2026-09-13 (T-029b)
+
+Re-read against the code as built. **Layer 1 is real. Layer 2 is not wired to
+anything.**
+
+**Verified — Layer 1 (Celery + Redis).** Tasks live in `backend/app/tasks/`,
+Celery Beat is configured (`app/tasks/__init__.py`, `CELERY_BEAT_SCHEDULE`),
+and Flower runs as a compose service. The reliability settings the ADR lists
+(`acks_late`, `max_retries`, retry backoff, a dead-letter module) are present.
+
+**Verified — supporting pieces.** `shared/types/events.py` exists.
+`backend/app/core/events.py` really does implement Redis Streams with `XADD`,
+`XREADGROUP`, `XACK`, consumer groups and dead-letter handling.
+`frontend/src/lib/websocket.ts` exists.
+
+**Intent recorded as decision — Layer 2 is dead code.**
+
+`app/core/events.py` is imported by **nothing in `app/`**. Its only importers
+in the entire repository are its own tests, `tests/unit/test_event_bus.py` and
+`tests/unit/test_event_publisher.py`. No module publishes a domain event; no
+consumer group is created outside a test. The "Decoupled modules" consequence
+the ADR claims — *"adding a new subscriber to an existing event requires no
+changes to the publisher"* — is not being realised, because there are no
+publishers.
+
+The worked example makes this concrete: it describes a `books` module
+publishing `book.created`. There is no `books` module. The model is `Project`
+and the module is `projects`, and neither emits anything.
+
+**The task inventory is wrong.** The ADR lists 16 task modules. Fifteen exist.
+**`ai_writing.py` does not exist** — not in `app/tasks/`, and there is no
+Celery task defined anywhere outside that directory. So manuscript generation,
+outline creation and editing passes are not background tasks, even though
+*"AI content generation (manuscripts, covers, outlines)... cannot block HTTP
+request/response cycles"* is the first motivating example in this ADR's own
+Context. The module the argument was built on is the one that was not built.
+
+Four task modules exist that the ADR does not list: `audiobook_tasks.py`,
+`mastering_tasks.py`, `specialty_tasks.py`, `scheduler.py`.
+
+**What this means.** Layer 1 should be read as an accepted, implemented
+decision. Layer 2 should be read as a design that was built as infrastructure
+and never adopted — a package that wants inter-module events has a working bus
+available and no precedent for using it, and should expect to be the first.
