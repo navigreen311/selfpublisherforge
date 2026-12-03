@@ -16,18 +16,29 @@ Events:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 
 from app.config import get_settings
-from app.core.security import decode_token
+from app.core.dependencies import authenticate_websocket
+from app.modules.realtime.router import authorize_ws_room
+from app.modules.realtime.schemas import WSChannel
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# How long one wait for a client frame lasts before Redis is polled again.
+_CLIENT_POLL_SECONDS = 0.1
+
+# NOTE: app.main mounts the realtime router first, and it serves the same path
+# (/api/v1/ws/audiobook/{project_id}), so requests reach realtime's handler.
+# This endpoint is kept authenticated and org-checked identically in case the
+# mount order changes.
 
 
 @router.websocket("/ws/audiobook/{project_id}")
@@ -36,21 +47,19 @@ async def audiobook_progress_ws(
     project_id: str,
     token: str | None = Query(default=None),
 ) -> None:
-    """Stream audiobook generation progress events via Redis pub/sub."""
-    # Authenticate
-    if not token:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Missing token")
+    """Stream audiobook generation progress events via Redis pub/sub.
+
+    Authenticated exactly like HTTP routes (``authenticate_websocket``), and
+    the project must belong to the caller's organization.
+    """
+    principal = await authenticate_websocket(websocket, token)
+    if principal is None:
         return
-    try:
-        payload = decode_token(token)
-        if not payload.get("sub"):
-            raise ValueError("Token missing subject")
-    except (ValueError, Exception) as exc:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=str(exc))
+    if not await authorize_ws_room(websocket, WSChannel.AUDIOBOOK, project_id, principal["org_id"]):
         return
 
     await websocket.accept()
-    logger.info("Audiobook WS connected: project=%s user=%s", project_id, payload.get("sub"))
+    logger.info("Audiobook WS connected: project=%s user=%s", project_id, principal["user_id"])
 
     # Subscribe to Redis pub/sub for this project
     import redis.asyncio as aioredis
@@ -70,9 +79,12 @@ async def audiobook_progress_ws(
                     data = data.decode("utf-8")
                 await websocket.send_text(data)
 
-            # Check for client messages (ping/disconnect)
-            with contextlib.suppress(Exception):
-                client_msg = await websocket.receive_text()
+            # Check for client messages (ping) without blocking the relay.
+            try:
+                client_msg = await asyncio.wait_for(websocket.receive_text(), timeout=_CLIENT_POLL_SECONDS)
+            except TimeoutError:
+                continue
+            with contextlib.suppress(ValueError, AttributeError):
                 cmd = json.loads(client_msg)
                 if cmd.get("type") == "ping":
                     await websocket.send_text(json.dumps({"type": "pong"}))

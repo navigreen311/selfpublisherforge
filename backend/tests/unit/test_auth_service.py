@@ -295,7 +295,13 @@ class TestMFA:
     @pytest.mark.asyncio
     async def test_disable_mfa(self, db_session):
         user = await _seed_user(db_session, email="dis@test.com", mfa=True)
-        await service.disable_mfa(db_session, user_id=user.id, password=VALID_PASSWORD)
+        # P-01: disabling MFA needs a current code as well as the password.
+        import time
+
+        from app.modules.auth.utils import _hotp
+
+        code = _hotp(user.mfa_secret, int(time.time()) // 30)
+        await service.disable_mfa(db_session, user_id=user.id, password=VALID_PASSWORD, code=code)
         from sqlalchemy import select
 
         result = await db_session.execute(select(User).where(User.id == user.id))
@@ -306,7 +312,7 @@ class TestMFA:
     async def test_disable_mfa_wrong_password(self, db_session):
         user = await _seed_user(db_session, email="diswp@test.com", mfa=True)
         with pytest.raises(AppException) as exc_info:
-            await service.disable_mfa(db_session, user_id=user.id, password="WrongP@ss1")
+            await service.disable_mfa(db_session, user_id=user.id, password="WrongP@ss1", code="000000")
         assert exc_info.value.code == "INVALID_PASSWORD"
 
 

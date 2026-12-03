@@ -287,7 +287,7 @@ describe("useAuth hook", () => {
     });
 
     expect(mockSetLoading).toHaveBeenCalledWith(true);
-    expect(mockApiGet).toHaveBeenCalledWith("/api/v1/auth/me");
+    expect(mockApiGet).toHaveBeenCalledWith("/api/v1/users/me");
     expect(mockSetUser).toHaveBeenCalledWith(fakeUser);
     expect(mockSetLoading).toHaveBeenCalledWith(false);
   });
@@ -319,72 +319,106 @@ describe("useAuth hook", () => {
     expect(mockSetLoading).toHaveBeenCalledWith(false);
   });
 
-  // 6. OAuth functions redirect correctly
-  it("loginWithGoogle redirects to the Google OAuth endpoint", () => {
-    const { result } = renderHook(() => useAuth());
+  // 6. OAuth (P-01). GET /auth/oauth/{provider} is a JSON endpoint: the hook
+  // fetches it, remembers the provider, and sends the browser to the
+  // provider's authorization URL. (It used to navigate to the JSON endpoint.)
+  describe("social sign-in", () => {
+    const assign = jest.fn();
+    const originalLocation = window.location;
 
-    act(() => {
-      result.current.loginWithGoogle();
+    beforeEach(() => {
+      assign.mockReset();
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { ...originalLocation, assign },
+      });
+      window.sessionStorage.clear();
     });
 
-    expect(window.location.href).toBe(
-      "http://localhost:8000/api/v1/auth/oauth/google"
-    );
-  });
-
-  it("loginWithGitHub redirects to the GitHub OAuth endpoint", () => {
-    const { result } = renderHook(() => useAuth());
-
-    act(() => {
-      result.current.loginWithGitHub();
+    afterEach(() => {
+      Object.defineProperty(window, "location", { configurable: true, value: originalLocation });
     });
 
-    expect(window.location.href).toBe(
-      "http://localhost:8000/api/v1/auth/oauth/github"
-    );
-  });
+    it.each([
+      ["google", "loginWithGoogle", "https://accounts.google.com/o/oauth2/v2/auth?state=s1"],
+      ["github", "loginWithGitHub", "https://github.com/login/oauth/authorize?state=s2"],
+    ] as const)("%s: fetches the authorization URL and navigates to the provider", async (provider, fn, url) => {
+      mockApiGet.mockResolvedValueOnce({ data: { authorization_url: url, provider } });
+      const { result } = renderHook(() => useAuth());
 
-  // handleOAuthCallback
-  it("handleOAuthCallback exchanges code for tokens and redirects", async () => {
-    mockApiPost.mockResolvedValueOnce({
-      data: {
-        tokens: {
-          access_token: "at-oauth",
-          refresh_token: "rt-oauth",
-          token_type: "bearer",
-          expires_in: 3600,
+      await act(async () => {
+        await result.current[fn]();
+      });
+
+      expect(mockApiGet).toHaveBeenCalledWith(`/api/v1/auth/oauth/${provider}`);
+      expect(assign).toHaveBeenCalledWith(url);
+      expect(window.sessionStorage.getItem("spf_oauth_provider")).toBe(provider);
+    });
+
+    it("surfaces a refused start (e.g. 503 when the state store is down) without navigating", async () => {
+      mockApiGet.mockRejectedValueOnce(new Error("Request failed with status code 503"));
+      const { result } = renderHook(() => useAuth());
+
+      await expect(result.current.loginWithGoogle()).rejects.toThrow("503");
+      expect(assign).not.toHaveBeenCalled();
+    });
+
+    it("handleOAuthCallback calls the GET callback with code and state", async () => {
+      window.sessionStorage.setItem("spf_oauth_provider", "google");
+      mockApiGet.mockResolvedValueOnce({
+        data: {
+          tokens: {
+            access_token: "at-oauth",
+            refresh_token: "rt-oauth",
+            token_type: "bearer",
+            expires_in: 3600,
+          },
+          user: fakeUser,
         },
-        user: fakeUser,
-      },
+      });
+
+      const { result } = renderHook(() => useAuth());
+
+      await act(async () => {
+        await result.current.handleOAuthCallback("google", "auth-code-123", "state-xyz");
+      });
+
+      expect(mockApiGet).toHaveBeenCalledWith("/api/v1/auth/oauth/google/callback", {
+        params: { code: "auth-code-123", state: "state-xyz" },
+      });
+      expect(mockApiPost).not.toHaveBeenCalled();
+      expect(mockSetTokens).toHaveBeenCalledWith("at-oauth", "rt-oauth");
+      expect(mockSetUser).toHaveBeenCalledWith(fakeUser);
+      expect(mockPush).toHaveBeenCalledWith("/dashboard");
+      expect(window.sessionStorage.getItem("spf_oauth_provider")).toBeNull();
     });
 
-    const { result } = renderHook(() => useAuth());
+    it("handleOAuthCallback sets loading false on error", async () => {
+      mockApiGet.mockRejectedValueOnce(new Error("OAuth failed"));
 
-    await act(async () => {
-      await result.current.handleOAuthCallback("google", "auth-code-123");
+      const { result } = renderHook(() => useAuth());
+
+      await expect(
+        act(async () => {
+          await result.current.handleOAuthCallback("github", "bad-code", "s");
+        })
+      ).rejects.toThrow("OAuth failed");
+
+      expect(mockSetLoading).toHaveBeenCalledWith(false);
     });
-
-    expect(mockApiPost).toHaveBeenCalledWith(
-      "/api/v1/auth/oauth/google/callback",
-      { code: "auth-code-123" }
-    );
-    expect(mockSetTokens).toHaveBeenCalledWith("at-oauth", "rt-oauth");
-    expect(mockSetUser).toHaveBeenCalledWith(fakeUser);
-    expect(mockPush).toHaveBeenCalledWith("/dashboard");
   });
 
-  it("handleOAuthCallback sets loading false on error", async () => {
-    mockApiPost.mockRejectedValueOnce(new Error("OAuth failed"));
-
+  it("login with an MFA account asks for the code instead of crashing", async () => {
+    mockApiPost.mockResolvedValueOnce({ data: { mfa_required: true, mfa_token: "t" } });
     const { result } = renderHook(() => useAuth());
 
     await expect(
       act(async () => {
-        await result.current.handleOAuthCallback("github", "bad-code");
+        await result.current.login({ email: "a@example.com", password: "pw" });
       })
-    ).rejects.toThrow("OAuth failed");
-
-    expect(mockSetLoading).toHaveBeenCalledWith(false);
+    ).rejects.toThrow("MFA code required");
+    expect(mockSetTokens).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
   });
 
   // Return shape
