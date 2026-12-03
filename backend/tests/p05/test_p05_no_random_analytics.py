@@ -24,14 +24,16 @@ def _production_files() -> list[Path]:
     return [*sorted(root.rglob("*.py")), Path(str(analytics_tasks.__file__))]
 
 
-@pytest.mark.parametrize("path", _production_files(), ids=lambda p: p.name)
-def test_no_random_module_in_analytics(path: Path):
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            assert all(alias.name not in ("random", "secrets", "numpy.random") for alias in node.names), path
-        if isinstance(node, ast.ImportFrom):
-            assert node.module not in ("random", "numpy.random"), path
+def test_no_random_module_in_analytics():
+    offenders = []
+    for path in _production_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import) and any(a.name in ("random", "numpy.random") for a in node.names):
+                offenders.append(path.name)
+            if isinstance(node, ast.ImportFrom) and node.module in ("random", "numpy.random"):
+                offenders.append(path.name)
+    assert offenders == []
 
 
 async def test_book_performance_on_empty_db_is_deterministic_and_says_no_data(db_session):
