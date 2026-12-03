@@ -34,6 +34,7 @@ from app.modules.specialty.models.enums import (
     ComicFormat,
     PanelType,
 )
+from app.modules.specialty.shared import image_gen, provenance
 
 logger = logging.getLogger(__name__)
 
@@ -59,21 +60,6 @@ async def _llm_generate(prompt: str, system_prompt: str = "", max_tokens: int = 
         task_type=TaskTypeEnum.LONG_FORM_WRITING,
         max_tokens=max_tokens,
     )
-
-
-async def _llm_generate_image(prompt: str) -> dict[str, str]:
-    """Refuse: no image-generation provider is wired into specialty books.
-
-    This used to ask the *text* LLM to "return a JSON object with
-    'image_url'", which can never yield a real image: with no provider it
-    returned an empty URL (stored and returned with a 200), and with a
-    provider it would return a made-up URL. It now fails loudly with a 503
-    until a real image provider is integrated here.
-    """
-    from app.modules.llm_orchestration.factory import ImageGenerationNotConfiguredError
-
-    logger.warning("Illustration requested but no image provider is integrated (prompt length=%d)", len(prompt))
-    raise ImageGenerationNotConfiguredError()
 
 
 # ---------------------------------------------------------------------------
@@ -741,6 +727,52 @@ async def update_panel(
     return _panel_to_dict(panel)
 
 
+async def generate_panel_art(
+    db: AsyncSession, org_id: UUID, comic_id: UUID, page_id: UUID, panel_id: UUID, art_prompt: str | None = None
+) -> dict[str, Any]:
+    """Generate a panel's art with the shared image provider and store it.
+
+    Uses *art_prompt* if given, else the panel's saved prompt or description.
+    503 (nothing saved) when no image provider or no storage is configured.
+    """
+    comic = await _get_comic_or_404(db, org_id, comic_id)
+    await _get_page_or_404(db, org_id, comic_id, page_id)
+    panel = await _get_panel_or_404(db, org_id, page_id, panel_id)
+
+    base = (art_prompt or panel.art_prompt or panel.description or "").strip()
+    if not base:
+        from app.core.exceptions import AppException
+
+        raise AppException(
+            status_code=422,
+            code="NO_ART_PROMPT",
+            message="The panel has no art prompt or description to generate from.",
+        )
+    style = getattr(comic.art_style, "value", comic.art_style)
+    full_prompt = f"{base}. {style} comic art style, single comic panel, no text or speech bubbles."
+
+    stored, image = await image_gen.generate_and_store(
+        db, org_id, f"comic/{comic_id}/pages/{page_id}/panels/{panel_id}/art", full_prompt, orientation="landscape"
+    )
+    panel.art_prompt = base
+    panel.art_url = stored.url
+    await provenance.create_provenance_record(
+        db,
+        org_id,
+        "comic",
+        comic_id,
+        page_id,
+        "illustration",
+        image.model,
+        full_prompt,
+        None,
+        {"panel_id": str(panel_id)},
+    )
+    await db.flush()
+    await db.refresh(panel)
+    return {"panel_id": str(panel_id), "status": "generated", "asset_id": str(stored.asset_id), **_panel_to_dict(panel)}
+
+
 async def delete_panel(db: AsyncSession, org_id: UUID, page_id: UUID, panel_id: UUID) -> bool:
     """Delete a panel."""
     panel = await _get_panel_or_404(db, org_id, page_id, panel_id)
@@ -1206,10 +1238,21 @@ async def generate_character_references(
     views = ["front view", "side view", "action pose", "emotional close-up"]
     reference_urls: list[str] = []
 
-    for view in views:
-        prompt = f"{base_desc}, {view}, {style} comic art style, " f"character reference sheet, white background"
-        result = await _llm_generate_image(prompt)
-        reference_urls.append(result.get("image_url", ""))
+    # Generate and store all views before touching the row, so a failure
+    # part-way (503 from the provider or storage) keeps the old references.
+    for index, view in enumerate(views):
+        prompt = f"{base_desc}, {view}, {style} comic art style, character reference sheet, white background"
+        stored, image = await image_gen.generate_and_store(
+            db,
+            org_id,
+            f"comic/{comic_id}/characters/{char_id}/reference-{index}",
+            prompt,
+            metadata={"view": view},
+        )
+        reference_urls.append(stored.url)
+        await provenance.create_provenance_record(
+            db, org_id, "comic", comic_id, None, "reference_image", image.model, prompt, None, {"view": view}
+        )
 
     char.reference_images = reference_urls
     await db.flush()
