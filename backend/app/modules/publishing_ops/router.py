@@ -105,7 +105,7 @@ async def delete_account(
     current_user: dict = Depends(get_current_user),
 ):
     """Disconnect (remove) a publishing account."""
-    deleted = await service.delete_account(db, account_id)
+    deleted = await service.delete_account(db, account_id, current_user["org_id"])
     if not deleted:
         raise HTTPException(status_code=404, detail="Account not found")
     return
@@ -258,7 +258,7 @@ async def get_metadata(
     current_user: dict = Depends(get_current_user),
 ):
     """Retrieve metadata for a specific book."""
-    meta = await service.get_metadata(db, book_id)
+    meta = await service.get_metadata(db, book_id, current_user["org_id"])
     if meta is None:
         raise HTTPException(status_code=404, detail="Metadata not found for this book")
     return meta
@@ -277,7 +277,7 @@ async def update_metadata(
     current_user: dict = Depends(get_current_user),
 ):
     """Create or update metadata for a specific book."""
-    return await service.update_metadata(db, book_id, data)
+    return await service.update_metadata(db, book_id, current_user["org_id"], data)
 
 
 # ---------- Listings ----------
@@ -310,7 +310,11 @@ async def sync_listing(
     current_user: dict = Depends(get_current_user),
 ):
     """Trigger a sync for a specific listing with its platform."""
-    return await service.sync_listing(db, listing_id)
+    result = await service.sync_listing(db, listing_id, current_user["org_id"])
+    if result.status == "not_found":
+        # Missing and other-org listings look the same: 404, no existence leak.
+        raise HTTPException(status_code=404, detail="Listing not found")
+    return result
 
 
 # ---------- Pricing ----------
@@ -328,7 +332,7 @@ async def get_pricing(
     current_user: dict = Depends(get_current_user),
 ):
     """Retrieve pricing info and estimated royalties for a book."""
-    pricing = await service.get_pricing(db, book_id)
+    pricing = await service.get_pricing(db, book_id, current_user["org_id"])
     if pricing is None:
         raise HTTPException(status_code=404, detail="Book not found")
     return pricing
@@ -347,7 +351,7 @@ async def update_pricing(
     current_user: dict = Depends(get_current_user),
 ):
     """Update pricing info for a book."""
-    return await service.update_pricing(db, book_id, body)
+    return await service.update_pricing(db, book_id, current_user["org_id"], body)
 
 
 @router.post(

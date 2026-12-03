@@ -74,6 +74,9 @@ def _authenticate_ws(token: str | None) -> dict[str, Any]:
 # Generic handler
 # ---------------------------------------------------------------------------
 
+# Channels whose room id *is* an org id (see events.py: room_id = str(org_id)).
+_ORG_ROOM_CHANNELS = frozenset({WSChannel.AGENTS, WSChannel.ANALYTICS})
+
 
 async def _ws_handler(
     websocket: WebSocket,
@@ -87,6 +90,12 @@ async def _ws_handler(
         user = _authenticate_ws(token)
     except ValueError as exc:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=str(exc))
+        return
+
+    # Org-keyed rooms belong to one tenant: only that org's users may join.
+    # The reason is deliberately the same for "wrong org" and "no such org".
+    if channel in _ORG_ROOM_CHANNELS and room_id != str(user.get("org_id") or ""):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Room not found")
         return
 
     # Connect

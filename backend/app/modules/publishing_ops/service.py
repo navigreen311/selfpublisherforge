@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.project import Book
+from app.models.project import Book, Project
 from app.models.publishing import (
     Listing as ListingModel,
 )
@@ -75,6 +75,26 @@ logger = logging.getLogger(__name__)
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+async def _get_org_book(db: AsyncSession, book_id: uuid.UUID, org_id: uuid.UUID) -> Book | None:
+    """Return the book only if it belongs to ``org_id`` (via its project).
+
+    ``Book`` has no ``org_id`` column of its own; ownership is the parent
+    ``Project.org_id``. A book in another organisation is reported exactly like
+    a missing one, so callers 404 without revealing that the id exists.
+    """
+    stmt = (
+        select(Book)
+        .join(Project, Book.project_id == Project.id)
+        .where(
+            Book.id == book_id,
+            Project.org_id == org_id,
+            Book.deleted_at.is_(None),
+        )
+    )
+    result = await db.execute(stmt)
+    return result.scalar_one_or_none()
 
 
 # ---------------------------------------------------------------------------
@@ -146,10 +166,15 @@ async def create_account(
     )
 
 
-async def delete_account(db: AsyncSession, account_id: uuid.UUID) -> bool:
-    """Disconnect (soft-delete) a publishing account."""
+async def delete_account(db: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> bool:
+    """Disconnect (soft-delete) a publishing account owned by ``org_id``.
+
+    Returns False for a missing account *and* for another organisation's
+    account, so the router answers 404 in both cases.
+    """
     stmt = select(PublishingAccountModel).where(
         PublishingAccountModel.id == account_id,
+        PublishingAccountModel.org_id == org_id,
         PublishingAccountModel.deleted_at.is_(None),
     )
     result = await db.execute(stmt)
@@ -461,11 +486,9 @@ async def create_template(
 # ---------------------------------------------------------------------------
 
 
-async def get_metadata(db: AsyncSession, book_id: uuid.UUID) -> BookMetadata | None:
+async def get_metadata(db: AsyncSession, book_id: uuid.UUID, org_id: uuid.UUID) -> BookMetadata | None:
     """Retrieve metadata for a book from the Book model's JSONB metadata_ column."""
-    stmt = select(Book).where(Book.id == book_id, Book.deleted_at.is_(None))
-    result = await db.execute(stmt)
-    book = result.scalar_one_or_none()
+    book = await _get_org_book(db, book_id, org_id)
     if book is None:
         return None
 
@@ -495,12 +518,11 @@ async def get_metadata(db: AsyncSession, book_id: uuid.UUID) -> BookMetadata | N
 async def update_metadata(
     db: AsyncSession,
     book_id: uuid.UUID,
+    org_id: uuid.UUID,
     data: BookMetadataUpdate,
 ) -> BookMetadata:
     """Create or update metadata for a book via the Book model's JSONB column."""
-    stmt = select(Book).where(Book.id == book_id, Book.deleted_at.is_(None))
-    result = await db.execute(stmt)
-    book = result.scalar_one_or_none()
+    book = await _get_org_book(db, book_id, org_id)
 
     if book is None:
         # If no book found, raise — the router should handle 404
@@ -508,7 +530,9 @@ async def update_metadata(
 
         raise HTTPException(status_code=404, detail="Book not found")
 
-    existing_meta = book.metadata_ or {}
+    # Copy: mutating the loaded dict in place and assigning it back is not a
+    # change SQLAlchemy can see, so the JSON column would never be written.
+    existing_meta = dict(book.metadata_ or {})
     update_dict = data.model_dump(exclude_unset=True)
 
     # Serialize nested Pydantic models (e.g. PricingInfo) to dicts
@@ -615,7 +639,7 @@ async def list_listings(db: AsyncSession, org_id: uuid.UUID) -> list[ListingDeta
     return listings
 
 
-async def sync_listing(db: AsyncSession, listing_id: uuid.UUID) -> ListingSyncResponse:
+async def sync_listing(db: AsyncSession, listing_id: uuid.UUID, org_id: uuid.UUID) -> ListingSyncResponse:
     """Queue a Celery task to sync a listing with its external platform.
 
     Looks up the listing to determine its platform, then dispatches the
@@ -623,9 +647,16 @@ async def sync_listing(db: AsyncSession, listing_id: uuid.UUID) -> ListingSyncRe
     listing is still marked with an updated ``last_synced`` timestamp
     and the caller receives a degraded but functional response.
     """
-    stmt = select(ListingModel).where(
-        ListingModel.id == listing_id,
-        ListingModel.deleted_at.is_(None),
+    # Listing has no org_id column; ownership is the publishing account's org.
+    stmt = (
+        select(ListingModel)
+        .join(PublishingAccountModel, ListingModel.publishing_account_id == PublishingAccountModel.id)
+        .where(
+            ListingModel.id == listing_id,
+            PublishingAccountModel.org_id == org_id,
+            PublishingAccountModel.deleted_at.is_(None),
+            ListingModel.deleted_at.is_(None),
+        )
     )
     result = await db.execute(stmt)
     listing = result.scalar_one_or_none()
@@ -714,11 +745,9 @@ def _calculate_royalty(
     return round(price * 0.50, 2), None
 
 
-async def get_pricing(db: AsyncSession, book_id: uuid.UUID) -> PricingResponse | None:
+async def get_pricing(db: AsyncSession, book_id: uuid.UUID, org_id: uuid.UUID) -> PricingResponse | None:
     """Retrieve pricing info for a book from the JSONB metadata_ column."""
-    stmt = select(Book).where(Book.id == book_id, Book.deleted_at.is_(None))
-    result = await db.execute(stmt)
-    book = result.scalar_one_or_none()
+    book = await _get_org_book(db, book_id, org_id)
     if book is None:
         return None
 
@@ -757,20 +786,20 @@ async def get_pricing(db: AsyncSession, book_id: uuid.UUID) -> PricingResponse |
 async def update_pricing(
     db: AsyncSession,
     book_id: uuid.UUID,
+    org_id: uuid.UUID,
     data: UpdatePricingRequest,
 ) -> PricingResponse:
     """Update pricing info for a book in the JSONB metadata_ column."""
-    stmt = select(Book).where(Book.id == book_id, Book.deleted_at.is_(None))
-    result = await db.execute(stmt)
-    book = result.scalar_one_or_none()
+    book = await _get_org_book(db, book_id, org_id)
 
     if book is None:
         from fastapi import HTTPException
 
         raise HTTPException(status_code=404, detail="Book not found")
 
-    existing_meta = book.metadata_ or {}
-    existing_pricing = existing_meta.get("pricing", {})
+    # Copies, for the same reason as in update_metadata.
+    existing_meta = dict(book.metadata_ or {})
+    existing_pricing = dict(existing_meta.get("pricing") or {})
 
     update_dict = data.model_dump(exclude_unset=True)
     existing_pricing.update(update_dict)
@@ -780,7 +809,7 @@ async def update_pricing(
     await db.flush()
     await db.refresh(book)
 
-    return await get_pricing(db, book_id)  # type: ignore[return-value]
+    return await get_pricing(db, book_id, org_id)  # type: ignore[return-value]
 
 
 def calculate_royalty(data: RoyaltyCalcRequest) -> RoyaltyCalcResponse:

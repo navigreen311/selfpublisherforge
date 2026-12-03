@@ -51,6 +51,7 @@ from tests.conftest import populate_server_defaults
 # ---------------------------------------------------------------------------
 
 _NOW = datetime(2025, 6, 15, 12, 0, 0, tzinfo=UTC)
+ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")  # FX-02: by-id lookups now take the caller org
 
 
 def _make_db() -> AsyncMock:
@@ -342,7 +343,7 @@ class TestCreateAccount:
 
 
 class TestDeleteAccount:
-    """Tests for delete_account(db, account_id)."""
+    """Tests for delete_account(db, account_id, org_id)."""
 
     @pytest.mark.asyncio
     async def test_soft_deletes_existing_account(self):
@@ -352,7 +353,7 @@ class TestDeleteAccount:
         row.deleted_at = None  # not yet deleted
         db.execute.return_value = _make_scalars_result([row])
 
-        result = await delete_account(db, account_id)
+        result = await delete_account(db, account_id, ORG_ID)
 
         assert result is True
         # The service should have set deleted_at on the row
@@ -367,7 +368,7 @@ class TestDeleteAccount:
         result_mock.scalar_one_or_none.return_value = None
         db.execute.return_value = result_mock
 
-        result = await delete_account(db, uuid.uuid4())
+        result = await delete_account(db, uuid.uuid4(), ORG_ID)
 
         assert result is False
         db.flush.assert_not_awaited()
@@ -382,7 +383,7 @@ class TestDeleteAccount:
         result_mock.scalar_one_or_none.return_value = None
         db.execute.return_value = result_mock
 
-        result = await delete_account(db, uuid.uuid4())
+        result = await delete_account(db, uuid.uuid4(), ORG_ID)
 
         assert result is False
 
@@ -714,7 +715,7 @@ class TestCreateTemplate:
 
 
 class TestGetMetadata:
-    """Tests for get_metadata(db, book_id)."""
+    """Tests for get_metadata(db, book_id, org_id)."""
 
     @pytest.mark.asyncio
     async def test_returns_none_when_book_not_found(self):
@@ -723,7 +724,7 @@ class TestGetMetadata:
         result_mock.scalar_one_or_none.return_value = None
         db.execute.return_value = result_mock
 
-        result = await get_metadata(db, uuid.uuid4())
+        result = await get_metadata(db, uuid.uuid4(), ORG_ID)
 
         assert result is None
 
@@ -751,7 +752,7 @@ class TestGetMetadata:
         result_mock.scalar_one_or_none.return_value = book
         db.execute.return_value = result_mock
 
-        result = await get_metadata(db, book_id)
+        result = await get_metadata(db, book_id, ORG_ID)
 
         assert isinstance(result, BookMetadata)
         assert result.book_id == book_id
@@ -771,7 +772,7 @@ class TestGetMetadata:
         result_mock.scalar_one_or_none.return_value = book
         db.execute.return_value = result_mock
 
-        result = await get_metadata(db, book_id)
+        result = await get_metadata(db, book_id, ORG_ID)
 
         assert result is not None
         assert result.title == "Bare Book"
@@ -797,7 +798,7 @@ class TestGetMetadata:
         result_mock.scalar_one_or_none.return_value = book
         db.execute.return_value = result_mock
 
-        result = await get_metadata(db, book_id)
+        result = await get_metadata(db, book_id, ORG_ID)
 
         assert result.pricing.currency == "GBP"
         assert result.pricing.list_price == 12.99
@@ -805,7 +806,7 @@ class TestGetMetadata:
 
 
 class TestUpdateMetadata:
-    """Tests for update_metadata(db, book_id, data)."""
+    """Tests for update_metadata(db, book_id, org_id, data)."""
 
     @pytest.mark.asyncio
     async def test_raises_404_when_book_not_found(self):
@@ -819,7 +820,7 @@ class TestUpdateMetadata:
         data = BookMetadataUpdate(title="Updated Title")
 
         with pytest.raises(HTTPException) as exc_info:
-            await update_metadata(db, uuid.uuid4(), data)
+            await update_metadata(db, uuid.uuid4(), ORG_ID, data)
 
         assert exc_info.value.status_code == 404
 
@@ -839,7 +840,7 @@ class TestUpdateMetadata:
 
         data = BookMetadataUpdate(description="New description")
 
-        result = await update_metadata(db, book_id, data)
+        result = await update_metadata(db, book_id, ORG_ID, data)
 
         assert isinstance(result, BookMetadata)
         # Original title should be preserved
@@ -871,7 +872,7 @@ class TestUpdateMetadata:
             asin="B0NEWASIN",
         )
 
-        await update_metadata(db, book_id, data)
+        await update_metadata(db, book_id, ORG_ID, data)
 
         assert book.title == "New Title"
         assert book.isbn == "978-1-234567-89-0"
@@ -893,7 +894,7 @@ class TestUpdateMetadata:
             authors=["Author A"],
         )
 
-        result = await update_metadata(db, book_id, data)
+        result = await update_metadata(db, book_id, ORG_ID, data)
 
         assert result.title == "New Title"
         assert book.metadata_ is not None
@@ -917,7 +918,7 @@ class TestUpdateMetadata:
             pricing=PricingInfo(currency="EUR", list_price=14.99, sale_price=9.99),
         )
 
-        result = await update_metadata(db, book_id, data)
+        result = await update_metadata(db, book_id, ORG_ID, data)
 
         # The pricing should be stored as a dict in metadata_
         stored_pricing = book.metadata_["pricing"]
@@ -993,7 +994,7 @@ class TestListListings:
 
 
 class TestSyncListing:
-    """Tests for sync_listing(db, listing_id).
+    """Tests for sync_listing(db, listing_id, org_id).
 
     The service dispatches a Celery task for listing sync.  When the
     broker is unreachable, it falls back to inline sync.  We mock the
@@ -1012,7 +1013,7 @@ class TestSyncListing:
         result_mock.scalar_one_or_none.return_value = row
         db.execute.return_value = result_mock
 
-        result = await sync_listing(db, listing_id)
+        result = await sync_listing(db, listing_id, ORG_ID)
 
         assert isinstance(result, ListingSyncResponse)
         assert result.listing_id == listing_id
@@ -1030,7 +1031,7 @@ class TestSyncListing:
         result_mock.scalar_one_or_none.return_value = row
         db.execute.return_value = result_mock
 
-        await sync_listing(db, listing_id)
+        await sync_listing(db, listing_id, ORG_ID)
 
         # The fallback path should update last_synced and status
         assert row.last_synced is not None
@@ -1049,7 +1050,7 @@ class TestSyncListing:
         result_mock.scalar_one_or_none.return_value = None
         db.execute.return_value = result_mock
 
-        result = await sync_listing(db, listing_id)
+        result = await sync_listing(db, listing_id, ORG_ID)
 
         assert isinstance(result, ListingSyncResponse)
         assert result.listing_id == listing_id

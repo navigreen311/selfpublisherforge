@@ -61,11 +61,18 @@ async def get_stages(db: AsyncSession, pipeline_id: uuid.UUID) -> list[PipelineS
 async def update_stage(
     db: AsyncSession,
     stage_id: uuid.UUID,
+    *,
+    pipeline_id: uuid.UUID,
     **kwargs,
 ) -> PipelineStage | None:
-    """Update stage properties."""
+    """Update stage properties.
+
+    ``pipeline_id`` is the (already org-verified) pipeline from the URL; a
+    stage of any other pipeline, including another org's, is not found.
+    """
     stmt = select(PipelineStage).where(
         PipelineStage.id == stage_id,
+        PipelineStage.pipeline_id == pipeline_id,
         PipelineStage.deleted_at.is_(None),
     )
     result = await db.execute(stmt)
@@ -82,14 +89,15 @@ async def update_stage(
     return stage
 
 
-async def delete_stage(db: AsyncSession, stage_id: uuid.UUID) -> bool:
-    """Soft delete a stage. Tasks in this stage get stage_id set to NULL."""
+async def delete_stage(db: AsyncSession, stage_id: uuid.UUID, *, pipeline_id: uuid.UUID) -> bool:
+    """Soft delete a stage of ``pipeline_id``. Tasks in it get stage_id set to NULL."""
     from datetime import UTC, datetime
 
     from app.modules.production_pipeline.models import PipelineTask
 
     stmt = select(PipelineStage).where(
         PipelineStage.id == stage_id,
+        PipelineStage.pipeline_id == pipeline_id,
         PipelineStage.deleted_at.is_(None),
     )
     result = await db.execute(stmt)

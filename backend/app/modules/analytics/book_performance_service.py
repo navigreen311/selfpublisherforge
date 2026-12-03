@@ -41,6 +41,7 @@ async def get_book_performance(
             select(BSRTracking)
             .where(
                 and_(
+                    BSRTracking.org_id == org_id,
                     BSRTracking.book_id == book_id,
                     BSRTracking.recorded_at >= start_date,
                 )

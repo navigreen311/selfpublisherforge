@@ -3,7 +3,27 @@
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.advertising.models import AdSearchTerm, KeywordBid
+from app.modules.advertising.models import AdSearchTerm, Campaign, KeywordBid
+
+
+async def campaign_belongs_to_org(db: AsyncSession, campaign_id, org_id) -> bool:
+    """True only if the (live) campaign exists *and* belongs to ``org_id``.
+
+    Search terms, daily metrics and keyword bids have no org_id column of their
+    own; they are scoped through their parent campaign. Callers must check this
+    before touching a campaign's children and answer 404 when it is False, so a
+    campaign in another organisation looks the same as a missing one.
+    """
+    result = await db.execute(
+        select(Campaign.id).where(
+            and_(
+                Campaign.id == campaign_id,
+                Campaign.org_id == org_id,
+                Campaign.deleted_at.is_(None),
+            )
+        )
+    )
+    return result.scalar_one_or_none() is not None
 
 
 async def get_search_terms(db: AsyncSession, campaign_id, limit: int = 50) -> list:

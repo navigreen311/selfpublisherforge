@@ -40,6 +40,50 @@ def _run_async(coro):
         loop.close()
 
 
+# ---------------------------------------------------------------------------
+# Enqueue / revoke (emergency stop support)
+# ---------------------------------------------------------------------------
+
+
+def revoke_celery_tasks(celery_task_ids: list[str]) -> None:
+    """Revoke queued agent messages without terminating running ones.
+
+    ``terminate=False`` discards messages that have not started. Running
+    work is stopped cooperatively instead: the runners re-read the row and
+    the org kill switch between steps (``agent_system.cancellation``).
+    """
+    if celery_task_ids:
+        celery_app.control.revoke(celery_task_ids, terminate=False)
+
+
+async def enqueue_agent_task(db: Any, task: Any, user_role: str = "viewer") -> str:
+    """Queue an AgentTask for the worker under a known Celery task id.
+
+    The id is stored on the row first so the emergency stop can revoke the
+    message. Refuses (EmergencyStopActive) while the org is stopped.
+    """
+    from app.modules.agent_system.cancellation import celery_task_id_for_task, ensure_org_not_stopped
+
+    await ensure_org_not_stopped(db, task.org_id)
+    celery_id = celery_task_id_for_task(task.id)
+    task.celery_task_id = celery_id
+    await db.flush()
+    execute_agent_task.apply_async(args=[str(task.id), user_role], task_id=celery_id)
+    return celery_id
+
+
+async def enqueue_agent_workflow(db: Any, workflow: Any, user_role: str = "viewer") -> str:
+    """Queue an AgentWorkflow for the worker under a known Celery task id."""
+    from app.modules.agent_system.cancellation import celery_task_id_for_workflow, ensure_org_not_stopped
+
+    await ensure_org_not_stopped(db, workflow.org_id)
+    celery_id = celery_task_id_for_workflow(workflow.id)
+    workflow.celery_task_id = celery_id
+    await db.flush()
+    execute_agent_workflow.apply_async(args=[str(workflow.id), user_role], task_id=celery_id)
+    return celery_id
+
+
 @celery_app.task(
     name="agent_system.execute_task",
     bind=True,
@@ -65,6 +109,7 @@ def execute_agent_task(self, task_id: str, user_role: str = "viewer") -> dict[st
 async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, Any]:
     from sqlalchemy import select
 
+    from app.modules.agent_system.cancellation import cancel_task_if_active, is_org_stopped
     from app.modules.agent_system.executor import TaskExecutor
     from app.modules.agent_system.models import AgentTask, TaskStatus
 
@@ -81,6 +126,15 @@ async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, A
                     "task_id": task_id,
                     "status": task.status.value,
                     "error": f"Task is not in executable state: {task.status.value}",
+                }
+
+            if await is_org_stopped(db, task.org_id):
+                await cancel_task_if_active(db, task)
+                await db.commit()
+                return {
+                    "task_id": task_id,
+                    "status": task.status.value,
+                    "error": "Emergency stop is active for this organization",
                 }
 
             executor = TaskExecutor(db)
@@ -158,6 +212,7 @@ async def _execute_agent_workflow_async(
 ) -> dict[str, Any]:
     from sqlalchemy import select
 
+    from app.modules.agent_system.cancellation import cancel_workflow_if_active, is_org_stopped
     from app.modules.agent_system.models import AgentWorkflow, WorkflowStatus
     from app.modules.agent_system.workflow_engine import WorkflowEngine
 
@@ -171,6 +226,15 @@ async def _execute_agent_workflow_async(
                     "workflow_id": workflow_id,
                     "status": "not_found",
                     "error": "Workflow not found",
+                }
+
+            if await is_org_stopped(db, workflow.org_id):
+                await cancel_workflow_if_active(db, workflow)
+                await db.commit()
+                return {
+                    "workflow_id": workflow_id,
+                    "status": workflow.status.value,
+                    "error": "Emergency stop is active for this organization",
                 }
 
             engine = WorkflowEngine(db)

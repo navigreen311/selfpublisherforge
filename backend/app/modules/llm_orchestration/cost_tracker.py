@@ -38,16 +38,16 @@ class ModelPricing:
 
 MODEL_PRICING: dict[str, ModelPricing] = {
     ModelID.CLAUDE_OPUS.value: ModelPricing(
-        input_cost_per_1k=0.015,
-        output_cost_per_1k=0.075,
+        input_cost_per_1k=0.004,
+        output_cost_per_1k=0.020,
     ),
     ModelID.CLAUDE_SONNET.value: ModelPricing(
-        input_cost_per_1k=0.003,
-        output_cost_per_1k=0.015,
+        input_cost_per_1k=0.002,
+        output_cost_per_1k=0.010,
     ),
     ModelID.CLAUDE_HAIKU.value: ModelPricing(
-        input_cost_per_1k=0.001,
-        output_cost_per_1k=0.005,
+        input_cost_per_1k=0.0001,
+        output_cost_per_1k=0.0005,
     ),
     ModelID.GPT_4.value: ModelPricing(
         input_cost_per_1k=0.005,
@@ -56,6 +56,20 @@ MODEL_PRICING: dict[str, ModelPricing] = {
     ModelID.GPT_4_MINI.value: ModelPricing(
         input_cost_per_1k=0.00015,
         output_cost_per_1k=0.0006,
+    ),
+    # Previous-generation dated IDs: kept so usage records and agent configs
+    # that still carry them are priced instead of costing $0.
+    "claude-opus-4-20250514": ModelPricing(
+        input_cost_per_1k=0.015,
+        output_cost_per_1k=0.075,
+    ),
+    "claude-sonnet-4-5-20250929": ModelPricing(
+        input_cost_per_1k=0.003,
+        output_cost_per_1k=0.015,
+    ),
+    "claude-haiku-3-5-20241022": ModelPricing(
+        input_cost_per_1k=0.001,
+        output_cost_per_1k=0.005,
     ),
 }
 

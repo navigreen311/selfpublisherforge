@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.modules.agent_system.audit import record_audit
+from app.modules.agent_system.cancellation import ensure_org_not_stopped
 from app.modules.agent_system.executor import TaskExecutor
 from app.modules.agent_system.models import (
     Agent,
@@ -185,7 +186,11 @@ async def create_task(
     created_by: uuid.UUID,
     ip_address: str | None = None,
 ) -> AgentTask:
-    """Create a new agent task."""
+    """Create a new agent task.
+
+    Refused with 409 (EmergencyStopActive) while the org's emergency stop is on.
+    """
+    await ensure_org_not_stopped(db, org_id)
     task = AgentTask(
         org_id=org_id,
         agent_id=payload.agent_id,
@@ -421,7 +426,11 @@ async def create_workflow(
     created_by: uuid.UUID,
     ip_address: str | None = None,
 ) -> AgentWorkflow:
-    """Create a new multi-step workflow."""
+    """Create a new multi-step workflow.
+
+    Refused with 409 (EmergencyStopActive) while the org's emergency stop is on.
+    """
+    await ensure_org_not_stopped(db, org_id)
     steps_data = []
     for step in payload.steps:
         step_dict = step.model_dump()

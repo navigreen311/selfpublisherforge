@@ -16,7 +16,7 @@ import statistics
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -391,8 +391,10 @@ class MarketIntelligenceService:
     ) -> list[MarketSnapshot]:
         """Return recent market snapshots from the database.
 
-        When org_id is provided the query is scoped to that tenant.
-        If no snapshots exist yet, returns an empty list.
+        When org_id is provided the query returns that tenant's snapshots plus
+        the shared ones (``org_id IS NULL``, written by the daily snapshot
+        task), never another tenant's. If no snapshots exist yet, returns an
+        empty list.
         """
         query = (
             select(MarketSnapshotDB)
@@ -401,7 +403,7 @@ class MarketIntelligenceService:
             .limit(limit)
         )
         if org_id is not None:
-            query = query.where(MarketSnapshotDB.org_id == org_id)
+            query = query.where(or_(MarketSnapshotDB.org_id == org_id, MarketSnapshotDB.org_id.is_(None)))
         if category_id:
             # Find MarketCategory by amazon_node_id, then filter snapshots
             cat_query = select(MarketCategory).where(
@@ -409,9 +411,9 @@ class MarketIntelligenceService:
                 MarketCategory.deleted_at.is_(None),
             )
             if org_id is not None:
-                cat_query = cat_query.where(MarketCategory.org_id == org_id)
-            cat_result = await db.execute(cat_query)
-            cat_obj = cat_result.scalar_one_or_none()
+                cat_query = cat_query.where(or_(MarketCategory.org_id == org_id, MarketCategory.org_id.is_(None)))
+            cat_result = await db.execute(cat_query.limit(1))
+            cat_obj = cat_result.scalars().first()
             if cat_obj:
                 query = query.where(MarketSnapshotDB.category_id == cat_obj.id)
             else:

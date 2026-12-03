@@ -518,7 +518,7 @@ class TestDeleteListing:
 
     @pytest.mark.asyncio
     async def test_sync_deleted_listing_returns_not_found(self, client: AsyncClient, db_session: AsyncSession):
-        """Syncing a soft-deleted listing should return a 'not_found' status."""
+        """Syncing a soft-deleted listing is a 404 (FX-02: was 200 + status 'not_found')."""
         email = "del-sync@test.com"
         token, org_id = await _register_and_get_token(client, email)
 
@@ -547,9 +547,7 @@ class TestDeleteListing:
             f"{PUB_PREFIX}/listings/{listing_id}/sync",
             headers=_auth_header(token),
         )
-        assert sync_resp.status_code == 200
-        data = sync_resp.json()
-        assert data["status"] == "not_found"
+        assert sync_resp.status_code == 404
 
 
 # ---------------------------------------------------------------------------

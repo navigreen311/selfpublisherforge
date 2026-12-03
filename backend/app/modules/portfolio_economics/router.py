@@ -319,9 +319,12 @@ async def get_recommendations(
     summary="Build audience profile",
     description="Build audience profile from book data and market research.",
 )
-async def analyze_audience(request: AudienceAnalyzeRequest):
+async def analyze_audience(
+    request: AudienceAnalyzeRequest,
+    current_user: dict = Depends(get_current_user),
+):
     """Build audience personas from genre and book data."""
-    personas = await build_audience_personas(request)
+    personas = await build_audience_personas(request, org_id=current_user["org_id"])
     return SuccessResponse(data=personas)
 
 
@@ -334,10 +337,11 @@ async def analyze_audience(request: AudienceAnalyzeRequest):
 async def get_personas(
     book_id: UUID,
     genre: str = Query("romance", description="Book genre for persona generation"),
+    current_user: dict = Depends(get_current_user),
 ):
-    """Get reader personas for a specific book."""
+    """Get reader personas for a specific book (book data only if it is the caller's)."""
     request = AudienceAnalyzeRequest(book_id=book_id, genre=genre)
-    personas = await build_audience_personas(request)
+    personas = await build_audience_personas(request, org_id=current_user["org_id"])
     return SuccessResponse(data=personas)
 
 
@@ -350,9 +354,10 @@ async def get_personas(
 async def get_also_bought(
     book_id: UUID,
     genre: str = Query("romance", description="Book genre"),
+    current_user: dict = Depends(get_current_user),
 ):
     """Get also-bought intelligence for a book."""
-    result = await build_also_bought_intelligence(book_id, genre)
+    result = await build_also_bought_intelligence(book_id, genre, org_id=current_user["org_id"])
     return SuccessResponse(data=result)
 
 
@@ -363,11 +368,16 @@ async def get_also_bought(
     description="Track audience growth over time.",
 )
 async def audience_growth(
-    org_id: UUID = Query(..., description="Organization ID"),
     days: int = Query(90, ge=7, le=365, description="Number of days to track"),
+    current_user: dict = Depends(get_current_user),
 ):
-    """Get audience growth tracking data."""
-    result = await get_audience_growth(org_id, days)
+    """Get audience growth tracking data for the caller's organization.
+
+    The org used to come from an ``org_id`` query parameter, with no
+    authentication, so anyone could read any org's sales. It now comes only
+    from the token; a stray ``org_id`` parameter is ignored.
+    """
+    result = await get_audience_growth(current_user["org_id"], days)
     return SuccessResponse(data=result)
 
 
