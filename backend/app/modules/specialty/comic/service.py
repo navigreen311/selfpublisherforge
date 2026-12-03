@@ -234,10 +234,45 @@ async def _get_comic_or_404(db: AsyncSession, org_id: UUID, comic_id: UUID) -> C
     return comic
 
 
+# Pages, panels, bubbles and characters carry no org_id; they belong to an
+# org through their comic. These sub-selects scope every lookup to the
+# caller's comics. Before them, the org_id parameter below was accepted and
+# ignored, so any org could read, edit and delete another org's pages,
+# characters, panels and bubbles by id (found by the P-00 generated
+# isolation test).
+def _org_comic_ids(org_id: UUID):  # type: ignore[no-untyped-def]
+    return select(Comic.id).where(Comic.org_id == org_id, Comic.deleted_at.is_(None))
+
+
+def _org_page_ids(org_id: UUID):  # type: ignore[no-untyped-def]
+    return select(ComicPage.id).where(ComicPage.comic_id.in_(_org_comic_ids(org_id)))
+
+
+def _org_panel_ids(org_id: UUID):  # type: ignore[no-untyped-def]
+    return select(ComicPanel.id).where(ComicPanel.page_id.in_(_org_page_ids(org_id)))
+
+
+async def _ensure_page_in_org(db: AsyncSession, org_id: UUID, page_id: UUID) -> None:
+    found = await db.execute(
+        select(ComicPage.id).where(ComicPage.id == page_id, ComicPage.id.in_(_org_page_ids(org_id)))
+    )
+    if found.scalar_one_or_none() is None:
+        raise NotFoundError("ComicPage", f"Page {page_id} not found")
+
+
+async def _ensure_panel_in_org(db: AsyncSession, org_id: UUID, panel_id: UUID) -> None:
+    found = await db.execute(
+        select(ComicPanel.id).where(ComicPanel.id == panel_id, ComicPanel.id.in_(_org_panel_ids(org_id)))
+    )
+    if found.scalar_one_or_none() is None:
+        raise NotFoundError("ComicPanel", f"Panel {panel_id} not found")
+
+
 async def _get_page_or_404(db: AsyncSession, org_id: UUID, comic_id: UUID, page_id: UUID) -> ComicPage:
     stmt = select(ComicPage).where(
         ComicPage.id == page_id,
         ComicPage.comic_id == comic_id,
+        ComicPage.comic_id.in_(_org_comic_ids(org_id)),
         ComicPage.deleted_at.is_(None),
     )
     result = await db.execute(stmt)
@@ -251,6 +286,7 @@ async def _get_panel_or_404(db: AsyncSession, org_id: UUID, page_id: UUID, panel
     stmt = select(ComicPanel).where(
         ComicPanel.id == panel_id,
         ComicPanel.page_id == page_id,
+        ComicPanel.page_id.in_(_org_page_ids(org_id)),
         ComicPanel.deleted_at.is_(None),
     )
     result = await db.execute(stmt)
@@ -264,6 +300,7 @@ async def _get_bubble_or_404(db: AsyncSession, org_id: UUID, panel_id: UUID, bub
     stmt = select(ComicBubble).where(
         ComicBubble.id == bubble_id,
         ComicBubble.panel_id == panel_id,
+        ComicBubble.panel_id.in_(_org_panel_ids(org_id)),
         ComicBubble.deleted_at.is_(None),
     )
     result = await db.execute(stmt)
@@ -277,6 +314,7 @@ async def _get_character_or_404(db: AsyncSession, org_id: UUID, comic_id: UUID, 
     stmt = select(ComicCharacter).where(
         ComicCharacter.id == char_id,
         ComicCharacter.comic_id == comic_id,
+        ComicCharacter.comic_id.in_(_org_comic_ids(org_id)),
         ComicCharacter.deleted_at.is_(None),
     )
     result = await db.execute(stmt)
@@ -632,6 +670,7 @@ async def reorder_pages(db: AsyncSession, org_id: UUID, comic_id: UUID, page_ids
 
 async def list_panels(db: AsyncSession, org_id: UUID, page_id: UUID) -> list[dict[str, Any]]:
     """List all panels for a page."""
+    await _ensure_page_in_org(db, org_id, page_id)
     stmt = (
         select(ComicPanel)
         .where(
@@ -646,6 +685,7 @@ async def list_panels(db: AsyncSession, org_id: UUID, page_id: UUID) -> list[dic
 
 async def create_panel(db: AsyncSession, org_id: UUID, page_id: UUID, payload: dict[str, Any]) -> dict[str, Any]:
     """Create a new panel on a page."""
+    await _ensure_page_in_org(db, org_id, page_id)
     if "panel_order" not in payload:
         max_stmt = select(func.max(ComicPanel.panel_order)).where(
             ComicPanel.page_id == page_id,
@@ -716,6 +756,7 @@ async def delete_panel(db: AsyncSession, org_id: UUID, page_id: UUID, panel_id: 
 
 async def list_bubbles(db: AsyncSession, org_id: UUID, panel_id: UUID) -> list[dict[str, Any]]:
     """List all bubbles for a panel."""
+    await _ensure_panel_in_org(db, org_id, panel_id)
     stmt = (
         select(ComicBubble)
         .where(
@@ -730,6 +771,7 @@ async def list_bubbles(db: AsyncSession, org_id: UUID, panel_id: UUID) -> list[d
 
 async def create_bubble(db: AsyncSession, org_id: UUID, panel_id: UUID, payload: dict[str, Any]) -> dict[str, Any]:
     """Create a new bubble in a panel."""
+    await _ensure_panel_in_org(db, org_id, panel_id)
     bubble = ComicBubble(
         panel_id=panel_id,
         bubble_order=payload.get("bubble_order", 0),
