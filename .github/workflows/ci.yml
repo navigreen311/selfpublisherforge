@@ -133,6 +133,7 @@ jobs:
 
       # Ratchet: measured 62.3% on 2026-12-02 when the suite first ran in full.
       # Target 75. Never lower this; raise it as tests land.
+      # Raised to 65 on 2026-12-03: measured 65.07% on main after the FX sprint (PR #31).
       - name: Run unit tests with coverage
         run: |
           pytest tests/ -v \
@@ -141,7 +142,7 @@ jobs:
             --cov=app \
             --cov-report=xml:coverage.xml \
             --cov-report=term-missing \
-            --cov-fail-under=62 \
+            --cov-fail-under=65 \
             --junitxml=junit.xml \
             -x
 

@@ -252,18 +252,51 @@ positive case measures nothing. The negative assertion is the test.
 
 ## FX-01 … FX-07 — security & wiring sprint
 
-Placeholder. These packages start **after PR #28 merges into `main`**, not
-before; scopes are assigned by the coordinator. Known inputs: the D-3 role
-vocabulary (agent and settings endpoints), and the seven high CodeQL alerts
-open on #28 (FX-07). Files reserved for these packages — auth/token logic,
-tenant scoping, `agent_system` governance, the `ai_writing` router and
-`main.py` middleware — are not to be touched by P-18 … P-26 meanwhile.
+**Done 2026-12-03.** Seven packages built in parallel, one worktree and branch
+each, file-disjoint ownership (only FX-03 edited `main.py`; only FX-01 edited
+`tests/conftest.py`). Migration slots: FX-04 took 028; 027, 029, 030 stayed
+free. Every PR was brought up to date with `main` and passed the full CI run
+on the combined code before it merged; merges were sequential. No reverts.
+
+### Merge log
+
+| Order | PR | Package | Merge commit | Backend coverage (CI) | Notes |
+|---|---|---|---|---|---|
+| 0 | #28 | P-00 green CI | `86bd113` | 62.32% | specialty_books deleted; ratchet 62 |
+| 1 | #29 | FX-06 LLM providers | `278f2a1` | 62.71% | shared provider factory; no key → 503 |
+| 2 | #30 | FX-04 agent system | `692b20a` | 63.23% | single prefix; WRITE_ROLES; real emergency stop; slot 028 |
+| 3 | #34 | FX-07 CodeQL | `dcf0729` | — | 3 ReDoS fixed; alerts #1, #3, #7 dismissed (verified) |
+| 4 | #32 | FX-03 rate limit + headers | `6347497` | — | middleware mounted; limiter off when ENVIRONMENT=test |
+| 5 | #33 | FX-02 tenant scoping | `cb6672b` | — | publishing_ops + 10-module sweep |
+| 6 | #35 | FX-05 Writing Studio | `b1c1d2c` | — | real CRUD; handed back once (jest mocks + 2 ReDoS) |
+| 7 | #31 | FX-01 auth & sessions | `7d52155` | 65.07% | access-only tokens, sid sessions, revocation; Backend Tests timeout 30→45 |
+
+### Behaviour changes shipped (deploy notes)
+
+* **Everyone signs in once after deploy**: tokens without a `sid` claim are rejected (FX-01).
+* **Existing MFA backup codes stop working**: now bcrypt-stored 64-bit codes; users regenerate by toggling MFA (FX-01).
+* **`RATE_LIMIT_TRUSTED_PROXY_HOPS=1` must be set behind the ALB**, otherwise all anonymous traffic shares one bucket (FX-03). Not yet in Terraform.
+* Cross-org ids return 404, not 403 (FX-02, FX-05). Viewers get 403 on agent/writing writes (FX-04, FX-05).
+* Specialty and writing AI endpoints return 503 without an API key instead of empty/fixture content; illustration endpoints always 503 until an image provider is wired (FX-05, FX-06).
+
+### Follow-ups found during the sprint (unclaimed)
+
+* CodeQL still open on main: #5, #6 **critical SSRF** (`cover_design/analyzer.py`, `knowledge_vault/importer.py`); #9 ReDoS (`kdp_validation/compliance_scanner.py`); #2 likely false positive (`analytics/ingram_client.py`, same HMAC pattern as dismissed #1); #12 stack-trace exposure (medium).
+* WebSocket endpoints (`realtime/router.py`, `audiobook/websocket.py`) decode tokens themselves: no type/sid/is_active check; writing/publishing/audiobook rooms joinable cross-org.
+* Endpoints still without auth: `kdp_validation`, cover generation job status. Create calls accept another org's `book_id`/`campaign_id` as a reference. No global tenant guard.
+* Dictation refiner (`app/services/voiceforge/dictation_refiner.py`), `chrome_extension`, `style_cloning`, `agent_system/executor.py`, `ai_writing/generator.py` should use the FX-06 factory. `app/config.py` `DEFAULT_LLM_MODEL` is still a dated id.
+* HTTP agent tasks still run the simulated runner synchronously; nothing enqueues to the real executor. `agent_tasks.cost_usd` is `Numeric(10,2)`.
+* Open question for Ivan: writers can PATCH an agent's budget fields although `PATCH /budgets` is admin-only.
+* Settings disable-2FA asks no password; failed logins not recorded; settings API keys bcrypt-stored so unlookupable.
+* No frontend for emergency-stop status/resume. Children's-book pages are dead UI (D-1).
+* Pins to revisit: kombu 5.6.2 (until redis-py ≥ 6.1); E2E on `ubuntu-24.04` (until Playwright supports 26.04).
 
 ## Status
 
 | Package | State | Owner | Branch |
 |---|---|---|---|
-| P-00 Phase A+B | open, PR #28 | — | `ai-feature/p00-green-ci` |
+| P-00 Phase A+B | merged, PR #28 | — | `ai-feature/p00-green-ci` |
+| FX-01 … FX-07 | merged, PRs #29–#35 | — | `ai-feature/fx-0N-*` |
 | P-18 … P-26 | not started | — | — |
 
 ### Coverage gate — ratchet (decided 2026-12-02)
@@ -280,6 +313,10 @@ Ivan's decision: **ratchet.** `--cov-fail-under=62` in `ci.yml`, target 75.
 * **A package must not drop coverage below the gate.**
 * **A package that lifts measured coverage raises the gate** to the new
   floor (rounded down to a whole percent) in the same PR.
+
+**Raised to 65 on 2026-12-03** (measured 65.07% on `main` after FX-01, PR #31).
+Note: measure locally with `COVERAGE_CORE=sysmon` as CI does; the default
+tracer under-counts async code by ~0.8 points.
 
 Largest uncovered areas today: `app/modules/specialty/*` services and schemas,
 `app/tasks/*`, `app/modules/ai_writing/*` export/import.
