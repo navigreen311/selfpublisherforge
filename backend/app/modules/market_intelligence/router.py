@@ -186,7 +186,7 @@ async def get_competitor(
 ):
     """Competitor detail with BSR history."""
     svc = _service()
-    detail = await svc.get_competitor(db=db, competitor_id=competitor_id)
+    detail = await svc.get_competitor(db=db, competitor_id=competitor_id, org_id=current_user["org_id"])
     if not detail:
         raise HTTPException(status_code=404, detail="Competitor not found")
     return detail
@@ -228,7 +228,7 @@ async def market_snapshots(
 ):
     """Daily category snapshots."""
     svc = _service()
-    return await svc.get_snapshots(db=db, category_id=category_id, limit=limit)
+    return await svc.get_snapshots(db=db, category_id=category_id, limit=limit, org_id=current_user["org_id"])
 
 
 # ------------------------------------------------------------------

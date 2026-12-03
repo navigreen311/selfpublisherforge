@@ -64,7 +64,7 @@ class CompetitorFinderService:
     ) -> CompetitorAnalysis:
         """Start a deep analysis of a single competitor book."""
         # Verify book exists
-        book = await self._get_book(request.book_id)
+        book = await self._get_book(request.book_id, org_id)
         if not book:
             raise ValueError(f"Competitor book {request.book_id} not found")
 
@@ -393,9 +393,17 @@ class CompetitorFinderService:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    async def _get_book(self, book_id: UUID) -> CompetitorBook | None:
-        """Fetch a competitor book by ID."""
-        stmt = select(CompetitorBook).where(CompetitorBook.id == book_id)
+    async def _get_book(self, book_id: UUID, org_id: UUID) -> CompetitorBook | None:
+        """Fetch a competitor book by ID, only if the caller's org tracks it.
+
+        Tracked competitor books are per-org rows (``org_id`` set by the
+        tracking call); another org's row is treated as missing.
+        """
+        stmt = select(CompetitorBook).where(
+            CompetitorBook.id == book_id,
+            CompetitorBook.org_id == org_id,
+            CompetitorBook.deleted_at.is_(None),
+        )
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 

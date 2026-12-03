@@ -291,7 +291,7 @@ async def update_stage(
         raise HTTPException(status_code=404, detail="Pipeline not found.")
 
     update_data = payload.model_dump(exclude_unset=True)
-    stage = await stage_service.update_stage(db, stage_id, **update_data)
+    stage = await stage_service.update_stage(db, stage_id, pipeline_id=pipeline_id, **update_data)
     if not stage:
         raise HTTPException(status_code=404, detail="Stage not found.")
 
@@ -321,7 +321,7 @@ async def delete_stage(
     if not pipeline:
         raise HTTPException(status_code=404, detail="Pipeline not found.")
 
-    deleted = await stage_service.delete_stage(db, stage_id)
+    deleted = await stage_service.delete_stage(db, stage_id, pipeline_id=pipeline_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Stage not found.")
 
@@ -385,7 +385,7 @@ async def add_checklist_item(
     if not pipeline:
         raise HTTPException(status_code=404, detail="Pipeline not found.")
 
-    task = await task_service.add_checklist_item(db, task_id, payload.label)
+    task = await task_service.add_checklist_item(db, task_id, payload.label, pipeline_id=pipeline_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found.")
 
@@ -418,7 +418,9 @@ async def update_checklist_item(
     if not pipeline:
         raise HTTPException(status_code=404, detail="Pipeline not found.")
 
-    task = await task_service.update_checklist_item(db, task_id, checklist_item_id, payload.done)
+    task = await task_service.update_checklist_item(
+        db, task_id, checklist_item_id, payload.done, pipeline_id=pipeline_id
+    )
     if not task:
         raise HTTPException(status_code=404, detail="Task not found.")
 
@@ -450,7 +452,7 @@ async def delete_checklist_item(
     if not pipeline:
         raise HTTPException(status_code=404, detail="Pipeline not found.")
 
-    task = await task_service.delete_checklist_item(db, task_id, checklist_item_id)
+    task = await task_service.delete_checklist_item(db, task_id, checklist_item_id, pipeline_id=pipeline_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found.")
 
@@ -568,7 +570,7 @@ async def update_automation(
         raise HTTPException(status_code=404, detail="Pipeline not found.")
 
     update_data = payload.model_dump(exclude_unset=True)
-    automation = await automation_service.update_automation(db, automation_id, **update_data)
+    automation = await automation_service.update_automation(db, automation_id, pipeline_id=pipeline_id, **update_data)
     if not automation:
         raise HTTPException(status_code=404, detail="Automation not found.")
 
@@ -601,7 +603,7 @@ async def delete_automation(
     if not pipeline:
         raise HTTPException(status_code=404, detail="Pipeline not found.")
 
-    deleted = await automation_service.delete_automation(db, automation_id)
+    deleted = await automation_service.delete_automation(db, automation_id, pipeline_id=pipeline_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Automation not found.")
 

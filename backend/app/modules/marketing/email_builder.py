@@ -323,12 +323,22 @@ async def update_email_in_sequence(
     body_text: str | None = None,
     delay_days: int | None = None,
 ) -> dict | None:
-    """Update a single email within a sequence."""
-    from app.models.marketing import EmailTemplate
+    """Update a single email within a sequence owned by ``org_id``.
 
-    stmt = select(EmailTemplate).where(
-        EmailTemplate.id == email_id,
-        EmailTemplate.sequence_id == sequence_id,
+    EmailTemplate has no org_id; ownership is the parent EmailSequence's. An
+    email in another org's sequence returns None (router: 404).
+    """
+    from app.models.marketing import EmailSequence, EmailTemplate
+
+    stmt = (
+        select(EmailTemplate)
+        .join(EmailSequence, EmailTemplate.sequence_id == EmailSequence.id)
+        .where(
+            EmailTemplate.id == email_id,
+            EmailTemplate.sequence_id == sequence_id,
+            EmailSequence.org_id == org_id,
+            EmailSequence.deleted_at.is_(None),
+        )
     )
     result = await db.execute(stmt)
     template = result.scalar_one_or_none()
