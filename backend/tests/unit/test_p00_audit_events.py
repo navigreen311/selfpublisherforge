@@ -242,28 +242,9 @@ async def test_session_revoke_is_audited(client, db_session, org_a):
     assert row.actor_user_id == org_a.user_id
 
 
-async def test_role_change_is_audited(db_session, org_a):
-    from app.models.user import User
-    from app.modules.users.service import UserService
-
-    member = User(
-        id=uuid.uuid4(),
-        org_id=org_a.org_id,
-        email="member@org-a.test",
-        password_hash="x",
-        name="Member",
-        role="viewer",
-        is_active=True,
-    )
-    db_session.add(member)
-    await db_session.flush()
-    owner = {"user_id": org_a.user_id, "org_id": org_a.org_id, "role": "owner"}
-    await UserService.change_member_role(db_session, org_a.org_id, member.id, "editor", owner)
-    row = (
-        await db_session.execute(select(PlatformAuditLog).where(PlatformAuditLog.action == "member.role_changed"))
-    ).scalar_one()
-    assert row.metadata_ == {"new_role": "editor"}
-    assert row.target_id == str(member.id)
+# test_role_change_is_audited was removed by P-01 (coordinator E-1): the
+# UserService.change_member_role it exercised is gone; role changes are
+# /api/v1/team/members/{id} (P-04), which records member.role_changed itself.
 
 
 async def test_emergency_stop_is_audited(db_session, org_a, monkeypatch):

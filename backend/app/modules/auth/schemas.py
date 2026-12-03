@@ -70,7 +70,15 @@ class MFAVerifyRequest(BaseModel):
 
 
 class MFADisableRequest(BaseModel):
-    password: str
+    """Turning MFA off needs both factors: the password and a current code.
+
+    ``code`` is a TOTP code from the authenticator app, or one unused backup
+    code. Without it, anyone holding a stolen session plus the password could
+    strip the second factor.
+    """
+
+    password: str = Field(..., min_length=1, max_length=256)
+    code: str = Field(..., min_length=6, max_length=32)
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +94,12 @@ class TokenResponse(BaseModel):
 
 
 class MFASetupResponse(BaseModel):
+    """``otpauth_uri`` is what an authenticator app scans: the client renders
+    it as a QR code. ``qr_code_url`` carries the same otpauth URI and is kept
+    for older clients; it is not an image URL."""
+
     secret: str
+    otpauth_uri: str
     qr_code_url: str
     backup_codes: list[str]
 
