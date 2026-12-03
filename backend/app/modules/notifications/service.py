@@ -11,12 +11,17 @@ import logging
 import smtplib
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
+from app.modules.notifications.delivery import (
+    USER_SETTINGS_CATEGORY,
+    load_policy,
+    resolve_event_type,
+)
 from app.modules.notifications.email_channel import send_template_email
 from app.modules.notifications.models import (
     Notification,
@@ -28,6 +33,10 @@ from app.modules.notifications.schemas import (
     CreateNotification,
     PreferenceItem,
 )
+
+# Imported at module level so that any process importing this service (the
+# worker does, through app.tasks.advertising) registers the deferred task.
+from app.modules.notifications.tasks import deliver_deferred_task
 
 logger = logging.getLogger(__name__)
 
@@ -55,50 +64,190 @@ async def create_notification(
     *,
     recipient_email: str | None = None,
     email_context: dict[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> Notification:
-    """Persist a new in-app notification and optionally dispatch an email.
+    """Create a notification and deliver it on the channels the user allows.
 
-    When the notification type is mapped to an email template **and** the
-    user has not opted-out of the ``email`` channel for the corresponding
-    category, an email is sent asynchronously via the SMTP channel.
+    Delivery reads the user's preferences from the ``notification_preferences``
+    table (decision D-8; see ``delivery.py``):
+
+    * ``in_app`` opted out for this event type -> no inbox row is written and
+      nothing is pushed. The returned ``Notification`` is then transient (it
+      has an ``id`` but was never added to the session).
+    * ``email`` opted out -> no email.
+    * Inside the user's quiet hours, a non-urgent notification is deferred:
+      the inbox row is written with ``deferred_until`` set, and its live push
+      and email are scheduled (``notifications.deliver_deferred``) for the end
+      of the window. Urgent event types (security alerts) go out at once.
 
     Args:
         db: Active database session.
         payload: Notification data.
         recipient_email: If provided (and email dispatch is appropriate),
             an email will be sent to this address.
-        email_context: Extra template context values for the email.  The
-            notification ``title`` and ``message`` are included
-            automatically.
-
-    Returns:
-        The created ``Notification`` instance (already flushed so that
-        ``id`` and ``created_at`` are populated).
+        email_context: Extra template context values for the email.
+        now: The current instant (tests); defaults to the wall clock.
     """
+    event_type = resolve_event_type(payload.type, payload.event_type)
+    policy = await load_policy(db, payload.user_id)
+    defer_until = policy.defer_until(event_type, now)
+    in_app = policy.channel_enabled(NotificationChannel.IN_APP, event_type)
+    email_wanted = (
+        bool(recipient_email)
+        and payload.type in _TYPE_TO_EMAIL_TEMPLATE
+        and policy.channel_enabled(NotificationChannel.EMAIL, event_type)
+    )
+
     notification = Notification(
+        id=uuid4(),
         user_id=payload.user_id,
         org_id=payload.org_id,
         type=payload.type,
         title=payload.title,
         message=payload.message,
         data=payload.data,
+        event_type=event_type,
+        deferred_until=defer_until if (in_app or email_wanted) else None,
     )
-    db.add(notification)
-    await db.flush()
-    await db.refresh(notification)
 
-    # --- WebSocket push (best-effort, never blocks the caller) -----------
-    await _push_websocket_event(notification)
+    if not in_app:
+        logger.info("In-app channel disabled by user %s for %s; no inbox row.", payload.user_id, event_type)
+    else:
+        db.add(notification)
+        await db.flush()
+        await db.refresh(notification)
 
-    # --- Email dispatch (best-effort, never blocks the caller) -----------
-    await _maybe_send_email(
-        db=db,
-        notification=notification,
-        recipient_email=recipient_email,
-        extra_context=email_context,
-    )
+    if defer_until is not None and (in_app or email_wanted):
+        _schedule_deferred(
+            notification,
+            defer_until,
+            push=in_app,
+            recipient_email=recipient_email if email_wanted else None,
+            email_context=email_context,
+        )
+        return notification
+
+    if in_app:
+        # --- WebSocket push (best-effort, never blocks the caller) -------
+        await _push_websocket_event(notification)
+
+    if email_wanted:
+        await _send_notification_email(notification, recipient_email, email_context)
 
     return notification
+
+
+def _schedule_deferred(
+    notification: Notification,
+    eta: datetime,
+    *,
+    push: bool,
+    recipient_email: str | None,
+    email_context: dict[str, Any] | None,
+) -> None:
+    """Queue the deferred delivery for ``eta`` (end of quiet hours)."""
+    logger.info(
+        "Notification %s for user %s deferred by quiet hours until %s",
+        notification.id,
+        notification.user_id,
+        eta.isoformat(),
+    )
+    deliver_deferred_task.apply_async(
+        kwargs={
+            "notification": _snapshot(notification),
+            "push": push,
+            "recipient_email": recipient_email,
+            "email_context": email_context,
+        },
+        eta=eta,
+    )
+
+
+def _snapshot(notification: Notification) -> dict[str, Any]:
+    """The JSON-safe fields the deferred task needs to deliver a notification.
+
+    Carried in the task because a notification whose in-app channel is off has
+    no row to reload.
+    """
+    return {
+        "id": str(notification.id),
+        "user_id": str(notification.user_id),
+        "org_id": str(notification.org_id),
+        "type": notification.type.value,
+        "title": notification.title,
+        "message": notification.message,
+        "data": notification.data,
+        "event_type": notification.event_type,
+    }
+
+
+async def deliver_deferred(
+    db: AsyncSession,
+    snapshot: dict[str, Any],
+    *,
+    push: bool,
+    recipient_email: str | None,
+    email_context: dict[str, Any] | None,
+    now: datetime | None = None,
+) -> str:
+    """Deliver a notification that quiet hours held back.
+
+    Re-reads the user's preferences first: a channel the user switched off in
+    the meantime is not delivered, and if the user's quiet hours moved so that
+    ``now`` is still inside them, the delivery is rescheduled. Idempotent: if
+    the inbox row says it was already delivered (``deferred_until`` cleared),
+    nothing is sent again.
+
+    Returns ``"delivered"``, ``"rescheduled"``, ``"already_delivered"`` or
+    ``"skipped"``.
+    """
+    notification_id = UUID(snapshot["id"])
+    row = (await db.execute(select(Notification).where(Notification.id == notification_id))).scalar_one_or_none()
+    if push and row is None:
+        # The inbox row is gone (deleted by the user); nothing to push.
+        push = False
+    if row is not None and row.deferred_until is None:
+        return "already_delivered"
+
+    notification = row or Notification(
+        id=notification_id,
+        user_id=UUID(snapshot["user_id"]),
+        org_id=UUID(snapshot["org_id"]),
+        type=NotificationType(snapshot["type"]),
+        title=snapshot["title"],
+        message=snapshot["message"],
+        data=snapshot.get("data"),
+        event_type=snapshot.get("event_type"),
+    )
+    event_type = notification.event_type or resolve_event_type(notification.type, None)
+    policy = await load_policy(db, notification.user_id)
+
+    still_quiet_until = policy.defer_until(event_type, now)
+    if still_quiet_until is not None:
+        if row is not None:
+            row.deferred_until = still_quiet_until
+            await db.flush()
+        _schedule_deferred(
+            notification,
+            still_quiet_until,
+            push=push,
+            recipient_email=recipient_email,
+            email_context=email_context,
+        )
+        return "rescheduled"
+
+    if row is not None:
+        row.deferred_until = None
+        await db.flush()
+
+    delivered = False
+    if push and policy.channel_enabled(NotificationChannel.IN_APP, event_type):
+        await _push_websocket_event(notification)
+        delivered = True
+    if recipient_email and policy.channel_enabled(NotificationChannel.EMAIL, event_type):
+        await _send_notification_email(notification, recipient_email, email_context)
+        delivered = True
+    return "delivered" if delivered else "skipped"
 
 
 async def _push_websocket_event(notification: Notification) -> None:
@@ -130,39 +279,18 @@ async def _push_websocket_event(notification: Notification) -> None:
         logger.debug("notification WS push failed: %s", exc)
 
 
-async def _maybe_send_email(
-    db: AsyncSession,
+async def _send_notification_email(
     notification: Notification,
     recipient_email: str | None,
     extra_context: dict[str, Any] | None,
 ) -> None:
-    """Conditionally dispatch an email for a notification.
-
-    The email is sent only when:
-    1. ``recipient_email`` is provided.
-    2. The notification type is mapped to an email template.
-    3. The user has not opted-out of the ``email`` channel for the
-       notification's type category.
+    """Send the templated email for a notification (preferences already checked).
 
     Failures are logged but never propagated -- email is a best-effort
     side-channel.
     """
-    if not recipient_email:
-        return
-
     template_name = _TYPE_TO_EMAIL_TEMPLATE.get(notification.type)
-    if template_name is None:
-        return
-
-    # Respect user preferences (opt-out model: default is enabled)
-    category = notification.type.value
-    email_enabled = await is_preference_enabled(db, notification.user_id, NotificationChannel.EMAIL, category)
-    if not email_enabled:
-        logger.info(
-            "Email channel disabled by user %s for category %s; skipping.",
-            notification.user_id,
-            category,
-        )
+    if not recipient_email or template_name is None:
         return
 
     context: dict[str, Any] = {
@@ -179,18 +307,12 @@ async def _maybe_send_email(
             context=context,
         )
         if sent:
-            logger.info(
-                "Email dispatched for notification %s (template=%s, to=%s)",
-                notification.id,
-                template_name,
-                recipient_email,
-            )
+            logger.info("Email dispatched for notification %s (template=%s)", notification.id, template_name)
         else:
             logger.warning(
-                "Email not sent for notification %s (template=%s, to=%s). " "SMTP may not be configured.",
+                "Email not sent for notification %s (template=%s). SMTP may not be configured.",
                 notification.id,
                 template_name,
-                recipient_email,
             )
     except (smtplib.SMTPException, OSError) as exc:
         logger.error(
@@ -297,8 +419,17 @@ async def get_preferences(
     db: AsyncSession,
     user_id: UUID,
 ) -> list[NotificationPreference]:
-    """Return all notification preferences for a user."""
-    result = await db.execute(select(NotificationPreference).where(NotificationPreference.user_id == user_id))
+    """Return all per-event notification preferences for a user.
+
+    The per-user settings row (quiet hours) is not a preference toggle and is
+    left out.
+    """
+    result = await db.execute(
+        select(NotificationPreference).where(
+            NotificationPreference.user_id == user_id,
+            NotificationPreference.category != USER_SETTINGS_CATEGORY,
+        )
+    )
     return list(result.scalars().all())
 
 
