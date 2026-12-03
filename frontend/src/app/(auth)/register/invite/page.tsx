@@ -29,7 +29,6 @@ import type { User } from "@/types";
 import { useTranslations } from "@/hooks/use-translations";
 import { acceptInvitation, acceptInvitationNew, previewInvitation } from "@/modules/team/hooks";
 import { apiErrorMessage, type InvitationPreview } from "@/modules/team/types";
-import { TeamIntlProvider } from "@/modules/team/TeamIntlProvider";
 
 type LoadState =
   | { kind: "loading" }
@@ -45,14 +44,6 @@ function readToken(): string | null {
 }
 
 export default function AcceptInvitationPage() {
-  return (
-    <TeamIntlProvider>
-      <AcceptInvitation />
-    </TeamIntlProvider>
-  );
-}
-
-function AcceptInvitation() {
   const t = useTranslations("team");
   const router = useRouter();
   const { isAuthenticated, setTokens, setUser, logout } = useAuthStore();

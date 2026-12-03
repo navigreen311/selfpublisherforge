@@ -111,21 +111,3 @@ function records `session.revoked_others` with `actor_user_id = <the removed
 member>` and `org_id = get_current_org()`. P-04 additionally records its own
 `member.removed` / `member.left` row with the real actor, so nothing is lost,
 but P-01 may want an `actor_user_id` parameter on that function.
-
-## E-3 — the app's client i18n provider does not load the new namespaces (shared file)
-
-`frontend/src/components/providers.tsx` builds the `NextIntlClientProvider`
-messages from a hard-coded import list. P-00 registered the sprint's new
-namespaces (`team`, `royalties`, `tax`, `webhooks`, `privacy`, ...) in
-`src/i18n/config.ts` only, so on the client `useTranslations("team")` finds
-nothing (`next build` logged `MISSING_MESSAGE: team (en)` while prerendering
-`/team`), and pages would show raw key paths. This affects every package that
-fills one of those namespace files.
-
-P-04's workaround, in its own files: `src/modules/team/TeamIntlProvider.tsx`
-merges `messages/en/team.json` into a nested provider around the two team
-pages, and becomes a pass-through once the app provider carries `team`.
-
-Ask (P-00 / P-24, owner of providers.tsx): import each new
-`messages/en/<namespace>.json` there (or build the list from
-`supportedNamespaces`), after which `TeamIntlProvider` can be deleted.

@@ -7,17 +7,8 @@ import { useTeamInvitations, useTeamMembers } from "@/modules/team/hooks";
 import { MembersTable } from "@/modules/team/components/MembersTable";
 import { InviteForm } from "@/modules/team/components/InviteForm";
 import { InvitationList } from "@/modules/team/components/InvitationList";
-import { TeamIntlProvider } from "@/modules/team/TeamIntlProvider";
 
 export default function TeamPage() {
-  return (
-    <TeamIntlProvider>
-      <TeamPageContent />
-    </TeamIntlProvider>
-  );
-}
-
-function TeamPageContent() {
   const t = useTranslations("team");
   const members = useTeamMembers();
   const canManage = members.data?.can_manage ?? false;
