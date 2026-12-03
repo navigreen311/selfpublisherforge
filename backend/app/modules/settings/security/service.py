@@ -3,6 +3,7 @@
 Moved verbatim from app/modules/settings/service.py by the P-00 settings split.
 """
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.core.security import hash_password, verify_password
+from app.models.platform import PlatformAuditLog
 from app.models.user import User
 from app.modules.auth import service as auth_service
 from app.modules.users.service import UserService
@@ -59,22 +61,29 @@ async def enable_2fa(db: AsyncSession, user_id: UUID) -> dict:
     await db.commit()
     return {
         "secret": setup.secret,
-        "qr_code_url": setup.qr_code_url,
+        "otpauth_uri": setup.otpauth_uri,
+        "qr_code_url": setup.otpauth_uri,
         "backup_codes": setup.backup_codes,
     }
 
 
-async def disable_2fa(db: AsyncSession, user_id: UUID) -> dict:
-    """Disable 2FA for user."""
-    result = await db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one_or_none()
+async def disable_2fa(
+    db: AsyncSession,
+    user_id: UUID,
+    *,
+    password: str,
+    code: str,
+    ip_address: str | None = None,
+) -> dict:
+    """Disable 2FA. Needs the current password and a current TOTP/backup code.
 
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-
-    user.mfa_enabled = False
-    user.mfa_secret = None
-    user.mfa_backup_codes = None
+    The check lives in ``auth_service.disable_mfa`` (shared with
+    ``POST /auth/mfa/disable``). Wrong password or code: 401; 2FA not on: 400.
+    """
+    try:
+        await auth_service.disable_mfa(db, user_id=user_id, password=password, code=code, ip_address=ip_address)
+    except AppException as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     await db.commit()
 
     return {"message": "2FA disabled successfully"}
@@ -159,10 +168,12 @@ async def revoke_all_sessions(db: AsyncSession, user_id: UUID, current_session_i
 
 
 async def get_login_history(db: AsyncSession, user_id: UUID) -> list[dict]:
-    """Successful logins for the user, newest first (one per session created).
+    """Sign-in attempts for the user, newest first, at most 50.
 
-    Failed login attempts are not recorded anywhere yet, so every entry here
-    has ``success: True``.
+    Successes are the sessions created (one per login); failures are the
+    ``auth.login_failed`` rows of the platform audit log whose actor is this
+    user (wrong password, wrong MFA code, inactive account). Attempts against
+    an email that matches no account have no user and are not listed here.
     """
     rows = await UserService.list_login_rows(db, user_id)
     history = []
@@ -179,4 +190,40 @@ async def get_login_history(db: AsyncSession, user_id: UUID) -> list[dict]:
                 "created_at": row.created_at,
             }
         )
-    return history
+
+    failures = (
+        (
+            await db.execute(
+                select(PlatformAuditLog)
+                .where(
+                    PlatformAuditLog.actor_user_id == user_id,
+                    PlatformAuditLog.action == "auth.login_failed",
+                )
+                .order_by(PlatformAuditLog.seq.desc())
+                .limit(50)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for entry in failures:
+        meta = entry.metadata_ or {}
+        device, browser, _os = _describe_user_agent(meta.get("user_agent"))
+        history.append(
+            {
+                "id": entry.id,
+                "device": device,
+                "browser": browser,
+                "ip_address": entry.ip or "Unknown",
+                "location": "Unknown",
+                "success": False,
+                "created_at": entry.created_at,
+            }
+        )
+
+    history.sort(key=lambda h: _utc(h["created_at"]), reverse=True)
+    return history[:50]
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)

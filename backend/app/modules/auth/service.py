@@ -1,9 +1,12 @@
 """Authentication service — business logic for registration, login, tokens,
 password reset, email verification, MFA, session management, and OAuth."""
 
+import contextlib
+import hashlib
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select, update
@@ -140,6 +143,14 @@ async def authenticate(
     user = result.scalar_one_or_none()
 
     if user is None or not verify_password(password, user.password_hash):
+        await _record_failed_login(
+            db,
+            user=user,
+            email=email,
+            reason="unknown_email" if user is None else "bad_password",
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
         raise AppException(
             status_code=401,
             code="INVALID_CREDENTIALS",
@@ -148,6 +159,9 @@ async def authenticate(
 
     # Checked only after the password, so it reveals nothing to a guesser.
     if not user.is_active or user.deleted_at is not None:
+        await _record_failed_login(
+            db, user=user, email=email, reason="inactive", ip_address=ip_address, user_agent=user_agent
+        )
         raise AppException(
             status_code=401,
             code="ACCOUNT_INACTIVE",
@@ -166,6 +180,9 @@ async def authenticate(
                 "mfa_required": MFARequiredResponse(mfa_required=True, mfa_token=mfa_token),
             }
         if not _verify_mfa(user, mfa_code):
+            await _record_failed_login(
+                db, user=user, email=email, reason="bad_mfa_code", ip_address=ip_address, user_agent=user_agent
+            )
             raise AppException(
                 status_code=401,
                 code="INVALID_MFA_CODE",
@@ -176,6 +193,9 @@ async def authenticate(
     token_data = _token_claims(user, session_id)
     access = create_access_token(token_data)
     refresh = create_refresh_token(token_data)
+
+    # A successful sign-in ends the run of consecutive failures.
+    user.failed_login_count = 0
 
     await _create_session(
         db,
@@ -395,9 +415,9 @@ async def setup_mfa(db: AsyncSession, *, user_id: UUID) -> MFASetupResponse:
     # MFA is *not* enabled until the user verifies with a code via /mfa/verify
     await db.flush()
 
-    qr_url = build_totp_uri(secret, user.email)
+    otpauth_uri = build_totp_uri(secret, user.email)
 
-    return MFASetupResponse(secret=secret, qr_code_url=qr_url, backup_codes=backup_codes)
+    return MFASetupResponse(secret=secret, otpauth_uri=otpauth_uri, qr_code_url=otpauth_uri, backup_codes=backup_codes)
 
 
 async def verify_mfa_setup(db: AsyncSession, *, user_id: UUID, code: str) -> None:
@@ -418,10 +438,32 @@ async def verify_mfa_setup(db: AsyncSession, *, user_id: UUID, code: str) -> Non
 
     user.mfa_enabled = True
     await db.flush()
+    await record_audit(
+        db,
+        actor_user_id=user.id,
+        org_id=user.org_id,
+        action="auth.mfa_enabled",
+        target_type="user",
+        target_id=user.id,
+    )
 
 
-async def disable_mfa(db: AsyncSession, *, user_id: UUID, password: str) -> None:
-    """Disable MFA after verifying the user's password."""
+async def disable_mfa(
+    db: AsyncSession,
+    *,
+    user_id: UUID,
+    password: str,
+    code: str | None,
+    ip_address: str | None = None,
+) -> None:
+    """Disable MFA. Requires the current password **and** a current MFA code.
+
+    ``code`` is a TOTP code or an unused backup code. Both settings
+    (``POST /settings/security/disable-2fa``) and ``POST /auth/mfa/disable``
+    come here, so the rule cannot drift between them.
+
+    Raises 401 INVALID_PASSWORD / INVALID_MFA_CODE, 400 MFA_NOT_ENABLED.
+    """
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
     if user is None:
@@ -430,37 +472,105 @@ async def disable_mfa(db: AsyncSession, *, user_id: UUID, password: str) -> None
         raise AppException(status_code=400, code="MFA_NOT_ENABLED", message="MFA is not enabled.")
     if not verify_password(password, user.password_hash):
         raise AppException(status_code=401, code="INVALID_PASSWORD", message="Incorrect password.")
+    if not code or not _verify_mfa(user, code.strip()):
+        raise AppException(
+            status_code=401,
+            code="INVALID_MFA_CODE",
+            message="A current authenticator code (or a backup code) is required to turn off MFA.",
+        )
 
     user.mfa_enabled = False
     user.mfa_secret = None
     user.mfa_backup_codes = None
     await db.flush()
+    await record_audit(
+        db,
+        actor_user_id=user.id,
+        org_id=user.org_id,
+        action="auth.mfa_disabled",
+        target_type="user",
+        target_id=user.id,
+        ip=ip_address,
+    )
 
 
 # ---------------------------------------------------------------------------
 # OAuth state management (CSRF protection)
 # ---------------------------------------------------------------------------
+#
+# The state a provider echoes back is stored in Redis with a TTL, not in this
+# process's memory: with more than one API worker the callback usually lands
+# on a different process from the one that issued the state, and an in-memory
+# dict there has never heard of it (and grew without bound besides).
+#
+# There is deliberately no in-memory fallback. If Redis is unreachable, OAuth
+# start is refused with 503 and a clear message, because a state that only one
+# worker knows about fails at random later, which is worse.
 
-# In-memory state store for CSRF protection
-# In production, use Redis with expiration
-_oauth_states: dict[str, dict] = {}
-
-
-def _store_oauth_state(state: str, provider: str) -> None:
-    """Store OAuth state for CSRF validation.
-
-    Note: In production, this should use Redis with a TTL of ~10 minutes.
-    """
-    _oauth_states[state] = {
-        "provider": provider,
-        "created_at": datetime.now(UTC),
-    }
+OAUTH_STATE_TTL_SECONDS = 600
+_OAUTH_STATE_KEY_PREFIX = "spf:oauth_state:"
 
 
-def _validate_oauth_state(state: str | None, provider: str) -> None:
-    """Validate OAuth state parameter for CSRF protection.
+class OAuthStateStoreUnavailable(Exception):
+    """Redis could not be reached to store or check an OAuth state."""
 
-    Raises AppException if state is invalid or expired.
+
+def _oauth_state_redis() -> Any:
+    """A Redis client for OAuth state (a seam: tests substitute a fake)."""
+    import redis.asyncio as aioredis
+
+    return aioredis.from_url(
+        settings.REDIS_URL,
+        decode_responses=True,
+        socket_timeout=2.0,
+        socket_connect_timeout=2.0,
+    )
+
+
+async def _close_quietly(client: Any) -> None:
+    closer = getattr(client, "aclose", None) or getattr(client, "close", None)
+    if closer is not None:
+        with contextlib.suppress(Exception):
+            await closer()
+
+
+async def _store_oauth_state(state: str, provider: str) -> None:
+    """Remember ``state`` for ``provider`` for OAUTH_STATE_TTL_SECONDS (one use)."""
+    client = _oauth_state_redis()
+    try:
+        stored = await client.set(_OAUTH_STATE_KEY_PREFIX + state, provider, ex=OAUTH_STATE_TTL_SECONDS, nx=True)
+    except Exception as exc:  # redis.RedisError, OSError, timeouts
+        raise OAuthStateStoreUnavailable(str(exc)) from exc
+    finally:
+        await _close_quietly(client)
+    if not stored:
+        # 256 bits of randomness colliding means something is badly wrong.
+        raise OAuthStateStoreUnavailable("state already exists")
+
+
+async def _take_oauth_state(state: str) -> str | None:
+    """Atomically read and delete a stored state; None if absent or expired."""
+    client = _oauth_state_redis()
+    key = _OAUTH_STATE_KEY_PREFIX + state
+    try:
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.get(key)
+            pipe.delete(key)
+            value, _deleted = await pipe.execute()
+    except Exception as exc:
+        raise OAuthStateStoreUnavailable(str(exc)) from exc
+    finally:
+        await _close_quietly(client)
+    if isinstance(value, bytes):
+        value = value.decode("utf-8")
+    return value
+
+
+async def _validate_oauth_state(state: str | None, provider: str) -> None:
+    """Validate and consume the OAuth ``state`` (CSRF protection).
+
+    Raises AppException 400 if the state is missing, unknown, expired, already
+    used, or was issued for another provider; 503 if Redis is unreachable.
     """
     if not state:
         raise AppException(
@@ -468,35 +578,42 @@ def _validate_oauth_state(state: str | None, provider: str) -> None:
             code="OAUTH_INVALID_STATE",
             message="Missing state parameter. CSRF validation failed.",
         )
-
-    stored = _oauth_states.get(state)
-    if not stored:
+    if len(state) > 256:
         raise AppException(
             status_code=400,
             code="OAUTH_INVALID_STATE",
             message="Invalid state parameter. CSRF validation failed.",
         )
 
-    # Check if state is for the correct provider
-    if stored["provider"] != provider:
+    try:
+        stored = await _take_oauth_state(state)
+    except OAuthStateStoreUnavailable as exc:
+        raise _oauth_unavailable() from exc
+
+    if stored is None:
+        # Unknown, already used, or past its TTL: Redis cannot tell them apart.
+        raise AppException(
+            status_code=400,
+            code="OAUTH_INVALID_STATE",
+            message="Invalid or expired state parameter. Please start sign-in again.",
+        )
+    if stored != provider:
         raise AppException(
             status_code=400,
             code="OAUTH_INVALID_STATE",
             message="State parameter provider mismatch.",
         )
 
-    # Check if state is expired (10 minutes)
-    age = (datetime.now(UTC) - stored["created_at"]).total_seconds()
-    if age > 600:  # 10 minutes
-        _oauth_states.pop(state, None)
-        raise AppException(
-            status_code=400,
-            code="OAUTH_STATE_EXPIRED",
-            message="OAuth state expired. Please try again.",
-        )
 
-    # State is valid, consume it (one-time use)
-    _oauth_states.pop(state, None)
+def _oauth_unavailable() -> AppException:
+    return AppException(
+        status_code=503,
+        code="OAUTH_UNAVAILABLE",
+        message=(
+            "Social sign-in is temporarily unavailable (the session store cannot be reached). "
+            "Please sign in with email and password, or try again in a few minutes."
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -504,7 +621,7 @@ def _validate_oauth_state(state: str | None, provider: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def generate_oauth_auth_url(provider_name: str) -> OAuthAuthorizationURL:
+async def generate_oauth_auth_url(provider_name: str) -> OAuthAuthorizationURL:
     """Build an OAuth authorization URL for the specified provider.
 
     Args:
@@ -520,18 +637,21 @@ def generate_oauth_auth_url(provider_name: str) -> OAuthAuthorizationURL:
     state = provider.generate_state()
     url = provider.get_authorization_url(state)
 
-    # Store state for CSRF validation
-    _store_oauth_state(state, provider_name)
+    # Store state for CSRF validation (Redis, TTL). No Redis, no OAuth start.
+    try:
+        await _store_oauth_state(state, provider_name)
+    except OAuthStateStoreUnavailable as exc:
+        raise _oauth_unavailable() from exc
 
     return OAuthAuthorizationURL(authorization_url=url, provider=provider_name)
 
 
-def generate_google_auth_url() -> OAuthAuthorizationURL:
+async def generate_google_auth_url() -> OAuthAuthorizationURL:
     """Build the Google OAuth2 authorization URL.
 
     Raises AppException(501) when Google OAuth is not configured.
     """
-    return generate_oauth_auth_url("google")
+    return await generate_oauth_auth_url("google")
 
 
 async def handle_oauth_callback(
@@ -556,7 +676,7 @@ async def handle_oauth_callback(
         AppException: If authentication fails or state is invalid
     """
     # 1. Validate CSRF state
-    _validate_oauth_state(state, provider_name)
+    await _validate_oauth_state(state, provider_name)
 
     # 2. Get provider instance
     provider = get_oauth_provider(provider_name)
@@ -603,12 +723,12 @@ async def handle_google_callback(
 # ---------------------------------------------------------------------------
 
 
-def generate_github_auth_url() -> OAuthAuthorizationURL:
+async def generate_github_auth_url() -> OAuthAuthorizationURL:
     """Build the GitHub OAuth authorization URL.
 
     Raises AppException(501) when GitHub OAuth is not configured.
     """
-    return generate_oauth_auth_url("github")
+    return await generate_oauth_auth_url("github")
 
 
 async def handle_github_callback(
@@ -632,6 +752,45 @@ async def handle_github_callback(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _record_failed_login(
+    db: AsyncSession,
+    *,
+    user: User | None,
+    email: str,
+    reason: str,
+    ip_address: str | None,
+    user_agent: str | None,
+) -> None:
+    """Count the failure on the user and append ``auth.login_failed`` to the audit log.
+
+    Committed here, because the caller is about to raise and ``get_db`` does
+    not commit a request that ends in an error: without this the record would
+    roll back with it. For an unknown email only a SHA-256 of the normalised
+    address is kept, so the log shows repeated probing without storing
+    whatever was typed.
+    """
+    metadata: dict[str, Any] = {"reason": reason}
+    if user_agent:
+        metadata["user_agent"] = user_agent[:256]
+    if user is not None:
+        user.failed_login_count = (user.failed_login_count or 0) + 1
+        user.last_failed_login_at = datetime.now(UTC)
+        metadata["failed_login_count"] = user.failed_login_count
+    else:
+        metadata["email_sha256"] = hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()
+    await record_audit(
+        db,
+        actor_user_id=user.id if user is not None else None,
+        org_id=user.org_id if user is not None else None,
+        action="auth.login_failed",
+        target_type="user" if user is not None else None,
+        target_id=user.id if user is not None else None,
+        metadata=metadata,
+        ip=ip_address,
+    )
+    await db.commit()
 
 
 def _token_claims(user: User, session_id: UUID) -> dict:

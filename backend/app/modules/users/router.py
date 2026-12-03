@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_user, require_role
+from app.core.dependencies import get_current_user, require_role, require_session_role, require_session_user
 from app.database import get_db
 from app.modules.users.schemas import (
     ApiKeyCreate,
@@ -103,7 +103,7 @@ async def list_active_sessions(
 )
 async def revoke_session(
     session_id: UUID,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_session_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Revoke a specific session."""
@@ -231,7 +231,7 @@ async def remove_member(
 async def create_api_key(
     org_id: UUID,
     body: ApiKeyCreate,
-    current_user: dict = Depends(require_role("owner", "admin")),
+    current_user: dict = Depends(require_session_role("owner", "admin")),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new API key for the organization."""
@@ -264,7 +264,7 @@ async def list_api_keys(
 async def revoke_api_key(
     org_id: UUID,
     key_id: UUID,
-    current_user: dict = Depends(require_role("owner", "admin")),
+    current_user: dict = Depends(require_session_role("owner", "admin")),
     db: AsyncSession = Depends(get_db),
 ):
     """Revoke an API key."""

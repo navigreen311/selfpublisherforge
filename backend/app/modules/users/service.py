@@ -4,9 +4,6 @@ Handles all business logic: user CRUD, org management, invitation flow,
 role validation, session management, and API key operations.
 """
 
-import hashlib
-import json
-import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -22,6 +19,7 @@ from app.core.tenant import get_current_org
 from app.models.organization import Organization as _OrgModel
 from app.models.user import User as _UserModel
 from app.models.user import UserSession as _SessionModel
+from app.modules.users import api_keys
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -36,13 +34,6 @@ _ROLE_HIERARCHY: dict[str, int] = {
 
 def _role_level(role: str) -> int:
     return _ROLE_HIERARCHY.get(role, 0)
-
-
-def _generate_api_key() -> tuple[str, str]:
-    """Return (full_key, prefix) for a new API key."""
-    raw = secrets.token_urlsafe(32)
-    prefix = raw[:8]
-    return raw, prefix
 
 
 # ─── Service Class ────────────────────────────────────────────────────────────
@@ -459,6 +450,9 @@ class UserService:
         await db.flush()
 
     # ── API Keys ──────────────────────────────────────────────────────────
+    # Thin wrappers over app.modules.users.api_keys, the one implementation
+    # (SHA-256 lookup hash, audited). Kept so the /orgs/{org_id}/api-keys
+    # routes and their callers keep their signatures.
 
     @staticmethod
     async def create_api_key(
@@ -467,73 +461,26 @@ class UserService:
         data: dict[str, Any],
         current_user: dict[str, Any],
     ) -> dict[str, Any]:
-        """Create a new API key for the organization."""
+        """Create a new API key for the organization, owned by the caller."""
         if current_user["role"] not in ("owner", "admin"):
             raise AppException(
                 status_code=403,
                 code="FORBIDDEN",
                 message="Only owner or admin can create API keys",
             )
-
-        raw_key, prefix = _generate_api_key()
-        key_id = uuid4()
-        now = datetime.now(UTC)
-        expires_at = None
-        if data.get("expires_in_days"):
-            expires_at = now + timedelta(days=data["expires_in_days"])
-
-        await db.execute(
-            sa_text(
-                "INSERT INTO api_keys (id, org_id, name, key_hash, prefix, scopes, "
-                "created_by, created_at, expires_at, is_active) "
-                "VALUES (:id, :oid, :name, :key_hash, :prefix, :scopes, "
-                ":created_by, :created_at, :expires_at, true)"
-            ),
-            {
-                "id": key_id,
-                "oid": org_id,
-                "name": data["name"],
-                "key_hash": hashlib.sha256(raw_key.encode()).hexdigest(),
-                "prefix": prefix,
-                "scopes": json.dumps(data.get("scopes", ["read"])),
-                "created_by": current_user["user_id"],
-                "created_at": now,
-                "expires_at": expires_at,
-            },
+        return await api_keys.create_api_key(
+            db,
+            org_id=org_id,
+            owner_user_id=current_user["user_id"],
+            name=data["name"],
+            scopes=data.get("scopes"),
+            expires_in_days=data.get("expires_in_days"),
         )
-        await db.flush()
-        return {
-            "id": key_id,
-            "name": data["name"],
-            "prefix": prefix,
-            "scopes": data.get("scopes", ["read"]),
-            "created_at": now,
-            "expires_at": expires_at,
-            "last_used_at": None,
-            "is_active": True,
-            "key": raw_key,
-        }
 
     @staticmethod
     async def list_api_keys(db: AsyncSession, org_id: UUID) -> list[dict[str, Any]]:
-        """List all API keys for the organization."""
-        result = await db.execute(
-            sa_text(
-                "SELECT id, name, prefix, scopes, created_at, expires_at, "
-                "last_used_at, is_active "
-                "FROM api_keys WHERE org_id = :oid AND is_active = true "
-                "ORDER BY created_at DESC"
-            ),
-            {"oid": org_id},
-        )
-        rows = []
-        for r in result.mappings().all():
-            row = dict(r)
-            # scopes may come back as a JSON string
-            if isinstance(row.get("scopes"), str):
-                row["scopes"] = json.loads(row["scopes"])
-            rows.append(row)
-        return rows
+        """List all live API keys for the organization."""
+        return await api_keys.list_api_keys(db, org_id)
 
     @staticmethod
     async def revoke_api_key(
@@ -542,28 +489,20 @@ class UserService:
         key_id: UUID,
         current_user: dict[str, Any],
     ) -> None:
-        """Revoke (soft-delete) an API key."""
+        """Revoke an API key of the organization."""
         if current_user["role"] not in ("owner", "admin"):
             raise AppException(
                 status_code=403,
                 code="FORBIDDEN",
                 message="Only owner or admin can revoke API keys",
             )
-
-        result = await db.execute(
-            sa_text(
-                "UPDATE api_keys SET is_active = false, updated_at = :now "
-                "WHERE id = :kid AND org_id = :oid AND is_active = true"
-            ),
-            {
-                "now": datetime.now(UTC),
-                "kid": key_id,
-                "oid": org_id,
-            },
-        )
-        if result.rowcount == 0:  # type: ignore[attr-defined]
-            raise AppException(
-                status_code=404,
-                code="API_KEY_NOT_FOUND",
-                message="API key not found or already revoked",
-            )
+        try:
+            await api_keys.revoke_api_key(db, org_id=org_id, key_id=key_id, actor_user_id=current_user["user_id"])
+        except AppException as exc:
+            if exc.status_code == 404:
+                raise AppException(
+                    status_code=404,
+                    code="API_KEY_NOT_FOUND",
+                    message="API key not found or already revoked",
+                ) from exc
+            raise
