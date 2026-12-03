@@ -180,7 +180,9 @@ async def test_assign_and_unassign_pen_name(client, db_session, org_a):
     pen = await _pen(client, org_a)
     project = await _project(client, org_a)
 
-    resp = await client.put(f"{PROJECTS}/{project['id']}/pen-name", json={"pen_name_id": pen["id"]}, headers=org_a.headers)
+    resp = await client.put(
+        f"{PROJECTS}/{project['id']}/pen-name", json={"pen_name_id": pen["id"]}, headers=org_a.headers
+    )
     assert resp.status_code == 200, resp.text
     assert resp.json()["pen_name_id"] == pen["id"]
     assert (await client.get(f"{PEN}/{pen['id']}", headers=org_a.headers)).json()["project_count"] == 1
@@ -209,10 +211,14 @@ async def test_assignment_across_orgs_is_404(client, org_a, org_b):
     b_project = await _project(client, org_b)
 
     # Org A's project, org B's pen name.
-    resp = await client.put(f"{PROJECTS}/{a_project['id']}/pen-name", json={"pen_name_id": b_pen["id"]}, headers=org_a.headers)
+    resp = await client.put(
+        f"{PROJECTS}/{a_project['id']}/pen-name", json={"pen_name_id": b_pen["id"]}, headers=org_a.headers
+    )
     assert resp.status_code == 404
     # Org B acting on org A's project.
-    resp = await client.put(f"{PROJECTS}/{a_project['id']}/pen-name", json={"pen_name_id": b_pen["id"]}, headers=org_b.headers)
+    resp = await client.put(
+        f"{PROJECTS}/{a_project['id']}/pen-name", json={"pen_name_id": b_pen["id"]}, headers=org_b.headers
+    )
     assert resp.status_code == 404
     # Creating a project with another org's pen name.
     resp = await client.post(f"{PROJECTS}/", json={"title": "x", "pen_name_id": a_pen["id"]}, headers=org_b.headers)
@@ -297,7 +303,9 @@ async def test_delete_bad_reassign_targets(client, org_a, org_b):
     await _project(client, org_a, pen_name_id=pen["id"])
     b_pen = await _pen(client, org_b)
 
-    assert (await client.delete(f"{PEN}/{pen['id']}?reassign_to={b_pen['id']}", headers=org_a.headers)).status_code == 404
+    assert (
+        await client.delete(f"{PEN}/{pen['id']}?reassign_to={b_pen['id']}", headers=org_a.headers)
+    ).status_code == 404
     assert (await client.delete(f"{PEN}/{pen['id']}?reassign_to={pen['id']}", headers=org_a.headers)).status_code == 422
     both = await client.delete(f"{PEN}/{pen['id']}?reassign_to={other['id']}&unassign=true", headers=org_a.headers)
     assert both.status_code == 422
@@ -326,7 +334,9 @@ async def test_other_org_cannot_see_or_touch_pen_names(client, db_session, org_a
         ("PATCH", f"{PEN}/{pen['id']}"),
         ("DELETE", f"{PEN}/{pen['id']}"),
     ]:
-        resp = await client.request(method, path, json={"name": "hijack"} if method == "PATCH" else None, headers=org_b.headers)
+        resp = await client.request(
+            method, path, json={"name": "hijack"} if method == "PATCH" else None, headers=org_b.headers
+        )
         assert resp.status_code == 404, (method, path, resp.status_code)
     assert (await client.get(f"{PEN}/analytics", headers=org_b.headers)).json()["items"] == []
 
