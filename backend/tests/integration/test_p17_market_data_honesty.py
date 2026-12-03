@@ -576,8 +576,7 @@ async def test_tracking_a_competitor_without_paapi_persists_nothing(
         count = (await db_session.execute(select(func.count()).select_from(CompetitorBook))).scalar_one()
     assert count == 0
 
-
-async def test_db_backed_market_endpoints_still_work_when_not_connected(client: AsyncClient, org_a, no_paapi):
+    # Endpoints backed by the org's own rows are unaffected by the missing connection.
     assert (await client.get(f"{API}/market/competitors", headers=org_a.headers)).json() == []
     assert (await client.get(f"{API}/market/snapshots", headers=org_a.headers)).json() == []
 

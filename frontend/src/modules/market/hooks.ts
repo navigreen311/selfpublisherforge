@@ -20,6 +20,7 @@ import type {
   MarketSnapshot,
   AIMarketSummaryData,
   SavedSearch,
+  MarketDataStatus,
 } from "./types";
 
 export type * from "./types";
@@ -47,6 +48,18 @@ const KEYS = {
 // ---------------------------------------------------------------------------
 // Hooks
 // ---------------------------------------------------------------------------
+
+/** Whether Amazon market data is connected (drives the "not connected" banner). */
+export function useMarketDataStatus() {
+  return useQuery<MarketDataStatus>({
+    queryKey: ["market", "status"],
+    queryFn: async () => {
+      const { data } = await api.get("/api/v1/market/status");
+      return data;
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+}
 
 export function useCategories(rootId?: string) {
   return useQuery<CategoryNode[]>({

@@ -10,14 +10,17 @@
     "kuCalculator": "KU Calculator"
   },
   "stats": {
-    "activeRules": "Active Rules",
+    "activeStrategies": "Active Strategies",
     "activeRulesCount": "Across {count} books",
-    "avgPrice": "Avg. Price",
-    "avgPriceChange": "+{percent}% vs. last month",
-    "avgRoyaltyRate": "Avg. Royalty Rate",
-    "avgRoyaltyRateNote": "Weighted by revenue",
-    "nextPriceChange": "Next Price Change",
-    "nextPriceChangeNote": "Scheduled this week"
+    "noStrategies": "No active strategies yet",
+    "avgPrice": "Avg. List Price",
+    "avgPriceNote": "Unit-weighted, last 30 days of royalty reports",
+    "avgRoyaltyRate": "Royalty Rate",
+    "avgRoyaltyRateNote": "Royalty / revenue, last 30 days",
+    "noRoyaltyData": "No royalty data in the last 30 days",
+    "scheduledChanges": "Scheduled Changes",
+    "nextChangeOn": "Next on {date}",
+    "noneScheduled": "None scheduled"
   },
   "tabs": {
     "overview": "Overview",
@@ -27,18 +30,21 @@
   },
   "recentChanges": {
     "title": "Recent Price Changes",
-    "revenue": "revenue"
+    "revenue": "revenue",
+    "empty": "No price changes recorded in the last 90 days."
   },
   "recommendations": {
     "title": "Recommendations",
-    "expectedImpact": "Expected impact:",
-    "apply": "Apply"
+    "subtitle": "Computed from each book's own royalty history (or tracked competitor prices), per strategy. Nothing is applied automatically.",
+    "empty": "No active strategies with books yet. Create a strategy to get recommendations from your sales history.",
+    "book": "Book {id}",
+    "method": "Method:",
+    "state": {
+      "ok": "Recommendation",
+      "insufficient_data": "Not enough data",
+      "not_applicable": "Not applicable",
+      "invalid_book_id": "Invalid book"
+    }
   },
-  "competitivePricing": {
-    "title": "Competitive Price Analysis",
-    "subtitle": "Compare your pricing against similar books in your genre",
-    "marketAverage": "Market Average",
-    "yourAverage": "Your Average",
-    "recommendation": "Recommendation"
-  }
+  "loading": "Loading…"
 }

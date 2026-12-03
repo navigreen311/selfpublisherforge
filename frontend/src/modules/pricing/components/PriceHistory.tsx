@@ -49,15 +49,9 @@ interface ChangeLogEntry {
   old: number;
   new: number;
   reason: string;
-  impact: number;
+  /** null = not measured. */
+  impact: number | null;
 }
-
-const MOCK_CHANGE_LOG: ChangeLogEntry[] = [
-  { date: "2026-02-08", book: "Digital Marketing", old: 9.99, new: 4.99, reason: "Promo", impact: 12.5 },
-  { date: "2026-02-05", book: "JavaScript Patterns", old: 2.99, new: 3.99, reason: "Strategy", impact: 8.3 },
-  { date: "2026-02-01", book: "Romance Rockies", old: 4.99, new: 0.99, reason: "Launch", impact: -15.2 },
-  { date: "2026-01-20", book: "Keto Guide", old: 7.99, new: 9.99, reason: "Value", impact: 5.1 },
-];
 
 function formatShortDate(dateStr: string): string {
   const date = new Date(dateStr);
@@ -87,11 +81,12 @@ export function PriceHistory() {
   const bookIdFilter = selectedBook !== "all" ? selectedBook : undefined;
   const { data: historyData } = usePriceHistory(bookIdFilter);
 
-  // Build the change log from API data or fall back to mock
+  // Build the change log from API data only. (It used to fall back to four
+  // invented books and prices whenever the history was empty.)
   const changeLog = useMemo<ChangeLogEntry[]>(() => {
     if (historyData && historyData.length > 0) {
       return historyData
-        .filter((entry) => entry.old_price !== undefined)
+        .filter((entry) => entry.old_price != null)
         .map((entry) => {
           const bookTitle =
             projects?.find((p) => p.id === entry.book_id)?.title ?? entry.book_id;
@@ -101,12 +96,12 @@ export function PriceHistory() {
             old: entry.old_price ?? 0,
             new: entry.new_price,
             reason: entry.reason ?? "Update",
-            impact: entry.revenue_impact_pct ?? 0,
+            impact: entry.revenue_impact_pct ?? null,
           };
         })
         .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     }
-    return MOCK_CHANGE_LOG;
+    return [];
   }, [historyData, projects]);
 
   // Build chart data: group by date, one line per book
@@ -226,15 +221,15 @@ export function PriceHistory() {
         {/* Summary Stats */}
         <div className="mt-6 grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="text-center">
-            <div className="text-2xl font-bold">${lowestPrice.toFixed(2)}</div>
+            <div className="text-2xl font-bold">{allPrices.length ? `$${lowestPrice.toFixed(2)}` : "—"}</div>
             <div className="text-xs text-muted-foreground">Lowest Price</div>
           </div>
           <div className="text-center">
-            <div className="text-2xl font-bold">${highestPrice.toFixed(2)}</div>
+            <div className="text-2xl font-bold">{allPrices.length ? `$${highestPrice.toFixed(2)}` : "—"}</div>
             <div className="text-xs text-muted-foreground">Highest Price</div>
           </div>
           <div className="text-center">
-            <div className="text-2xl font-bold">${currentPrice.toFixed(2)}</div>
+            <div className="text-2xl font-bold">{changeLog.length ? `$${currentPrice.toFixed(2)}` : "—"}</div>
             <div className="text-xs text-muted-foreground">Current Price</div>
           </div>
           <div className="text-center">
@@ -274,16 +269,20 @@ export function PriceHistory() {
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right">
-                    <span
-                      className={
-                        entry.impact >= 0
-                          ? "text-green-600 font-medium"
-                          : "text-red-600 font-medium"
-                      }
-                    >
-                      {entry.impact >= 0 ? "+" : ""}
-                      {entry.impact.toFixed(1)}%
-                    </span>
+                    {entry.impact == null ? (
+                      <span className="text-muted-foreground">—</span>
+                    ) : (
+                      <span
+                        className={
+                          entry.impact >= 0
+                            ? "text-green-600 font-medium"
+                            : "text-red-600 font-medium"
+                        }
+                      >
+                        {entry.impact >= 0 ? "+" : ""}
+                        {entry.impact.toFixed(1)}%
+                      </span>
+                    )}
                   </TableCell>
                 </TableRow>
               ))

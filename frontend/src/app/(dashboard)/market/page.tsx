@@ -11,6 +11,7 @@ import { AIMarketSummary } from "@/components/market-research/AIMarketSummary";
 import { KeywordResearch } from "@/components/market-research/KeywordResearch";
 import { CategoryExplorer } from "@/components/market-research/CategoryExplorer";
 import { TrendTracker } from "@/components/market-research/TrendTracker";
+import { MarketDataStatusBanner } from "@/components/market-research/MarketDataStatusBanner";
 
 // ---------------------------------------------------------------------------
 // Suggested searches (hardcoded examples)
@@ -141,6 +142,8 @@ export default function MarketResearchPage() {
         <h1 className="text-2xl font-bold tracking-tight">{t("title")}</h1>
         <p className="text-muted-foreground mt-1">{t("subtitle")}</p>
       </div>
+
+      <MarketDataStatusBanner />
 
       {/* ------------------------------------------------------------------ */}
       {/* Tabbed Interface                                                   */}

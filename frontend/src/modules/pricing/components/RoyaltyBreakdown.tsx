@@ -42,36 +42,19 @@ interface RoyaltyRow {
   royalty: number;
 }
 
-const MOCK_ROYALTY_DATA: RoyaltyRow[] = [
-  { book: "Keto Guide", price: 9.99, format: "Kindle", rate: "70%", units: 98, revenue: 979, royalty: 685 },
-  { book: "Keto Guide", price: 14.99, format: "Print", rate: "60%", units: 32, revenue: 480, royalty: 168 },
-  { book: "Keto Guide", format: "KU", units: 0, revenue: 0, royalty: 216 },
-  { book: "Startup Playbook", price: 12.99, format: "Kindle", rate: "70%", units: 45, revenue: 585, royalty: 409 },
-  { book: "Marketing Authors", price: 4.99, format: "Kindle", rate: "70%", units: 64, revenue: 319, royalty: 224 },
-];
-
-const MOCK_TIPS = [
-  {
-    type: "warning" as const,
-    text: "'Marketing for Authors' at $4.99 earns $3.49/sale (70%). If priced at $2.98, royalty drops to $1.04/sale (35%). Always price above $2.99 for Kindle unless running a promo.",
-  },
-  {
-    type: "info" as const,
-    text: "Print royalties are lower because of print costs. Current print cost for Keto Guide: $3.85 (250 pages, 6x9). Royalty = ($14.99 x 60%) - $3.85 = $5.14 per copy.",
-  },
-];
-
 interface RoyaltyBreakdownProps {
+  /** Highlights this price in the per-sale chart; nothing is highlighted when unknown. */
   currentPrice?: number;
 }
 
-export function RoyaltyBreakdown({ currentPrice = 4.99 }: RoyaltyBreakdownProps) {
+export function RoyaltyBreakdown({ currentPrice }: RoyaltyBreakdownProps) {
   const [period, setPeriod] = useState("30d");
 
   // Fetch royalty analysis from API
   const { data: analysisData } = useRoyaltyAnalysis(period);
 
-  // Build table rows from API data or fall back to mock
+  // Table rows come from the API only. (It used to fall back to invented
+  // books, sales and royalties whenever the analysis was empty.)
   const royaltyRows = useMemo<RoyaltyRow[]>(() => {
     if (analysisData?.rows && analysisData.rows.length > 0) {
       return analysisData.rows.map((row) => ({
@@ -84,26 +67,27 @@ export function RoyaltyBreakdown({ currentPrice = 4.99 }: RoyaltyBreakdownProps)
         royalty: row.royalty,
       }));
     }
-    return MOCK_ROYALTY_DATA;
+    return [];
   }, [analysisData]);
 
   // Totals
   const totalRevenue = royaltyRows.reduce((sum, r) => sum + r.revenue, 0);
   const totalRoyalty = royaltyRows.reduce((sum, r) => sum + r.royalty, 0);
+  // effective_rate is a fraction (0.68); it used to be printed as "0.68%".
   const effectiveRate =
-    analysisData?.effective_rate ??
-    (totalRevenue > 0 ? Math.round((totalRoyalty / totalRevenue) * 100) : 0);
+    totalRevenue > 0
+      ? Math.round((analysisData?.effective_rate ?? totalRoyalty / totalRevenue) * 1000) / 10
+      : null;
 
-  // Optimization tips from API or mock
-  const tips = useMemo(() => {
-    if (analysisData?.optimization_tips && analysisData.optimization_tips.length > 0) {
-      return analysisData.optimization_tips.map((tip, idx) => ({
-        type: idx === 0 ? ("warning" as const) : ("info" as const),
+  // Optimization tips from the API only.
+  const tips = useMemo(
+    () =>
+      (analysisData?.optimization_tips ?? []).map((tip, idx) => ({
+        type: idx === 0 && royaltyRows.length > 0 ? ("warning" as const) : ("info" as const),
         text: tip,
-      }));
-    }
-    return MOCK_TIPS;
-  }, [analysisData]);
+      })),
+    [analysisData, royaltyRows.length]
+  );
 
   // --- Existing bar chart data ---
   const pricePoints = [
@@ -115,20 +99,18 @@ export function RoyaltyBreakdown({ currentPrice = 4.99 }: RoyaltyBreakdownProps)
     return 0.35;
   };
 
+  // Royalty per sale at each price under the KDP ebook tiers: a rule, not an
+  // estimate. (The chart used to multiply this by an invented demand curve.)
   const barData = pricePoints.map((price) => {
     const royaltyRate = getRoyaltyRate(price);
-    const royaltyPerSale = price * royaltyRate;
-    const estimatedSales = calculateEstimatedSales(price);
-    const monthlyRoyalty = royaltyPerSale * estimatedSales * 30;
+    const royaltyPerSale = Math.round(price * royaltyRate * 100) / 100;
 
     return {
       price: `$${price.toFixed(2)}`,
       priceValue: price,
       royaltyRate: royaltyRate * 100,
       royaltyPerSale,
-      estimatedMonthlySales: estimatedSales,
-      monthlyRoyalty,
-      isCurrent: Math.abs(price - currentPrice) < 0.01,
+      isCurrent: currentPrice != null && Math.abs(price - currentPrice) < 0.01,
     };
   });
 
@@ -145,7 +127,7 @@ export function RoyaltyBreakdown({ currentPrice = 4.99 }: RoyaltyBreakdownProps)
             <SelectContent>
               <SelectItem value="30d">Last 30 Days</SelectItem>
               <SelectItem value="90d">Last 90 Days</SelectItem>
-              <SelectItem value="ytd">Year to Date</SelectItem>
+              <SelectItem value="365d">Last 12 Months</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -164,6 +146,13 @@ export function RoyaltyBreakdown({ currentPrice = 4.99 }: RoyaltyBreakdownProps)
             </TableRow>
           </TableHeader>
           <TableBody>
+            {royaltyRows.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={7} className="text-center text-muted-foreground py-8">
+                  No royalty records for this period. Import a royalty report to see the breakdown.
+                </TableCell>
+              </TableRow>
+            )}
             {royaltyRows.map((row, idx) => (
               <TableRow key={idx}>
                 <TableCell className="font-medium">{row.book}</TableCell>
@@ -196,7 +185,8 @@ export function RoyaltyBreakdown({ currentPrice = 4.99 }: RoyaltyBreakdownProps)
         </Table>
 
         <p className="mt-3 text-sm text-muted-foreground">
-          Effective royalty rate: <span className="font-semibold">{effectiveRate}%</span>
+          Effective royalty rate:{" "}
+          <span className="font-semibold">{effectiveRate == null ? "—" : `${effectiveRate}%`}</span>
         </p>
       </Card>
 
@@ -226,7 +216,7 @@ export function RoyaltyBreakdown({ currentPrice = 4.99 }: RoyaltyBreakdownProps)
 
       {/* Existing Royalty by Price Point Chart */}
       <Card className="p-6">
-        <h3 className="text-lg font-semibold mb-6">Royalty Breakdown by Price Point</h3>
+        <h3 className="text-lg font-semibold mb-6">Royalty per Sale by Price Point (KDP ebook tiers)</h3>
 
         <ResponsiveContainer width="100%" height={300}>
           <BarChart data={barData}>
@@ -234,7 +224,7 @@ export function RoyaltyBreakdown({ currentPrice = 4.99 }: RoyaltyBreakdownProps)
             <XAxis dataKey="price" tick={{ fontSize: 12 }} />
             <YAxis
               tick={{ fontSize: 12 }}
-              label={{ value: "Monthly Royalty ($)", angle: -90, position: "insideLeft" }}
+              label={{ value: "Royalty per sale ($)", angle: -90, position: "insideLeft" }}
             />
             <Tooltip
               content={({ active, payload }) => {
@@ -249,18 +239,13 @@ export function RoyaltyBreakdown({ currentPrice = 4.99 }: RoyaltyBreakdownProps)
                     <p className="text-sm">
                       Per Sale: <span className="font-medium">${d.royaltyPerSale.toFixed(2)}</span>
                     </p>
-                    <p className="text-sm">
-                      Est. Sales: <span className="font-medium">{d.estimatedMonthlySales}/month</span>
-                    </p>
-                    <p className="text-sm font-medium mt-1">
-                      Monthly: ${d.monthlyRoyalty.toFixed(2)}
-                    </p>
+
                   </div>
                 );
               }}
             />
             <Legend />
-            <Bar dataKey="monthlyRoyalty" name="Estimated Monthly Royalty ($)" radius={[4, 4, 0, 0]}>
+            <Bar dataKey="royaltyPerSale" name="Royalty per sale ($)" radius={[4, 4, 0, 0]}>
               {barData.map((entry, index) => (
                 <Cell
                   key={`cell-${index}`}
@@ -300,29 +285,7 @@ export function RoyaltyBreakdown({ currentPrice = 4.99 }: RoyaltyBreakdownProps)
           </div>
         </div>
 
-        {/* Sweet Spot Recommendation */}
-        <div className="mt-4 p-4 bg-blue-50 dark:bg-blue-950 rounded-lg">
-          <h4 className="font-medium mb-2">Sweet Spot Analysis</h4>
-          <p className="text-sm">
-            Based on typical price elasticity, the $2.99 - $4.99 range often maximizes total royalties by
-            balancing higher royalty rates (70%) with stronger sales volume. The highlighted bar shows your
-            current price point.
-          </p>
-        </div>
       </Card>
     </div>
   );
-}
-
-// Simple demand curve estimation (preserved from original)
-function calculateEstimatedSales(price: number): number {
-  const basePrice = 2.99;
-  const baseSales = 100;
-  const elasticity = -1.5;
-
-  const priceChange = (price - basePrice) / basePrice;
-  const salesChange = elasticity * priceChange;
-  const newSales = baseSales * (1 + salesChange);
-
-  return Math.max(Math.round(newSales), 5);
 }

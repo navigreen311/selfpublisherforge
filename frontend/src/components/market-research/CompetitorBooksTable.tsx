@@ -496,7 +496,7 @@ export function CompetitorBooksTable({
 
                     {/* Reviews + rating */}
                     <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <span>{book.reviews_count.toLocaleString()}</span>
+                      <span>{book.reviews_count != null ? book.reviews_count.toLocaleString() : "—"}</span>
                       {book.rating != null && (
                         <span className="text-xs text-muted-foreground ml-1">
                           ({formatRating(book.rating)})

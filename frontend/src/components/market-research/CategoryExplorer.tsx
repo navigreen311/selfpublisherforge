@@ -92,18 +92,23 @@ function MetricItem({ label, value }: { label: string; value: string }) {
 }
 
 /** Score badge with color coding. */
-function ScoreBadge({ label, score }: { label: string; score: number }) {
+function ScoreBadge({ label, score }: { label: string; score: number | null | undefined }) {
+  // null/undefined = not measured: show a dash, not NaN or an invented value.
   return (
     <div className="flex items-center justify-between rounded-lg border p-3">
       <span className="text-sm text-muted-foreground">{label}</span>
-      <Badge
-        className={cn(
-          "border text-xs font-bold tabular-nums",
-          scoreBadgeClasses(score),
-        )}
-      >
-        {Math.round(score)}
-      </Badge>
+      {score == null ? (
+        <span className="text-xs text-muted-foreground">—</span>
+      ) : (
+        <Badge
+          className={cn(
+            "border text-xs font-bold tabular-nums",
+            scoreBadgeClasses(score),
+          )}
+        >
+          {Math.round(score)}
+        </Badge>
+      )}
     </div>
   );
 }
