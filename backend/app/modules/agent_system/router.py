@@ -1,6 +1,13 @@
 """FastAPI router for the AI Agent System.
 
-All endpoints under /api/v1/agents.
+All endpoints under /api/v1/agents. The prefix is applied once, by main.py's
+``include_router(..., prefix=f"{prefix}/agents")``; paths here must not repeat
+it (they used to, which put half the API at /api/v1/agents/agents/...).
+
+Roles (D-3): reads are open to every member of the org, viewer included;
+anything that creates, changes, runs or stops agent work needs WRITE_ROLES;
+agent permission/budget config and the emergency stop / resume need
+owner or admin.
 """
 
 from __future__ import annotations
@@ -16,8 +23,12 @@ from app.core.dependencies import get_current_user, require_role
 from app.database import get_db
 from app.modules.agent_system import service
 from app.modules.agent_system.audit import list_audit_entries, record_audit
+from app.modules.agent_system.cancellation import ensure_org_not_stopped, get_org_control
 from app.modules.agent_system.governance import (
     emergency_stop as gov_emergency_stop,
+)
+from app.modules.agent_system.governance import (
+    resume as gov_resume,
 )
 from app.modules.agent_system.models import (
     AuditAction,
@@ -37,6 +48,7 @@ from app.modules.agent_system.schemas import (
     BudgetUpdate,
     CustomAgentCreateRequest,
     EmergencyStopResponse,
+    EmergencyStopStatusResponse,
     TaskApproveRequest,
     TaskCancelRequest,
     TaskCreate,
@@ -52,6 +64,12 @@ from app.modules.agent_system.schemas import (
 )
 
 router = APIRouter()
+
+# Roles that may create, run, change or cancel agent work (D-3). Module-local
+# on purpose -- see PARALLEL_BUILD.md D-3. Viewers can read but not write.
+WRITE_ROLES = ("owner", "admin", "editor", "writer")
+# The kill switch and its resume are owner/admin only.
+STOP_ROLES = ("owner", "admin")
 
 
 def _get_client_ip(request: Request) -> str | None:
@@ -164,7 +182,7 @@ async def create_task(
     payload: TaskCreate,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Create a new agent task."""
     # Verify agent exists
@@ -241,10 +259,10 @@ async def get_task(
 )
 async def approve_task(
     task_id: UUID,
-    payload: TaskApproveRequest,
     request: Request,
+    payload: TaskApproveRequest | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Approve task output."""
     try:
@@ -253,7 +271,7 @@ async def approve_task(
             task_id,
             current_user["org_id"],
             approved_by=current_user["user_id"],
-            payload=payload,
+            payload=payload or TaskApproveRequest(),
             ip_address=_get_client_ip(request),
         )
     except ValueError as e:
@@ -275,7 +293,7 @@ async def reject_task(
     payload: TaskRejectRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Reject and optionally regenerate."""
     try:
@@ -306,7 +324,7 @@ async def cancel_task(
     payload: TaskCancelRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Cancel running task."""
     try:
@@ -342,7 +360,7 @@ async def create_workflow(
     payload: WorkflowCreate,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Create a multi-step workflow."""
     workflow = await service.create_workflow(
@@ -457,7 +475,7 @@ async def update_budgets(
 async def emergency_stop(
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("admin", "owner")),
+    current_user: dict = Depends(require_role(*STOP_ROLES)),
 ):
     """Emergency stop all running tasks and workflows."""
     tasks_cancelled, workflows_cancelled = await gov_emergency_stop(
@@ -469,7 +487,62 @@ async def emergency_stop(
     return EmergencyStopResponse(
         tasks_cancelled=tasks_cancelled,
         workflows_cancelled=workflows_cancelled,
-        message=f"Emergency stop complete. {tasks_cancelled} tasks and {workflows_cancelled} workflows cancelled.",
+        message=(
+            f"Emergency stop complete. {tasks_cancelled} tasks and {workflows_cancelled} workflows cancelled. "
+            "New agent work is refused until an owner or admin resumes."
+        ),
+        emergency_stop_active=True,
+    )
+
+
+@router.get(
+    "/emergency-stop",
+    response_model=EmergencyStopStatusResponse,
+    summary="Emergency stop status",
+    description="Whether the agent emergency stop is active for the organization.",
+)
+async def emergency_stop_status(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Report the org's kill-switch state."""
+    control = await get_org_control(db, current_user["org_id"])
+    if control is None:
+        return EmergencyStopStatusResponse(emergency_stop_active=False)
+    return EmergencyStopStatusResponse(
+        emergency_stop_active=control.emergency_stop_active,
+        stopped_at=control.stopped_at,
+        resumed_at=control.resumed_at,
+    )
+
+
+@router.post(
+    "/emergency-stop/resume",
+    response_model=EmergencyStopStatusResponse,
+    summary="Resume agents after an emergency stop",
+    description=(
+        "Clear the emergency stop so new agent work can be created again. Cancelled work stays "
+        "cancelled. Requires admin or owner role."
+    ),
+)
+async def emergency_stop_resume(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_role(*STOP_ROLES)),
+):
+    """Turn the org's kill switch off."""
+    was_stopped = await gov_resume(
+        db,
+        current_user["org_id"],
+        actor_id=current_user["user_id"],
+        ip_address=_get_client_ip(request),
+    )
+    control = await get_org_control(db, current_user["org_id"])
+    return EmergencyStopStatusResponse(
+        emergency_stop_active=False,
+        stopped_at=control.stopped_at if control else None,
+        resumed_at=control.resumed_at if control else None,
+        message="Agents resumed." if was_stopped else "Emergency stop was not active.",
     )
 
 
@@ -519,7 +592,7 @@ async def get_audit_trail(
 
 
 @router.post(
-    "/agents/{agent_id}/tasks",
+    "/{agent_id}/tasks",
     response_model=TaskExecutionResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create and run a task",
@@ -530,7 +603,7 @@ async def create_agent_task(
     payload: TaskCreateRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("member")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Create and execute a task for a specific agent."""
     from app.modules.agent_system.task_runner import execute_task
@@ -579,7 +652,7 @@ async def create_agent_task(
 
 
 @router.post(
-    "/agents/tasks/{task_id}/regenerate",
+    "/tasks/{task_id}/regenerate",
     response_model=TaskExecutionResponse,
     summary="Regenerate task output",
     description="Re-run a task to generate new output.",
@@ -587,7 +660,7 @@ async def create_agent_task(
 async def regenerate_task(
     task_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("member")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Regenerate task output."""
     from app.modules.agent_system.task_runner import execute_task
@@ -599,6 +672,13 @@ async def regenerate_task(
     agent = await service.get_agent(db, task.agent_id, current_user["org_id"])
     if agent is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    await ensure_org_not_stopped(db, current_user["org_id"])
+    if task.status in (TaskStatus.CANCELLED, TaskStatus.RUNNING):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot regenerate a task in status '{task.status.value}'; create a new task instead.",
+        )
 
     # Reset task status and re-execute
     task.status = TaskStatus.PENDING
@@ -620,7 +700,7 @@ async def regenerate_task(
 
 
 @router.post(
-    "/agents/tasks/{task_id}/rate",
+    "/tasks/{task_id}/rate",
     response_model=TaskResponse,
     summary="Rate task output",
     description="Rate the quality of a task's output (1-5 stars).",
@@ -629,7 +709,7 @@ async def rate_task(
     task_id: UUID,
     payload: TaskRateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("member")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Rate task output quality."""
     task = await service.get_task(db, task_id, current_user["org_id"])
@@ -644,7 +724,7 @@ async def rate_task(
 
 
 @router.post(
-    "/agents/tasks/{task_id}/stop",
+    "/tasks/{task_id}/stop",
     response_model=TaskResponse,
     summary="Stop running task",
     description="Stop a currently running task.",
@@ -652,7 +732,7 @@ async def rate_task(
 async def stop_running_task(
     task_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("member")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Stop a running task."""
     from app.modules.agent_system.task_runner import stop_task
@@ -665,14 +745,14 @@ async def stop_running_task(
 
 
 @router.get(
-    "/agents/tasks/{task_id}/stream",
+    "/tasks/{task_id}/stream",
     summary="Stream task execution",
     description="Server-Sent Events stream of task execution progress.",
 )
 async def stream_task(
     task_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("member")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Stream task execution progress via SSE."""
     from app.modules.agent_system.task_runner import stream_task_execution
@@ -689,7 +769,7 @@ async def stream_task(
 
 
 @router.get(
-    "/agents/usage",
+    "/usage",
     response_model=AgentUsageResponse,
     summary="Get usage statistics",
     description="Get agent usage stats including tasks, tokens, and costs.",
@@ -697,7 +777,7 @@ async def stream_task(
 async def get_agent_usage(
     period: str = Query("30d", description="Time period (e.g., 7d, 30d, 90d)"),
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("member")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Get usage statistics for agents."""
     from sqlalchemy import func, select
@@ -784,7 +864,7 @@ async def get_agent_usage(
 
 
 @router.patch(
-    "/agents/{agent_id}",
+    "/{agent_id}",
     response_model=AgentResponse,
     summary="Configure agent",
     description="Update agent configuration and settings.",
@@ -794,7 +874,7 @@ async def configure_agent(
     payload: AgentConfigureRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("member")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Configure agent settings."""
     # Map AgentConfigureRequest to AgentConfigUpdate
@@ -839,7 +919,7 @@ async def configure_agent(
 
 
 @router.post(
-    "/agents",
+    "",
     response_model=AgentResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create custom agent",
@@ -849,7 +929,7 @@ async def create_custom_agent(
     payload: CustomAgentCreateRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("member")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Create a custom agent."""
     from app.modules.agent_system.models import Agent, AgentType
@@ -894,7 +974,7 @@ async def create_custom_agent(
 
 
 @router.delete(
-    "/agents/{agent_id}",
+    "/{agent_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete custom agent",
     description="Delete a custom agent (soft delete).",
@@ -903,7 +983,7 @@ async def delete_custom_agent(
     agent_id: UUID,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("member")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Delete a custom agent."""
     agent = await service.get_agent(db, agent_id, current_user["org_id"])

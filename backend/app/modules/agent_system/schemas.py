@@ -266,6 +266,16 @@ class EmergencyStopResponse(BaseModel):
     tasks_cancelled: int
     workflows_cancelled: int
     message: str
+    emergency_stop_active: bool = True
+
+
+class EmergencyStopStatusResponse(BaseModel):
+    """Whether the org's agent kill switch is on (GET status / POST resume)."""
+
+    emergency_stop_active: bool
+    stopped_at: datetime | None = None
+    resumed_at: datetime | None = None
+    message: str | None = None
 
 
 # ---------------------------------------------------------------------------
