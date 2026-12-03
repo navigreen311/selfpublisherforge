@@ -173,9 +173,10 @@ def _mounted_routes() -> set[tuple[str, str]]:
     return out
 
 
-@pytest.mark.parametrize(("method", "path"), FRONTEND_AUDIOBOOK_CALLS)
-async def test_every_frontend_audiobook_call_is_a_mounted_route(method, path):
-    assert (method, path) in _mounted_routes(), f"{method} {path} is called by the studio but not mounted"
+async def test_every_frontend_audiobook_call_is_a_mounted_route():
+    mounted = _mounted_routes()
+    missing = [f"{m} {p}" for m, p in FRONTEND_AUDIOBOOK_CALLS if (m, p) not in mounted]
+    assert missing == [], f"called by the studio but not mounted: {missing}"
 
 
 async def test_double_prefixed_routes_are_gone():
@@ -213,6 +214,10 @@ async def test_pause_resume_other_org_404(client: AsyncClient, db_session: Async
     db_session.expire_all()
     row = (await db_session.execute(select(AudiobookProject).where(AudiobookProject.id == project_id))).scalar_one()
     assert row.status == "generating"
+
+    # The owner can still pause it.
+    r = await client.patch(f"{base}/pause", headers=org_a.headers)
+    assert r.status_code == 200, r.text
 
 
 # ---------------------------------------------------------------------------
@@ -255,8 +260,9 @@ async def test_cost_estimate_without_a_price_says_so(client: AsyncClient, db_ses
 
 async def test_cost_estimate_other_org_404(client: AsyncClient, db_session: AsyncSession, org_a, org_b):
     project, _ = await _seed_project(db_session, org_a.org_id)
-    r = await client.get(f"{API}/audiobooks/projects/{project.id}/cost-estimate", headers=org_b.headers)
-    assert r.status_code == 404
+    url = f"{API}/audiobooks/projects/{project.id}/cost-estimate"
+    assert (await client.get(url, headers=org_b.headers)).status_code == 404
+    assert (await client.get(url, headers=org_a.headers)).status_code == 200
 
 
 # ---------------------------------------------------------------------------
@@ -332,9 +338,12 @@ async def test_acx_validation_measured_file_reports_failed_checks(
 
 
 async def test_acx_validation_other_org_404(client: AsyncClient, db_session: AsyncSession, org_a, org_b):
-    project, _ = await _seed_project(db_session, org_a.org_id)
-    r = await client.post(f"{API}/audiobooks/projects/{project.id}/validate", headers=org_b.headers)
-    assert r.status_code == 404
+    project, _ = await _seed_project(db_session, org_a.org_id, chapters=[{"status": "pending"}])
+    url = f"{API}/audiobooks/projects/{project.id}/validate"
+    assert (await client.post(url, headers=org_b.headers)).status_code == 404
+    r = await client.post(url, headers=org_a.headers)
+    assert r.status_code == 200
+    assert r.json()["validated"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -394,7 +403,7 @@ async def test_generation_routes_other_org_404(
     project, (chapter,) = await _seed_project(
         db_session, org_a.org_id, chapters=[{"status": "review", "audio_url": "s3:///x.mp3"}]
     )
-    chapter_id, project_id = chapter.id, project.id
+    chapter_id, project_id, org_a_id = chapter.id, project.id, org_a.org_id
     base = f"{API}/audiobooks/{project_id}"
     responses = [
         await client.post(f"{base}/chapters/{chapter.id}/generate", headers=org_b.headers),
@@ -409,6 +418,11 @@ async def test_generation_routes_other_org_404(
     db_session.expire_all()
     row = (await db_session.execute(select(AudiobookChapter).where(AudiobookChapter.id == chapter_id))).scalar_one()
     assert row.status == "review"
+
+    # The owner's regenerate goes through and queues for org A.
+    r = await client.post(f"{base}/chapters/{chapter_id}/regenerate", headers=org_a.headers)
+    assert r.status_code == 202, r.text
+    assert recorded_delays[-1][1] == {"org_id": str(org_a_id)}
 
 
 async def test_wizard_create_with_other_orgs_manuscript_is_404(
