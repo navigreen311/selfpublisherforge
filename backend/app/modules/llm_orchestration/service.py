@@ -104,11 +104,16 @@ class LLMOrchestrationService:
     Wraps :class:`LLMOrchestrator` and exposes a simplified interface that
     accepts Pydantic request schemas and returns Pydantic response schemas.
 
+    A bare ``LLMOrchestrationService()`` has NO providers and can only return
+    empty content. Application code should use
+    :func:`app.modules.llm_orchestration.factory.get_llm_service` (or
+    :func:`~app.modules.llm_orchestration.factory.generate_text`), which
+    registers the providers whose API keys are configured and refuses loudly
+    when none are.
+
     Usage::
 
-        service = LLMOrchestrationService()
-        service.register_provider(ProviderName.ANTHROPIC, AnthropicProvider())
-        service.register_provider(ProviderName.OPENAI, OpenAIProvider())
+        service = get_llm_service()
 
         response = await service.complete(CompletionRequest(...))
     """
@@ -138,6 +143,15 @@ class LLMOrchestrationService:
     def register_provider(self, name: ProviderName, provider: BaseLLMProvider) -> None:
         """Register an LLM provider implementation."""
         self._orchestrator.register_provider(name, provider)
+
+    @property
+    def registered_providers(self) -> frozenset[ProviderName]:
+        """Names of the providers currently registered."""
+        return self._orchestrator.registered_providers
+
+    def can_serve(self, task_type: str) -> bool:
+        """Return True if a registered provider can serve *task_type*."""
+        return self._orchestrator.can_serve(task_type)
 
     # ------------------------------------------------------------------
     # Completion (single-turn)

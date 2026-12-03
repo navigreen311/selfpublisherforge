@@ -11,6 +11,14 @@ Model-agnostic orchestration for AI generation tasks including:
 
 from app.modules.llm_orchestration.cache import SemanticCache
 from app.modules.llm_orchestration.cost_tracker import CostTracker
+from app.modules.llm_orchestration.factory import (
+    ImageGenerationNotConfiguredError,
+    LLMGenerationFailedError,
+    LLMProviderNotConfiguredError,
+    build_default_providers,
+    generate_text,
+    get_llm_service,
+)
 from app.modules.llm_orchestration.orchestrator import LLMOrchestrator
 from app.modules.llm_orchestration.quality import QualityAssurance
 from app.modules.llm_orchestration.router import router
@@ -32,6 +40,13 @@ from app.modules.llm_orchestration.service import LLMOrchestrationService
 __all__ = [
     "LLMOrchestrator",
     "LLMOrchestrationService",
+    # Provider factory
+    "build_default_providers",
+    "get_llm_service",
+    "generate_text",
+    "LLMProviderNotConfiguredError",
+    "LLMGenerationFailedError",
+    "ImageGenerationNotConfiguredError",
     "ModelRouter",
     "TaskType",
     "CostTracker",

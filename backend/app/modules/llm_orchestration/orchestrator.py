@@ -88,6 +88,24 @@ class LLMOrchestrator:
         """Register a provider implementation."""
         self._providers[name] = provider
 
+    @property
+    def registered_providers(self) -> frozenset[ProviderName]:
+        """Names of the providers currently registered."""
+        return frozenset(self._providers)
+
+    def can_serve(self, task_type: str) -> bool:
+        """Return True if at least one model in the task's chain has a provider.
+
+        When this is False, :meth:`generate` can only return empty content,
+        so callers should refuse the request instead of calling it.
+        """
+        from app.modules.llm_orchestration.router_config import TaskType
+
+        task = TaskType(task_type)
+        return any(
+            self._router.get_provider(model_id) in self._providers for model_id in self._router.get_full_chain(task)
+        )
+
     # ------------------------------------------------------------------
     # Non-streaming generation
     # ------------------------------------------------------------------
