@@ -15,8 +15,10 @@ from sqlalchemy import or_, select, update
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import record_audit
 from app.core.exceptions import AppException
 from app.core.sql import assert_known_columns
+from app.core.tenant import get_current_org
 from app.models.organization import Organization as _OrgModel
 from app.models.user import User as _UserModel
 from app.models.user import UserSession as _SessionModel
@@ -154,6 +156,14 @@ class UserService:
                 code="SESSION_NOT_FOUND",
                 message="Session not found or already revoked",
             )
+        await record_audit(
+            db,
+            actor_user_id=user_id,
+            org_id=get_current_org(),
+            action="session.revoked",
+            target_type="user_session",
+            target_id=session_id,
+        )
 
     @staticmethod
     async def list_active_session_rows(db: AsyncSession, user_id: UUID) -> list[_SessionModel]:
@@ -188,8 +198,19 @@ class UserService:
         if keep_session_id is not None:
             stmt = stmt.where(_SessionModel.id != keep_session_id)
         result = await db.execute(stmt.values(revoked_at=datetime.now(UTC)))
+        revoked = int(result.rowcount or 0)  # type: ignore[attr-defined]
+        if revoked:
+            await record_audit(
+                db,
+                actor_user_id=user_id,
+                org_id=get_current_org(),
+                action="session.revoked_others",
+                target_type="user",
+                target_id=user_id,
+                metadata={"revoked": revoked, "kept_session_id": keep_session_id},
+            )
         await db.flush()
-        return int(result.rowcount or 0)  # type: ignore[attr-defined]
+        return revoked
 
     @staticmethod
     async def list_login_rows(db: AsyncSession, user_id: UUID, limit: int = 50) -> list[_SessionModel]:
@@ -375,6 +396,15 @@ class UserService:
                 code="MEMBER_NOT_FOUND",
                 message="Member not found in this organization",
             )
+        await record_audit(
+            db,
+            actor_user_id=current_user["user_id"],
+            org_id=org_id,
+            action="member.role_changed",
+            target_type="user",
+            target_id=target_user_id,
+            metadata={"new_role": new_role},
+        )
         await db.flush()
         return {"user_id": target_user_id, "role": new_role}
 

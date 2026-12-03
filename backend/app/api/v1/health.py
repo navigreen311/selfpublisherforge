@@ -2,14 +2,23 @@
 Enhanced health-check endpoints.
 
 - ``GET /health``          -- basic liveness (for load balancers)
-- ``GET /health/ready``    -- readiness (DB, Redis, Elasticsearch)
+- ``GET /health/ready``    -- readiness (DB, Redis, Celery broker), each check
+                              bounded by ``READINESS_CHECK_TIMEOUT_SECONDS``
 - ``GET /health/detailed`` -- full diagnostics (admin only)
+
+``app.main`` mounts ``health_ready`` at ``/health/ready`` and
+``/api/v1/health/ready``; ``/health`` there stays the plain liveness probe.
+Elasticsearch is reported by ``/health/detailed`` but is not a readiness
+condition: only the knowledge-vault search needs it, and a missing search
+cluster must not take every API task out of the load balancer.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
+from collections.abc import Awaitable
 from typing import Any
 
 import redis.asyncio as redis
@@ -31,6 +40,10 @@ router = APIRouter(tags=["health"])
 
 _start_time = time.time()
 
+# Each readiness check gets at most this long; a black-holed dependency must
+# not hang the probe past the load balancer's own timeout.
+READINESS_CHECK_TIMEOUT_SECONDS = 2.0
+
 
 def _uptime_seconds() -> float:
     return round(time.time() - _start_time, 2)
@@ -46,17 +59,51 @@ async def _check_db(db: AsyncSession) -> dict[str, Any]:
         return {"status": "unhealthy", "error": str(exc)}
 
 
+async def _ping_redis_url(url: str) -> None:
+    r = redis.from_url(
+        url,
+        decode_responses=True,
+        socket_connect_timeout=READINESS_CHECK_TIMEOUT_SECONDS,
+        socket_timeout=READINESS_CHECK_TIMEOUT_SECONDS,
+    )
+    try:
+        await r.ping()
+    finally:
+        await r.close()
+
+
 async def _check_redis() -> dict[str, Any]:
     """Verify Redis connectivity."""
     settings = get_settings()
     try:
-        r = redis.from_url(settings.REDIS_URL, decode_responses=True)
-        await r.ping()
-        await r.close()
+        await _ping_redis_url(settings.REDIS_URL)
         return {"status": "healthy"}
     except (RedisConnectionError, RedisError, ConnectionError, TimeoutError, OSError) as exc:
         logger.warning("Redis health check failed", exc_info=True)
         return {"status": "unhealthy", "error": str(exc)}
+
+
+async def _check_broker() -> dict[str, Any]:
+    """Verify the Celery broker is reachable (a Redis URL in every deployment)."""
+    settings = get_settings()
+    url = settings.CELERY_BROKER_URL
+    if not url.startswith(("redis://", "rediss://")):
+        return {"status": "unknown", "detail": "non-Redis broker is not probed"}
+    try:
+        await _ping_redis_url(url)
+        return {"status": "healthy"}
+    except (RedisConnectionError, RedisError, ConnectionError, TimeoutError, OSError) as exc:
+        logger.warning("Celery broker health check failed", exc_info=True)
+        return {"status": "unhealthy", "error": str(exc)}
+
+
+async def _bounded(check: Awaitable[dict[str, Any]], name: str) -> dict[str, Any]:
+    """Run one check under the readiness timeout."""
+    try:
+        return await asyncio.wait_for(check, timeout=READINESS_CHECK_TIMEOUT_SECONDS)
+    except TimeoutError:
+        logger.warning("%s readiness check timed out", name)
+        return {"status": "unhealthy", "error": f"timed out after {READINESS_CHECK_TIMEOUT_SECONDS}s"}
 
 
 async def _check_elasticsearch() -> dict[str, Any]:
@@ -94,21 +141,24 @@ async def health_ready(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """
     Readiness probe.
 
-    Checks connectivity to the primary backing services (database,
-    Redis, Elasticsearch).  Returns 503 if any dependency is
-    unreachable.
+    Checks the database, Redis and the Celery broker concurrently, each
+    bounded by ``READINESS_CHECK_TIMEOUT_SECONDS``. Returns 503 if any of
+    them is unreachable (a non-Redis broker is reported as "unknown" and
+    does not fail readiness).
     """
-    db_status = await _check_db(db)
-    redis_status = await _check_redis()
-    es_status = await _check_elasticsearch()
+    db_status, redis_status, broker_status = await asyncio.gather(
+        _bounded(_check_db(db), "database"),
+        _bounded(_check_redis(), "redis"),
+        _bounded(_check_broker(), "broker"),
+    )
 
     dependencies = {
         "database": db_status,
         "redis": redis_status,
-        "elasticsearch": es_status,
+        "broker": broker_status,
     }
 
-    all_healthy = all(d["status"] == "healthy" for d in dependencies.values())
+    all_healthy = all(d["status"] in ("healthy", "unknown") for d in dependencies.values())
 
     result: dict[str, Any] = {
         "status": "ready" if all_healthy else "not_ready",

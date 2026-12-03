@@ -1,11 +1,14 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.requests import HTTPConnection
 
 from app.config import get_settings
+from app.core import tier_guard
 from app.core.error_handler import register_error_handlers
+from app.core.logging import setup_logging
 from app.core.middleware import (
     CorrelationIDMiddleware,
     RequestLoggingMiddleware,
@@ -16,6 +19,7 @@ from app.core.middleware import (
 from app.core.observability import register_observability
 from app.core.openapi import custom_openapi_schema
 from app.core.rate_limit import RateLimitMiddleware, RuleSet
+from app.core.tenant import TenantContextMiddleware
 from app.database import init_db
 
 logger = logging.getLogger(__name__)
@@ -83,8 +87,22 @@ def _log_startup_config_warnings() -> None:
         logger.info("Integrations NOT configured: %s", ", ".join(not_configured))
 
 
+async def _tier_enforcement(connection: HTTPConnection) -> None:
+    """App-wide dependency: every route passes through tier_guard.enforce.
+
+    A no-op until P-19 fills ``tier_guard.enforce``; mounted now so that
+    plan-limit enforcement never needs another edit to this file. Declared
+    on ``HTTPConnection`` so it also resolves for WebSocket routes.
+    """
+    await tier_guard.enforce(connection)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Structured JSON logging for the running server. Not under pytest:
+    # setup_logging replaces the root handlers, which would remove caplog's.
+    if settings.ENVIRONMENT != "test":
+        setup_logging()
     await init_db()
     _log_startup_config_warnings()
     yield
@@ -103,6 +121,7 @@ def create_app() -> FastAPI:
         redoc_url=f"{settings.API_V1_PREFIX}/redoc",
         openapi_url=f"{settings.API_V1_PREFIX}/openapi.json",
         lifespan=lifespan,
+        dependencies=[Depends(_tier_enforcement)],
     )
 
     # ------------------------------------------------------------------
@@ -121,13 +140,18 @@ def create_app() -> FastAPI:
     #   CORS            -> answers preflights itself (never rate-limited) and
     #                      adds Access-Control-* to every response from below,
     #                      429s included, so the browser can read them.
-    #   RateLimit       -> innermost: only real requests reach it; a 429 is
-    #                      returned before routing or auth runs.
+    #   RateLimit       -> only real requests reach it; a 429 is returned
+    #                      before routing or auth runs.
+    #   TenantContext   -> innermost: clears the tenant context/bypass so each
+    #                      request starts unscoped (app/core/tenant.py).
     #
     # Exception: an unhandled error becomes a 500 in Starlette's
     # ServerErrorMiddleware, which sits outside all of these, so a 500 has
     # none of the headers above. Handled errors (AppException, 404, 422) do.
     # ------------------------------------------------------------------
+    # Innermost of all: each request starts with no tenant context and no
+    # bypass; get_current_user then scopes it to the caller's org (D-6).
+    app.add_middleware(TenantContextMiddleware)
     app.add_middleware(
         RateLimitMiddleware,
         enabled=settings.rate_limit_enabled,
@@ -172,6 +196,19 @@ def create_app() -> FastAPI:
     async def health():
         """Return service health status and version."""
         return {"status": "healthy", "version": settings.APP_VERSION}
+
+    # Readiness: DB, Redis and the Celery broker, each with a timeout
+    # (app/api/v1/health.py). /health above stays the liveness probe.
+    from app.api.v1.health import health_ready
+
+    app.add_api_route("/health/ready", health_ready, methods=["GET"], summary="Readiness check", tags=["health"])
+    app.add_api_route(
+        f"{settings.API_V1_PREFIX}/health/ready",
+        health_ready,
+        methods=["GET"],
+        summary="Readiness check (prefixed)",
+        tags=["health"],
+    )
 
     # Register module routers
     _register_routers(app)

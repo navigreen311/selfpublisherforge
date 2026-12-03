@@ -572,7 +572,9 @@ async def create_page(db: AsyncSession, org_id: UUID, comic_id: UUID, payload: d
         )
     )
     count_result = await db.execute(count_stmt)
-    await db.execute(update(Comic).where(Comic.id == comic_id).values(page_count=count_result.scalar() or 0))
+    await db.execute(
+        update(Comic).where(Comic.id == comic_id, Comic.org_id == org_id).values(page_count=count_result.scalar() or 0)
+    )
 
     return _page_to_dict(page)
 
@@ -992,7 +994,9 @@ async def generate_next_page(db: AsyncSession, org_id: UUID, comic_id: UUID, pay
         )
     )
     count_result = await db.execute(count_stmt)
-    await db.execute(update(Comic).where(Comic.id == comic_id).values(page_count=count_result.scalar() or 0))
+    await db.execute(
+        update(Comic).where(Comic.id == comic_id, Comic.org_id == org_id).values(page_count=count_result.scalar() or 0)
+    )
 
     return {
         "comic_id": str(comic_id),

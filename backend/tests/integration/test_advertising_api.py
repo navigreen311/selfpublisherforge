@@ -26,6 +26,7 @@ from app.modules.advertising.schemas import (
     CampaignType,
     MatchType,
 )
+from tests.tenant_helpers import as_tenant_user
 
 # ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -104,7 +105,7 @@ async def client(test_db, mock_user):
 
     from app.core.dependencies import get_current_user
 
-    app.dependency_overrides[get_current_user] = lambda: mock_user
+    app.dependency_overrides[get_current_user] = as_tenant_user(lambda: mock_user)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

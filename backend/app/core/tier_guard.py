@@ -20,6 +20,7 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import HTTPConnection
 
 from app.core.dependencies import get_current_user
 from app.database import get_db
@@ -133,3 +134,20 @@ def require_module(module_slug: str) -> Callable:
         return current_user
 
     return _tier_checker
+
+
+# ---------------------------------------------------------------------------
+# App-wide tier hook (P-00 mounts it; P-19 fills it)
+# ---------------------------------------------------------------------------
+
+
+async def enforce(request: HTTPConnection) -> None:
+    """Called once per request/websocket by an app-wide dependency in main.py.
+
+    A no-op until P-19 implements plan-limit enforcement here, so that adding
+    tier gating never needs another edit to main.py. When it does, it must
+    honour ``get_settings().tier_enforcement_enabled`` (off under
+    ENVIRONMENT=test unless a test enables it) and must not query tenant
+    tables before ``get_current_user`` has set the org context.
+    """
+    return

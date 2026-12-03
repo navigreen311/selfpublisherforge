@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.contracts import SuccessResponse
 from app.core.dependencies import get_current_user
+from app.core.tenant import tenant_bypass
 from app.database import get_db
 from app.modules.cover_design import service
 from app.modules.cover_design.schemas import (
@@ -369,12 +370,14 @@ async def vote_on_ab_test_endpoint(
     db: AsyncSession = Depends(get_db),
 ):
     """Public endpoint - no authentication required."""
-    result = await service.vote_on_ab_test(
-        db,
-        test_id,
-        choice=request.choice,
-        voter_fingerprint=request.voter_fingerprint,
-    )
+    # No caller org exists here: the (unguessable) test id is the capability.
+    with tenant_bypass("covers: public A/B vote resolves the test by its id"):
+        result = await service.vote_on_ab_test(
+            db,
+            test_id,
+            choice=request.choice,
+            voter_fingerprint=request.voter_fingerprint,
+        )
     return SuccessResponse(data=result)
 
 

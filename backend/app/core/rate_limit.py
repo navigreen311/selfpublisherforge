@@ -216,6 +216,19 @@ _EXTRA_RULES: dict[str, RateLimitRule] = {
     "POST /api/v1/auth/mfa/verify": RateLimitRule(limit=5, window=300),
 }
 
+# Public review widget (P-07), mounted at /api/v1/public/reviews in main.py.
+# Embedded on third-party sites and called anonymously, so it is keyed by
+# client IP even if a bearer token happens to be present, and its limit comes
+# from settings.PUBLIC_WIDGET_RATE_LIMIT exactly (no tier scaling: anonymous
+# callers have no tier). RATE_LIMIT_OVERRIDES can still replace it.
+PUBLIC_WIDGET_PREFIX = "/api/v1/public/reviews"
+_IP_KEYED_PREFIXES: tuple[str, ...] = (PUBLIC_WIDGET_PREFIX,)
+
+
+def _public_widget_patterns() -> list[str]:
+    return [f"{method} {PUBLIC_WIDGET_PREFIX}{suffix}" for method in ("GET", "POST") for suffix in ("", "/*")]
+
+
 # Paths never counted: load balancer / uptime probes and Prometheus scrapes.
 _EXEMPT_PREFIXES: tuple[str, ...] = ("/health", "/api/v1/health", "/metrics")
 
@@ -253,6 +266,10 @@ class RuleSet:
         self.multiplier = multiplier
         self.rules: dict[str, RateLimitRule] = {**RATE_LIMITS, **_EXTRA_RULES}
         self.exact: set[str] = set()
+        widget_rule = parse_rule(get_settings().PUBLIC_WIDGET_RATE_LIMIT)
+        for pattern in _public_widget_patterns():
+            self.rules[pattern] = widget_rule
+            self.exact.add(pattern)
         for pattern, spec in (overrides or {}).items():
             _validate_pattern(pattern)
             self.rules[pattern] = parse_rule(spec)
@@ -358,7 +375,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             self._legacy_limiter = limiter
 
     async def _check(self, request: Request) -> tuple[bool, dict[str, str]]:
-        identifier = _extract_identifier(request, self.trusted_proxy_hops)
+        if request.url.path.startswith(_IP_KEYED_PREFIXES):
+            hops = self.trusted_proxy_hops
+            if hops is None:
+                hops = get_settings().RATE_LIMIT_TRUSTED_PROXY_HOPS
+            identifier = f"ip:{_client_ip(request, hops)}"
+        else:
+            identifier = _extract_identifier(request, self.trusted_proxy_hops)
         tier = _extract_tier(request)
         path = request.url.path
         if self._legacy_limiter is not None:

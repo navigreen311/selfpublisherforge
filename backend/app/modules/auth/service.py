@@ -10,6 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.core.audit import record_audit
 from app.core.exceptions import AppException
 from app.core.security import (
     create_access_token,
@@ -184,6 +185,16 @@ async def authenticate(
         user_agent=user_agent,
         ip_address=ip_address,
     )
+    await record_audit(
+        db,
+        actor_user_id=user.id,
+        org_id=user.org_id,
+        action="auth.login",
+        target_type="user_session",
+        target_id=session_id,
+        metadata={"method": "password", "mfa": bool(user.mfa_enabled)},
+        ip=ip_address,
+    )
 
     return {
         "user": _user_dict(user),
@@ -278,11 +289,23 @@ async def logout(db: AsyncSession, *, refresh_token: str) -> None:
     shows in the user's history.
     """
     token_hash = generate_token_hash(refresh_token)
-    await db.execute(
+    result = await db.execute(
         update(UserSession)
         .where(UserSession.refresh_token_hash == token_hash, UserSession.revoked_at.is_(None))
         .values(revoked_at=datetime.now(UTC))
+        .returning(UserSession.id, UserSession.user_id)
     )
+    revoked = result.first()
+    if revoked is not None:
+        org_id = (await db.execute(select(User.org_id).where(User.id == revoked.user_id))).scalar_one_or_none()
+        await record_audit(
+            db,
+            actor_user_id=revoked.user_id,
+            org_id=org_id,
+            action="auth.logout",
+            target_type="user_session",
+            target_id=revoked.id,
+        )
     await db.flush()
 
 
@@ -780,6 +803,15 @@ async def _issue_oauth_tokens(db: AsyncSession, user: User) -> dict:
     refresh = create_refresh_token(token_data)
 
     await _create_session(db, session_id=session_id, user_id=user.id, refresh_token=refresh)
+    await record_audit(
+        db,
+        actor_user_id=user.id,
+        org_id=user.org_id,
+        action="auth.login",
+        target_type="user_session",
+        target_id=session_id,
+        metadata={"method": "oauth"},
+    )
 
     return {
         "user": _user_dict(user),

@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import record_audit as record_platform_audit
 from app.modules.agent_system.audit import record_audit
 from app.modules.agent_system.cancellation import STOP_MESSAGE, is_org_stopped, set_org_stopped
 from app.modules.agent_system.models import (
@@ -350,6 +351,22 @@ async def emergency_stop(
             "celery_messages_revoked": revoked,
         },
         ip_address=ip_address,
+    )
+    # Platform audit log (P-00): the agent audit trail above is per-module;
+    # this is the tamper-evident, append-only record.
+    await record_platform_audit(
+        db,
+        actor_user_id=actor_id,
+        org_id=org_id,
+        action="agents.emergency_stop",
+        target_type="organization",
+        target_id=org_id,
+        metadata={
+            "tasks_cancelled": cancelled_tasks,
+            "workflows_cancelled": cancelled_workflows,
+            "celery_messages_revoked": revoked,
+        },
+        ip=ip_address,
     )
 
     await db.flush()

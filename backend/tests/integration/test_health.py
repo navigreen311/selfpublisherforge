@@ -76,6 +76,7 @@ class TestHealthReady:
             patch("app.api.v1.health._check_redis", return_value={"status": "healthy"}),
             patch("app.api.v1.health._check_elasticsearch", return_value={"status": "healthy"}),
             patch("app.api.v1.health._check_db", return_value={"status": "healthy"}),
+            patch("app.api.v1.health._check_broker", return_value={"status": "healthy"}),
         ):
             resp = await client.get("/health/ready")
 

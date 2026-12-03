@@ -25,6 +25,11 @@ from app.modules.llm_orchestration.router_config import ProviderName
 from app.modules.specialty.models.childrens import ChildrensBook, ChildrensBookCharacter
 from app.modules.specialty.models.comic import Comic
 
+# Tenant guard (D-6): these tests call services and query the DB directly, with
+# no request to set an org context; they pass explicit org ids and test the
+# services' own filters, so the test body runs inside an explicit bypass.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
 API = "/api/v1"
 
 

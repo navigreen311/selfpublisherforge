@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
 from app.database import get_db
+from tests.tenant_helpers import as_tenant_user
 
 _TEST_ORG_ID = uuid.uuid4()
 _TEST_USER = {"user_id": str(uuid.uuid4()), "org_id": _TEST_ORG_ID, "role": "admin"}
@@ -30,7 +31,7 @@ async def client(db_session: AsyncSession):
             raise
 
     app = create_app()
-    app.dependency_overrides[get_current_user] = lambda: _TEST_USER
+    app.dependency_overrides[get_current_user] = as_tenant_user(lambda: _TEST_USER)
     app.dependency_overrides[get_db] = _override_get_db
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

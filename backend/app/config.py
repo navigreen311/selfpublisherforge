@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     # AI/LLM
     ANTHROPIC_API_KEY: str = "YOUR_ANTHROPIC_API_KEY_HERE"
     OPENAI_API_KEY: str = "YOUR_OPENAI_API_KEY_HERE"
-    DEFAULT_LLM_MODEL: str = "claude-sonnet-4-5-20250929"
+    DEFAULT_LLM_MODEL: str = "claude-sonnet-5-5"
     AI_WORD_COUNT_MULTIPLIER: float = float(os.environ.get("AI_WORD_COUNT_MULTIPLIER", "0.5"))
 
     # Stripe
@@ -150,6 +150,42 @@ class Settings(BaseSettings):
     # refuses plain http to it for the max-age).
     SECURITY_HSTS_ENABLED: bool | None = None
     SECURITY_HSTS_MAX_AGE: int = 63072000  # two years
+
+    # ------------------------------------------------------------------
+    # Platform sprint (P-00). Every package reads these; none edits them.
+    # A setting a package needs that is missing here is an escalation.
+    # ------------------------------------------------------------------
+    # app/core/safe_fetch.py: allow requests to loopback/private addresses.
+    # Local development only; never true in production.
+    SAFE_FETCH_ALLOW_PRIVATE: bool = False
+    # Webhooks (P-06): delivery attempts before a delivery is dead-lettered,
+    # and the per-attempt timeout passed to safe_post.
+    WEBHOOK_MAX_ATTEMPTS: int = 8
+    WEBHOOK_TIMEOUT_SECONDS: float = 10.0
+    # Public review widget (P-07), per client IP, "<requests>/<seconds>".
+    PUBLIC_WIDGET_RATE_LIMIT: str = "60/60"
+    # Notifications (P-08): timezone for quiet hours when a user has none.
+    QUIET_HOURS_DEFAULT_TZ: str = "UTC"
+    # Proof orders (P-11): which print vendor adapter to use ("mock" needs
+    # no credentials and is the only safe default).
+    PROOF_VENDOR: str = "mock"
+    # Privacy (P-12): how long a data-export download link stays valid.
+    PRIVACY_EXPORT_TTL_HOURS: int = 48
+    # Illustrations (P-13): image generation provider ("openai" or "none").
+    IMAGE_PROVIDER: str = "openai"
+    # Feature flags (P-19): "db" (admin-managed table) or "env".
+    FEATURE_FLAGS_SOURCE: str = "db"
+    # Tier gating (P-19): the app-wide tier dependency enforces plan limits.
+    # Left unset it means "on everywhere except ENVIRONMENT=test", like the
+    # rate limiter; a test that exercises gating enables it explicitly.
+    # Read it via ``tier_enforcement_enabled``.
+    TIER_ENFORCEMENT: bool | None = None
+
+    @property
+    def tier_enforcement_enabled(self) -> bool:
+        if self.TIER_ENFORCEMENT is not None:
+            return self.TIER_ENFORCEMENT
+        return self.ENVIRONMENT != "test"
 
     @property
     def rate_limit_enabled(self) -> bool:

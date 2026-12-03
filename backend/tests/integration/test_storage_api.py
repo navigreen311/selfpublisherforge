@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.database import Base, get_db
+from tests.tenant_helpers import as_tenant_user
 
 # ---------------------------------------------------------------------------
 # In-memory SQLite engine for tests
@@ -76,7 +77,7 @@ async def client():
     app = create_app()
 
     app.dependency_overrides[get_db] = _override_get_db
-    app.dependency_overrides[get_current_user] = lambda: FAKE_USER
+    app.dependency_overrides[get_current_user] = as_tenant_user(lambda: FAKE_USER)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

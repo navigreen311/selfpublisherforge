@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.core.dependencies import get_current_user
 from app.database import Base, get_db
+from tests.tenant_helpers import as_tenant_user
 
 # ---------------------------------------------------------------------------
 # In-memory SQLite engine for tests
@@ -83,7 +84,7 @@ async def fastapi_app():
 
     application = create_app()
     application.dependency_overrides[get_db] = _override_get_db
-    application.dependency_overrides[get_current_user] = _override_current_user
+    application.dependency_overrides[get_current_user] = as_tenant_user(_override_current_user)
     _set_current_user(_USER_A)
     yield application
     application.dependency_overrides.clear()
