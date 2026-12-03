@@ -332,8 +332,6 @@ def guard_orm_execute(execute_state: Any) -> None:
             return
         if state.bypass_reason is not None:
             return
-        if execute_state.execution_options.get("tenant_guard_skip", False):
-            return
         if not statement_tenant_tables(execute_state.statement):
             return
         org_id = state.org_id
