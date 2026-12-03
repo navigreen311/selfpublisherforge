@@ -66,3 +66,56 @@ the files are outside FX-07's list or the alert is real.
 | #5 | py/full-ssrf, **critical** | `backend/app/modules/cover_design/analyzer.py:165` | `httpx.get(url, follow_redirects=True)` on a user-supplied image URL, no host allow-list or private-IP block. | A package that owns `cover_design/`. |
 | #6 | py/full-ssrf, **critical** | `backend/app/modules/knowledge_vault/importer.py:27` | `extract_from_url(url)` fetches any user-supplied URL with redirects on. | A package that owns `knowledge_vault/`. |
 | #12 | py/stack-trace-exposure, medium | `backend/app/modules/ai_writing/router.py:80` | Below the high bar; listed for completeness. | Owner of `ai_writing/`. |
+
+---
+
+
+# P-09 escalations
+
+Files P-09 needed changed but does not own. Nothing below was edited; each
+item says what P-09 did instead.
+
+## 1. `backend/app/modules/ai_writing/service.py` (T-029 wiring, for P-24)
+
+T-029 asks that deleting a book also removes the empty project that
+`create_book` auto-created for it. P-09 fixed it on the projects side:
+
+* `projects.service.cleanup_orphaned_auto_projects(db, org_id)` runs at the
+  start of `GET /api/v1/projects` and soft-deletes (audited, `project.deleted`
+  event) every auto-created project whose books are all deleted.
+* A project counts as auto-created when `settings["auto_created_for_book"]`
+  is set, or (for rows created before the marker, and until the marker is
+  written) when one of its books was created within 2 s of the project --
+  `create_book` inserts both in one transaction.
+
+Two one-line calls would make it exact and immediate instead of
+fingerprint-based and on-next-list:
+
+```python
+# create_book, right after the auto-created Project is flushed and the book id is known:
+from app.modules.projects.service import mark_auto_created
+mark_auto_created(project, book.id)        # only in the `data.project_id is None` branch
+
+# delete_book, after book.deleted_at is set and flushed:
+from app.modules.projects.service import on_book_deleted
+await on_book_deleted(db, org_id, book.project_id)
+```
+
+`on_book_deleted` commits only when it removed the project. Both functions
+are covered by `tests/integration/test_p09_orphan_projects.py`.
+
+## 2. `backend/app/main.py` CORS `expose_headers` (coordinator / P-24)
+
+`POST /api/v1/bulk/projects/export` returns the file with
+`Content-Disposition`, `X-Bulk-Exported`, `X-Bulk-Failed` and
+`X-Bulk-Failed-Ids`. The frontend calls the API cross-origin
+(`NEXT_PUBLIC_API_URL`), so the browser hides those headers unless they are
+added to `expose_headers`. The frontend already copes: it names the file
+itself and, when the counts are not visible, says only "Downloaded <file>"
+(the JSON export also lists skipped ids in its body).
+
+## 3. `messages/es/**`, `messages/de/**` (P-24)
+
+New English strings: `messages/en/pen-names.json` (whole file) and
+`messages/en/bulk-ops.json` (whole file). No keys were added to
+`projects.json`.
