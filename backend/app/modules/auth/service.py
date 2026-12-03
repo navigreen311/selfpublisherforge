@@ -31,10 +31,12 @@ from app.modules.auth.schemas import (
 )
 from app.modules.auth.utils import (
     build_totp_uri,
+    consume_backup_code,
     generate_backup_codes,
     generate_token,
     generate_token_hash,
     generate_totp_secret,
+    hash_backup_code,
     token_expiry,
     verify_totp,
 )
@@ -366,7 +368,7 @@ async def setup_mfa(db: AsyncSession, *, user_id: UUID) -> MFASetupResponse:
 
     # Store hashes of backup codes so raw codes are never persisted
     user.mfa_secret = secret
-    user.mfa_backup_codes = ",".join(generate_token_hash(c) for c in backup_codes)
+    user.mfa_backup_codes = ",".join(hash_backup_code(c) for c in backup_codes)
     # MFA is *not* enabled until the user verifies with a code via /mfa/verify
     await db.flush()
 
@@ -818,14 +820,10 @@ def _verify_mfa(user: User, code: str) -> bool:
     if verify_totp(user.mfa_secret, code):  # type: ignore[arg-type]
         return True
 
-    # Try backup codes
-    if user.mfa_backup_codes:
-        code_hash = generate_token_hash(code)
-        hashes = user.mfa_backup_codes.split(",")
-        if code_hash in hashes:
-            # Consume the backup code
-            hashes.remove(code_hash)
-            user.mfa_backup_codes = ",".join(hashes) if hashes else None
-            return True
+    # Try backup codes (one-time: a match removes it)
+    matched, remaining = consume_backup_code(user.mfa_backup_codes, code)
+    if matched:
+        user.mfa_backup_codes = remaining
+        return True
 
     return False

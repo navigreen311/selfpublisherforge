@@ -38,9 +38,72 @@ def token_expiry(hours: int = 24) -> datetime:
 # ---------------------------------------------------------------------------
 
 
+# Backup codes are short, human-typed secrets, so they are NOT stored with
+# generate_token_hash (plain SHA-256, fine only for high-entropy tokens).
+# They used to be: 8 hex chars = 32 bits, unsalted SHA-256, so a database
+# dump gave every code back after ~4 billion hashes. Now:
+#   * 64 bits per code (16 hex chars, shown as XXXX-XXXX-XXXX-XXXX);
+#   * stored as HMAC-SHA256 keyed from the app SECRET_KEY (prefix "h1$"),
+#     so the hashes are useless without the key, which is not in the DB;
+#   * checked with hmac.compare_digest.
+# Rotating SECRET_KEY invalidates stored backup codes (as it does every JWT).
+_BACKUP_CODE_PREFIX = "h1$"
+_BACKUP_CODE_BYTES = 8  # 64 bits
+
+
+def _normalize_backup_code(code: str) -> str:
+    return "".join(ch for ch in code if not ch.isspace() and ch != "-").upper()
+
+
+def _backup_code_key() -> bytes:
+    # Domain-separated from the JWT signing use of the same secret.
+    return hashlib.sha256(b"spf-mfa-backup-code:" + get_settings().SECRET_KEY.encode()).digest()
+
+
 def generate_backup_codes(count: int = 8) -> list[str]:
-    """Generate a list of one-time-use backup codes (8-char hex strings)."""
-    return [secrets.token_hex(4).upper() for _ in range(count)]
+    """Generate one-time-use backup codes: 64 random bits each, as XXXX-XXXX-XXXX-XXXX."""
+    codes = []
+    for _ in range(count):
+        raw = secrets.token_hex(_BACKUP_CODE_BYTES).upper()
+        codes.append("-".join(raw[i : i + 4] for i in range(0, len(raw), 4)))
+    return codes
+
+
+def hash_backup_code(code: str) -> str:
+    """Keyed hash of a backup code for storage (HMAC-SHA256, app-secret key)."""
+    digest = hmac.new(_backup_code_key(), _normalize_backup_code(code).encode(), hashlib.sha256).hexdigest()
+    return _BACKUP_CODE_PREFIX + digest
+
+
+def consume_backup_code(stored: str | None, code: str) -> tuple[bool, str | None]:
+    """Check *code* against the stored comma-separated hashes.
+
+    Returns ``(matched, new_stored)``; on a match the used hash is removed so
+    the code works once. Entries without the ``h1$`` prefix are legacy plain
+    SHA-256 hashes of the old 8-char codes: still accepted so nobody is locked
+    out, but they keep their old weakness until used — users should disable
+    and re-enable MFA to get new codes.
+    """
+    if not stored or not code:
+        return False, stored
+    entries = [e for e in stored.split(",") if e]
+    keyed = hash_backup_code(code)
+    legacy_candidates = {
+        hashlib.sha256(code.encode()).hexdigest(),
+        hashlib.sha256(code.strip().upper().encode()).hexdigest(),
+    }
+    match_index = None
+    for i, entry in enumerate(entries):
+        if entry.startswith(_BACKUP_CODE_PREFIX):
+            hit = hmac.compare_digest(entry, keyed)
+        else:
+            hit = any(hmac.compare_digest(entry, cand) for cand in legacy_candidates)
+        if hit and match_index is None:
+            match_index = i
+    if match_index is None:
+        return False, stored
+    del entries[match_index]
+    return True, (",".join(entries) if entries else None)
 
 
 # ---------------------------------------------------------------------------
