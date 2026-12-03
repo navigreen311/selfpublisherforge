@@ -265,7 +265,16 @@ async def test_reviews_come_from_stored_rows(client, db_session, org_a, org_b):
 
 
 async def _book_with_analysis(db, org_id, asin: str, weakness: str):
-    book = _book(org_id, asin, bsr_current=1000, price=12.5, rating=3.9, reviews_count=40)
+    # Unique title: the orchestration service caches completions by prompt similarity.
+    book = _book(
+        org_id,
+        asin,
+        title=f"Book {asin} {uuid.uuid4().hex}",
+        bsr_current=1000,
+        price=12.5,
+        rating=3.9,
+        reviews_count=40,
+    )
     analysis = CompetitorAnalysis(id=uuid.uuid4(), org_id=org_id, book_id=book.id, status="completed")
     signal = WeaknessSignal(
         analysis_id=analysis.id, category="content_quality", severity="high", signal_text=weakness, confidence=0.9
@@ -326,8 +335,9 @@ class FakeAnthropic(BaseLLMProvider):
 
 @pytest.mark.asyncio
 async def test_compare_strategy_comes_from_the_llm_with_stored_facts(client, db_session, org_a, monkeypatch):
-    a, _ = await _book_with_analysis(db_session, org_a.org_id, "B0STR00001", "Outdated advice")
-    b, _ = await _book_with_analysis(db_session, org_a.org_id, "B0STR00002", "No index")
+    tag = uuid.uuid4().hex
+    a, _ = await _book_with_analysis(db_session, org_a.org_id, "B0STR00001", f"Outdated advice {tag}")
+    b, _ = await _book_with_analysis(db_session, org_a.org_id, "B0STR00002", f"No index {tag}")
     provider = FakeAnthropic("Lead with up-to-date advice.")
     monkeypatch.setattr(
         factory, "get_settings", lambda: SimpleNamespace(ANTHROPIC_API_KEY="sk-ant-x", OPENAI_API_KEY="")
@@ -342,7 +352,7 @@ async def test_compare_strategy_comes_from_the_llm_with_stored_facts(client, db_
     assert resp.status_code == 200, resp.text
     assert resp.json()["strategy"] == "Lead with up-to-date advice."
     prompt = provider.requests[0].prompt
-    assert "Outdated advice" in prompt and "No index" in prompt and "MY BOOK" in prompt
+    assert f"Outdated advice {tag}" in prompt and f"No index {tag}" in prompt and "MY BOOK" in prompt
 
 
 @pytest.mark.asyncio
