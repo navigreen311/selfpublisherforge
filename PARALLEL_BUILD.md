@@ -38,6 +38,33 @@ endpoints. `organization/schemas.py`'s admin/member/viewer and
 endpoints 403 for everyone) are to be replaced. Implemented by the FX packages,
 not P-00. Unblocks P-21.
 
+### D-6 — tenant isolation is an automatic SQLAlchemy filter hook (decided 2026-12-03)
+
+Built by P-00 (`app/core/tenant.py`). `get_current_user` puts the caller's org
+in a `ContextVar`; a `do_orm_execute` listener on every `Session` adds
+`with_loader_criteria(TenantModel, org_id == <org>)` to every ORM SELECT
+(joins, aliases and relationship loads included) and refuses an ORM
+UPDATE/DELETE on a tenant table whose WHERE does not name `org_id`. With no
+org context and no bypass, a tenant query **raises**
+(`TenantContextMissingError`) instead of returning every org's rows. Code that
+legitimately crosses orgs says so with `tenant_bypass("reason")`, which is
+logged. The explicit per-query filters stay (defence in depth). Scope: the
+subclasses of `app.database.TenantModel` only; `BaseModel` tables with an
+`org_id` (agents, billing, activity, notifications, users, ...) keep relying on
+their explicit filters until their owner moves them onto `TenantModel`.
+
+### D-7 — agent create/configure/delete are owner/admin only (decided 2026-12-03)
+
+Implemented by P-02.
+
+### D-8 — notification preferences live in the `notification_preferences` table (decided 2026-12-03)
+
+Implemented by P-08 (not `users.preferences` JSON).
+
+### D-9 — production deploys are rolling ECS updates with the circuit breaker (decided 2026-12-03)
+
+No CodeDeploy blue/green. Implemented by P-20.
+
 ### D-5 — the April PR backlog (decided 2026-09-13)
 
 Twelve PRs opened 2026-04-14 (#16–#27) were closed without merging. The nine
@@ -204,16 +231,30 @@ the build.
 
 | Slot | Revision | Claimed by |
 |---|---|---|
-| 01 | `027_slot_01` | unclaimed |
-| 02 | `028_slot_02` | unclaimed |
-| 03 | `029_slot_03` | unclaimed |
-| 04 | `030_slot_04` | unclaimed |
-| 05 | `031_slot_05` | unclaimed |
-| 06 | `032_slot_06` | unclaimed |
+| 01 | `027_slot_01` | P-01 auth, API keys, WebSockets |
+| 02 | `028_slot_02` | FX-04 (filled: agent emergency stop) |
+| 03 | `029_slot_03` | P-02 agents |
+| 04 | `030_slot_04` | P-03 publishing & KDP |
+| 05 | `031_slot_05` | P-04 organisations & team |
+| 06 | `032_slot_06` | P-05 royalties, tax, forecast |
+| 07 | `033_slot_07` | P-00 (filled: `platform_audit_log`, `platform_events`; file `033_platform_audit_and_events.py`) |
+| 08 | `034_slot_08` | P-05 (second slot) |
+| 09 | `035_slot_09` | P-06 webhooks |
+| 10 | `036_slot_10` | P-07 reviews widget + intelligence |
+| 11 | `037_slot_11` | P-08 notifications |
+| 12 | `038_slot_12` | P-09 projects, pen names, bulk ops |
+| 13 | `039_slot_13` | P-10 series analytics |
+| 14 | `040_slot_14` | P-11 proof orders |
+| 15 | `041_slot_15` | P-12 privacy |
+| 16 | `042_slot_16` | P-13 specialty |
+| 17 | `043_slot_17` | P-15 knowledge vault |
+| 18 | `044_slot_18` | P-19 billing, tiers, admin |
+| 19 | `045_slot_19` | P-22 preferences & onboarding |
+| 20 | `046_slot_20` | P-24 finisher |
 
 Slots are assigned by the coordinator and recorded here, so two packages
-cannot take the same one. Need a seventh? Ask — appending `033` to the chain
-is a coordinator change, not a package one.
+cannot take the same one. `046_slot_20` is the head. Need another? Ask —
+appending to the chain is a coordinator change, not a package one.
 
 ### 2. `app/main.py` — frozen
 
@@ -291,13 +332,168 @@ on the combined code before it merged; merges were sequential. No reverts.
 * No frontend for emergency-stop status/resume. Children's-book pages are dead UI (D-1).
 * Pins to revisit: kombu 5.6.2 (until redis-py ≥ 6.1); E2E on `ubuntu-24.04` (until Playwright supports 26.04).
 
+## Platform sprint (2026-12-03) — P-00 … P-24
+
+Plan: https://claude.ai/artifact/Vwzh4ntDB7BxKfpEy9zeGS (25 packages from the
+3 December audit, 52% platform-complete at base `main` @ `20d1483`). P-00 runs
+first and alone; then three waves of at most 8 agents; one coordinator merges
+one PR at a time.
+
+### Packages
+
+| Package | Tasks | Owns (create/modify) | Must not touch | Slot | Wave |
+|---|---|---|---|---|---|
+| P-00 Coordinator: platform backbone | T-001–007, 058–060 | core/tenant.py, audit.py, events.py, safe_fetch.py; database.py; dependencies.py; main.py; config.py; tasks/config.py; rate_limit.py; models/__init__.py + empty module models.py files; settings split; conftest.py; ci.yml; requirements; package.json; sidebar/mobile-nav; i18n config + new en namespaces; health.py; logging.py | module business logic | 033 | 0 |
+| P-01 Auth, API keys, WebSockets | T-045–047 | auth/**, users/**, core/dependencies.py, core/security.py, settings/security*, settings/api_keys*, realtime/**, audiobook/websocket.py, dictation/websocket.py, extension/**, frontend use-auth.ts, settings security page | main.py, other settings sub-modules | 027 | 1 |
+| P-02 Agents real | T-008–012 | agent_system/**, tasks/agent_system.py, llm_orchestration/cost_tracker.py, frontend agents | knowledge_vault (search API only) | 029 | 1 |
+| P-03 Publishing & KDP | T-013–015 | publishing_ops/**, kdp_validation/**, tasks/publishing_ops.py, frontend publishing | — | 030 | 1 |
+| P-04 Organisations & team | T-016, 017 | organization/**, team/**, settings/organization*, frontend org/team pages | users/** (call only) | 031 | 1 |
+| P-05 Royalties, tax, forecast | T-018–022 | analytics/**, royalties/**, tax/**, forecast/**, tasks/analytics.py, tests/fixtures/royalty_imports, frontend analytics/royalties/tax/forecast | — | 032, 034 | 1 |
+| P-06 Webhooks | T-023 | webhooks/**, settings/webhooks*, tasks/webhooks.py (new), frontend webhooks; emit_event calls in ai_writing/** only | projects/** | 035 | 1 |
+| P-07 Reviews: widget + intelligence | T-024, 025 | reviews_public/**, review_intelligence/**, frontend reviews, public widget asset | rate_limit.py | 036 | 1 |
+| P-20 Infrastructure & provisioning | T-049, 050 | infra/**, .github/workflows/deploy-*.yml, backend/scripts/** | ci.yml | — | 1 |
+| P-08 Notifications | T-026 | notifications/**, settings/notifications*, frontend notification prefs | users/** | 037 | 2 |
+| P-09 Projects, pen names, bulk ops | T-027–029 | projects/**, pen_names/**, bulk_ops/**, frontend projects + pen-names | ai_writing/** | 038 | 2 |
+| P-10 Series analytics | T-030 | series_analytics/**, frontend series | specialty/** (read book_series only) | 039 | 2 |
+| P-11 Proof orders | T-031 | proof_orders/**, tasks/proof_orders.py (new), frontend proof orders | — | 040 | 2 |
+| P-12 Privacy | T-032 | privacy/**, tasks/privacy.py (new), frontend privacy | every model file (read only) | 041 | 2 |
+| P-13 Specialty complete | T-033, 034 | specialty/**, tasks/specialty_tasks.py, frontend specialty + specialty-books | cover_design (import generator only) | 042 | 2 |
+| P-14 Cover design | T-035 | cover_design/**, frontend cover-design | — | — | 2 |
+| P-15 Knowledge vault | T-036 | knowledge_vault/**, frontend knowledge | — | 043 | 2 |
+| P-16 Audiobook & dictation | T-037, 038 | audiobook/** except websocket.py, dictation/** except websocket.py, services/voiceforge/dictation_refiner.py, tasks/audiobook_tasks.py, frontend audiobook + dictation | the two websocket.py files | — | 2 |
+| P-17 Market data honesty | T-039 | advertising/**, product_page_lab/**, pricing_automation/**, market_intelligence/**, frontend advertising/product-page/pricing/market | — | — | 3 |
+| P-18 Competitors & marketing ARC | T-040, 041 | competitor_finder/**, marketing/**, frontend competitors + marketing | — | — | 3 |
+| P-19 Billing, tiers, admin | T-042–044 | billing/**, core/tier_guard.py, admin/**, frontend billing/admin | main.py (hook already there) | 044 | 3 |
+| P-21 LLM factory adoption | T-051 | chrome_extension/**, style_cloning/router.py, ai_writing/generator.py | llm_orchestration/** (call only) | — | 3 |
+| P-22 UX: preferences & onboarding | T-052, 053 | preferences/**, settings/integrations*, frontend settings preferences/integrations, onboarding page, favorites UI | users/** | 045 | 3 |
+| P-23 Celery reliability | T-048 | tasks/** (all), dead_letter | module services | — | 3 (after P-02 P-03 P-05 P-06 P-11 P-12 P-13 P-16) |
+| P-24 Finisher: proof, i18n, a11y, contract | T-054–057, 059, 061 | frontend/e2e/**, backend/tests/e2e/**, messages/es/**, messages/de/**, jest.config.js, ci.yml, misc dead-call fixes | — | 046 | last |
+
+`settings/organization*` (org settings GET/PATCH) has no card owner; it is
+listed under P-04 above as the natural home. Merge order: P-00 → P-01 → P-04 →
+P-02 → P-03 → P-05 → P-06 → P-07 → P-20 → wave-2/3 as they turn green, P-23
+after its eight predecessors, P-24 last.
+
+### Interface contracts (stable; P-00 owns the files, packages call them)
+
+```python
+# app/core/tenant.py
+tenant_context(org_id)        # ctx manager: act as one org (workers, scripts, tests)
+tenant_bypass(reason: str)    # ctx manager: cross orgs deliberately; reason is logged
+get_current_org() -> UUID | None
+TenantContextMissingError, UnscopedTenantWriteError   # what the guard raises
+
+# app/core/audit.py — append-only, hash-chained, in the caller's transaction
+await record_audit(db, *, actor_user_id, org_id, action, target_type=None,
+                   target_id=None, metadata=None, ip=None) -> PlatformAuditLog
+#   action: lowercase dotted "<area>.<verb>" (auth.login, webhook.created). No secrets in metadata.
+await verify_chain(db) -> ChainVerification
+
+# app/core/events.py — transactional outbox (P-06 delivers)
+await emit_event(db, org_id, event_type, payload=None) -> PlatformEvent
+#   event_type: lowercase dotted (book.created). payload <= 64 KiB, JSON, no secrets.
+
+# app/core/safe_fetch.py — every request to a user-supplied URL
+await safe_get(url, *, headers=None, timeout=10.0, max_bytes=5 MiB, max_redirects=3,
+               allowed_ports={80, 443}) -> SafeResponse
+await safe_post(url, *, json=None | content=None, headers=None, ...) -> SafeResponse
+#   raises UnsafeURLError (scheme/host/port/private address, incl. on any redirect hop),
+#   ResponseTooLargeError, httpx.TimeoutException. SAFE_FETCH_ALLOW_PRIVATE=true for local dev only.
+
+# app/core/tier_guard.py
+async def enforce(request: HTTPConnection) -> None   # app-wide hook, no-op until P-19
+```
+
+### What every package must know about the tenant guard
+
+* **New tenant tables derive from `TenantModel`.** The guard then filters them
+  for free; the explicit `org_id` filters are still required.
+* **Direct service tests have no request**, so a tenant query raises. Use the
+  `tenant_ctx` fixture (`with tenant_ctx(org_id): ...`) or mark the module
+  `pytestmark = pytest.mark.usefixtures("tenant_bypass")`.
+* **Tests that override `get_current_user`** must use
+  `tests.tenant_helpers.as_tenant_user(user)` (an async override that also sets
+  the org context); a `lambda: {...}` override leaves the request unscoped and
+  every tenant query in it raises.
+* **Celery tasks** run inside `tenant_bypass("celery task <name>")`
+  automatically (signal handlers in `app/tasks/__init__.py`). Pass org ids
+  explicitly and keep filtering by them.
+* **Public endpoints** (no `get_current_user`) that read tenant rows by a
+  token/slug must wrap that read in `tenant_bypass("...")` — e.g. P-07's widget.
+* **ORM `update()`/`delete()` statements on tenant tables must name `org_id`**
+  in their WHERE, or they raise. Unit-of-work changes to loaded objects are fine.
+* The generated isolation test
+  (`tests/integration/test_p00_tenant_isolation_generated.py`) runs every route
+  with a path id as org B against org A's rows. A new route that leaks fails
+  it; a new route that answers 2xx without leaking must be added to
+  `KNOWN_NON_404` with a reason (or, better, return 404).
+
+### Shared files prepared by P-00
+
+* **Settings** (`app/config.py`, read-only for packages): `SAFE_FETCH_ALLOW_PRIVATE`
+  (false), `WEBHOOK_MAX_ATTEMPTS` (8), `WEBHOOK_TIMEOUT_SECONDS` (10),
+  `PUBLIC_WIDGET_RATE_LIMIT` ("60/60"), `QUIET_HOURS_DEFAULT_TZ` ("UTC"),
+  `PROOF_VENDOR` ("mock"), `PRIVACY_EXPORT_TTL_HOURS` (48), `IMAGE_PROVIDER`
+  ("openai"), `DEFAULT_LLM_MODEL` ("claude-sonnet-5-5"), `FEATURE_FLAGS_SOURCE`
+  ("db"), `TIER_ENFORCEMENT` (unset = on except `ENVIRONMENT=test`; read
+  `settings.tier_enforcement_enabled`).
+* **Celery** (`app/tasks/config.py`): routes for `webhooks.deliver` (P-06),
+  `publishing.finalize_export` (P-03), `analytics.import_royalties` (P-05),
+  `privacy.export` / `privacy.erase` (P-12), `proof_orders.poll` (P-11) — define
+  the task with exactly that `name=`. Beat: `webhooks.deliver` every 60 s (no
+  args = sweep the outbox) and `proof_orders.poll` every 15 min. New modules
+  `app.tasks.webhooks`, `app.tasks.privacy`, `app.tasks.proof_orders` are added
+  to the worker's `include` and the beat schedule only once the file exists, so
+  the worker imports cleanly before those packages merge.
+* **Models**: empty `models.py` in webhooks, reviews_public, pen_names, team,
+  royalties, tax, proof_orders, forecast, series_analytics, bulk_ops, privacy,
+  preferences — already imported by `app/models/__init__.py`.
+* **Settings split**: `app/modules/settings/{integrations,organization,security,api_keys,webhooks,notifications}/`
+  each with `router.py` + `service.py`; `settings/router.py` is an aggregator
+  nobody edits; `settings/service.py` only re-exports. API paths unchanged.
+* **Rate limit**: `GET|POST /api/v1/public/reviews` and `/api/v1/public/reviews/*`
+  (the reviews_public mount) are keyed by client IP at `PUBLIC_WIDGET_RATE_LIMIT`.
+* **Readiness**: `/health/ready` and `/api/v1/health/ready` (DB, Redis, broker,
+  2 s timeout each); `/health` stays liveness.
+* **Dependencies**: backend `pytest-xdist`, `respx`, `vcrpy`, `segno`; frontend
+  `qrcode.react` (dep), `@axe-core/playwright` (dev).
+* **CI**: backend tests sharded with `-n auto`; contract check job (report-only,
+  `.github/scripts/contract_check.py`, 49 mismatches at P-00); jest global
+  coverage threshold at the measured values (statements 18, branches 13,
+  functions 14, lines 19).
+
+### Frontend page paths (nav links exist; each package creates exactly this page)
+
+Until a package creates its page, the link 404s.
+
+| Page | Path | Package | i18n namespace (empty en file) |
+|---|---|---|---|
+| Pen names | `/pen-names` | P-09 | `pen-names` |
+| Series | `/series` | P-10 | `series` |
+| Favorites | `/favorites` | P-22 | `favorites` (+ `preferences`) |
+| Dictation | `/dictation` | P-16 | `dictation` |
+| Proof orders | `/proof-orders` | P-11 | `proof-orders` |
+| Royalties | `/royalties` | P-05 | `royalties` |
+| Tax | `/tax` | P-05 | `tax` |
+| Forecast | `/forecast` | P-05 | `forecast` |
+| Team | `/team` | P-04 | `team` |
+| Webhooks | `/settings/webhooks` | P-06 | `webhooks` |
+| Privacy | `/settings/privacy` | P-12 | `privacy` |
+| (bulk operations UI) | inside `/projects` | P-09 | `bulk-ops` |
+
+Pages live under `frontend/src/app/(dashboard)/<path>/page.tsx`.
+
+---
+
 ## Status
 
 | Package | State | Owner | Branch |
 |---|---|---|---|
 | P-00 Phase A+B | merged, PR #28 | — | `ai-feature/p00-green-ci` |
 | FX-01 … FX-07 | merged, PRs #29–#35 | — | `ai-feature/fx-0N-*` |
-| P-18 … P-26 | not started | — | — |
+| P-18 … P-26 (April specs) | superseded by the platform sprint packages | — | — |
+| Platform sprint P-00 | PR open | — | `ai-feature/p-00-platform-backbone` |
+| Platform sprint P-01 … P-24 | waiting for P-00 | — | `ai-feature/p-NN-*` |
 
 ### Coverage gate — ratchet (decided 2026-12-02)
 
@@ -368,3 +564,4 @@ The load-bearing findings:
 * **D-2 — Writing Studio centrality.**
 * **D-3** — decided 2026-12-02, see the decision log.
 * **D-4 — Next.js 15 → 16.**
+* **D-6 … D-9** — decided 2026-12-03, see the decision log.

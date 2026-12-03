@@ -19,6 +19,11 @@ from app.modules.specialty.models.childrens import (
     ChildrensBookPage,
 )
 
+# Tenant guard (D-6): these tests call services and query the DB directly, with
+# no request to set an org context; they pass explicit org ids and test the
+# services' own filters, so the test body runs inside an explicit bypass.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
 
 async def _seed(db, org_id):
     book = ChildrensBook(

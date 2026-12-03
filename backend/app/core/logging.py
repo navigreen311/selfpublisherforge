@@ -116,6 +116,11 @@ def setup_logging() -> None:
     # Application loggers -- always at least INFO in dev
     app_logger = logging.getLogger("spf")
     app_logger.setLevel(logging.DEBUG if settings.DEBUG else logging.INFO)
+    # Module loggers are named after their package (``app.core.tenant``,
+    # ``app.modules.*``). Keep them at INFO in production too, so tenant
+    # bypasses and similar operational events are not dropped by the root
+    # logger's WARNING level.
+    logging.getLogger("app").setLevel(logging.DEBUG if settings.DEBUG else logging.INFO)
 
     # Quieten noisy third-party loggers
     for noisy in ("uvicorn.access", "sqlalchemy.engine", "elasticsearch"):

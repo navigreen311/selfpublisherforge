@@ -9,14 +9,17 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
 from uuid import UUID
 
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.event_types import BaseEvent, EventPublisher, EventType
+from app.models.platform import PlatformEvent
 
 try:
     import redis.asyncio as aioredis
@@ -305,3 +308,56 @@ def get_event_publisher() -> EventPublisher:
     if _publisher is None:
         _publisher = RedisEventPublisher()
     return _publisher
+
+
+# ---------------------------------------------------------------------------
+# Transactional outbox (P-00): emit_event
+# ---------------------------------------------------------------------------
+#
+# Stable interface for every package:
+#
+#     from app.core.events import emit_event
+#
+#     await emit_event(db, org_id, "book.created", {"book_id": str(book.id)})
+#
+# The event row is added to the CALLER's session and flushed, so it commits
+# or rolls back with the change it describes -- no event for a change that
+# never happened, no lost event for one that did. Delivery (webhooks, fan-out,
+# retries) belongs to P-06, which reads rows with ``dispatched_at IS NULL``.
+#
+# The Redis bus above is a separate, fire-and-forget mechanism (live UI
+# updates); it is not transactional and is not what webhooks deliver from.
+
+_EVENT_TYPE_RE = re.compile(r"^[a-z0-9_]{1,40}(\.[a-z0-9_]{1,40}){1,3}$")
+_MAX_PAYLOAD_BYTES = 64 * 1024
+
+
+async def emit_event(
+    db: AsyncSession,
+    org_id: UUID | str,
+    event_type: str,
+    payload: Mapping[str, Any] | None = None,
+) -> PlatformEvent:
+    """Record a domain event in the outbox, inside the caller's transaction.
+
+    ``event_type`` is a lowercase dotted name (``book.created``,
+    ``chapter.saved``, ``publishing.status_changed``). ``payload`` must be
+    JSON-serialisable after UUIDs/datetimes are stringified, at most 64 KiB,
+    and must not contain secrets: P-06 sends it to customer endpoints.
+    """
+    if not org_id:
+        raise ValueError("emit_event requires an org_id")
+    if not _EVENT_TYPE_RE.match(event_type or ""):
+        raise ValueError(f"event_type must be a lowercase dotted name like 'book.created', got {event_type!r}")
+    encoded = json.dumps(dict(payload or {}), default=str, sort_keys=True)
+    if len(encoded.encode("utf-8")) > _MAX_PAYLOAD_BYTES:
+        raise ValueError("event payload exceeds 64 KiB; send ids, not documents")
+
+    row = PlatformEvent(
+        org_id=org_id if isinstance(org_id, UUID) else UUID(str(org_id)),
+        event_type=event_type,
+        payload=json.loads(encoded),
+    )
+    db.add(row)
+    await db.flush()
+    return row

@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.database import get_db
 from app.main import create_app
+from tests.tenant_helpers import as_tenant_user
 
 
 # We need to override auth for integration tests
@@ -35,7 +36,7 @@ async def app_with_db(db_engine, db):
 
     # Override dependencies
     app.dependency_overrides[get_db] = lambda: db
-    app.dependency_overrides[get_current_user] = mock_current_user
+    app.dependency_overrides[get_current_user] = as_tenant_user(mock_current_user)
 
     yield app
 

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.core.dependencies import get_current_user
 from app.database import Base, get_db
 from app.main import create_app
+from tests.tenant_helpers import as_tenant_user
 
 # ── Test database setup ───────────────────────────────────────────────────
 
@@ -48,7 +49,7 @@ async def fastapi_app():
 
     application = create_app()
     application.dependency_overrides[get_db] = override_get_db
-    application.dependency_overrides[get_current_user] = lambda: _TEST_USER
+    application.dependency_overrides[get_current_user] = as_tenant_user(lambda: _TEST_USER)
     yield application
 
     async with engine.begin() as conn:

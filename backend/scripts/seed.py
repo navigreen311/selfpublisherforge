@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from sqlalchemy import text
 
+from app.core.tenant import tenant_bypass
 from app.database import Base, async_session, engine
 from scripts.seeds.analytics import seed_analytics
 from scripts.seeds.content import seed_content
@@ -225,10 +226,13 @@ Examples:
         if args.reset:
             await reset_database()
 
-        if args.module and args.module != "all":
-            await seed_module(args.module)
-        else:
-            await seed_all()
+        # The seeders write and re-read rows for several demo orgs, so they
+        # run outside any one org's context (tenant guard, D-6).
+        with tenant_bypass("scripts.seed: demo data for several orgs"):
+            if args.module and args.module != "all":
+                await seed_module(args.module)
+            else:
+                await seed_all()
 
     except KeyboardInterrupt:
         print("\n\n⚠️  Seeding interrupted by user")

@@ -31,6 +31,11 @@ from app.modules.product_page_lab.schemas import (
     MobileCheckRequest,
 )
 
+# Tenant guard (D-6): these tests call services and query the DB directly, with
+# no request to set an org context; they pass explicit org ids and test the
+# services' own filters, so the test body runs inside an explicit bypass.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

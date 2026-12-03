@@ -25,6 +25,7 @@ from app.modules.product_page_lab.schemas import (
     Recommendation,
     TitleAnalysis,
 )
+from tests.tenant_helpers import as_tenant_user
 
 API_PREFIX = "/api/v1/product-page"
 
@@ -106,7 +107,7 @@ async def client(db_session: AsyncSession):
             raise
 
     app = create_app()
-    app.dependency_overrides[get_current_user] = lambda: _TEST_USER
+    app.dependency_overrides[get_current_user] = as_tenant_user(lambda: _TEST_USER)
     app.dependency_overrides[get_db] = _override_get_db
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

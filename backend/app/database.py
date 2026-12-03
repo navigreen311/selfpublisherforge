@@ -3,11 +3,11 @@ import logging
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, func, text
+from sqlalchemy import DateTime, event, func, text
 from sqlalchemy import Enum as _SAEnum
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from app.config import get_settings
 
@@ -130,6 +130,18 @@ class TenantModel(BaseModel):
     __abstract__ = True
 
     org_id: Mapped[uuid.UUID] = mapped_column(index=True)
+
+
+# ---------------------------------------------------------------------------
+# Tenant guard (decision D-6). Installed on the Session class itself, so it
+# covers every session in the process: the app's, the test suite's, Celery's
+# and any script's. See app/core/tenant.py for the rules and the bypass.
+# ---------------------------------------------------------------------------
+@event.listens_for(Session, "do_orm_execute")
+def _tenant_guard(execute_state):  # type: ignore[no-untyped-def]
+    from app.core.tenant import guard_orm_execute
+
+    guard_orm_execute(execute_state)
 
 
 async def get_db():

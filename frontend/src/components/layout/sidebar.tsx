@@ -35,6 +35,17 @@ import {
   UtensilsCrossed,
   Copy,
   Brush,
+  PenLine,
+  UsersRound,
+  Coins,
+  Receipt,
+  LineChart,
+  Library,
+  Package,
+  Webhook,
+  ShieldCheck,
+  Heart,
+  Mic,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -59,12 +70,18 @@ interface NavItem {
 const navItems: NavItem[] = [
   { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { label: "Projects", href: "/projects", icon: FolderOpen },
+  // Platform-sprint pages (P-00 adds the links; each package creates its page
+  // at exactly this path -- see PARALLEL_BUILD.md. Until then the link 404s.)
+  { label: "Pen Names", href: "/pen-names", icon: PenLine },
+  { label: "Series", href: "/series", icon: Library },
+  { label: "Favorites", href: "/favorites", icon: Heart },
   { label: "Market Research", href: "/market", icon: TrendingUp },
   { label: "Competitor Finder", href: "/competitors", icon: Users },
   { label: "Review Intelligence", href: "/reviews", icon: Star },
   { label: "Writing Studio", href: "/writing", icon: PenTool },
   { label: "Cover Design Studio", href: "/cover-design", icon: Palette },
   { label: "Audiobook Studio", href: "/audiobook-studio", icon: Headphones },
+  { label: "Dictation", href: "/dictation", icon: Mic },
   { label: "Children's Books", href: "/specialty/childrens-books", icon: Sparkles },
   { label: "Coloring Books", href: "/specialty/coloring-books", icon: Paintbrush },
   { label: "Puzzle Books", href: "/specialty/puzzle-books", icon: Puzzle },
@@ -74,16 +91,23 @@ const navItems: NavItem[] = [
   { label: "Style Library", href: "/style-profiles", icon: Fingerprint },
   { label: "Knowledge Vault", href: "/knowledge", icon: LibraryBig },
   { label: "Publishing", href: "/publishing", icon: BookOpen },
+  { label: "Proof Orders", href: "/proof-orders", icon: Package },
   { label: "Production Pipeline", href: "/pipeline", icon: Workflow },
   { label: "Marketing", href: "/marketing", icon: Megaphone },
   { label: "Product Page Lab", href: "/product-page", icon: FlaskConical },
   { label: "Advertising", href: "/advertising", icon: Target },
   { label: "Analytics", href: "/analytics", icon: BarChart3 },
+  { label: "Royalties", href: "/royalties", icon: Coins },
+  { label: "Tax", href: "/tax", icon: Receipt },
+  { label: "Forecast", href: "/forecast", icon: LineChart },
   { label: "Pricing Automation", href: "/pricing", icon: DollarSign },
   { label: "AI Agents", href: "/agents", icon: Bot },
 ];
 
 const bottomItems: NavItem[] = [
+  { label: "Team", href: "/team", icon: UsersRound },
+  { label: "Webhooks", href: "/settings/webhooks", icon: Webhook },
+  { label: "Privacy", href: "/settings/privacy", icon: ShieldCheck },
   { label: "Admin Panel", href: "/admin", icon: Settings2 },
   { label: "Settings", href: "/settings", icon: Settings },
 ];

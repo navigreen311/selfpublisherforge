@@ -528,7 +528,9 @@ async def create_page(db: AsyncSession, org_id: UUID, book_id: UUID, data: dict[
     )
     count_result = await db.execute(count_stmt)
     await db.execute(
-        update(ChildrensBook).where(ChildrensBook.id == book_id).values(page_count=count_result.scalar() or 0)
+        update(ChildrensBook)
+        .where(ChildrensBook.id == book_id, ChildrensBook.org_id == org_id)
+        .values(page_count=count_result.scalar() or 0)
     )
 
     return _page_to_dict(page)

@@ -1038,8 +1038,12 @@ async def generate_shopping_list(db: AsyncSession, org_id: UUID, plan_id: UUID) 
     Aggregates ingredients across all recipes, combines duplicates,
     and organizes by category.
     """
+    # MealPlan has no org_id: it belongs to an org through its cookbook. This
+    # lookup used to be by id alone, so any org could read another org's
+    # meal plan (found by the P-00 generated isolation test).
     stmt = select(MealPlan).where(
         MealPlan.id == plan_id,
+        MealPlan.cookbook_id.in_(select(Cookbook.id).where(Cookbook.org_id == org_id)),
         MealPlan.deleted_at.is_(None),
     )
     result = await db.execute(stmt)

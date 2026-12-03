@@ -421,3 +421,72 @@ class _Tenant:
 
     def __repr__(self) -> str:
         return f"<Tenant {self.org.slug} org_id={self.org.id}>"
+
+
+# ---------------------------------------------------------------------------
+# Tenant guard fixtures (P-00, decision D-6)
+# ---------------------------------------------------------------------------
+#
+# The guard (app/core/tenant.py) refuses any query on a TenantModel table that
+# has no org context. Inside a request, get_current_user sets that context.
+# A test that calls a service directly has no request, so it must say which
+# org it is acting as -- or that it deliberately crosses orgs:
+#
+#     async def test_x(db_session, tenant_ctx):
+#         with tenant_ctx(org_id):
+#             await service.list_things(db_session, org_id)
+#
+#     pytestmark = pytest.mark.usefixtures("tenant_bypass")   # whole module
+#
+# A test that overrides get_current_user uses tests.tenant_helpers.as_tenant_user.
+
+
+@pytest.fixture
+def tenant_ctx():
+    """Return the ``tenant_context`` context manager (act as one org)."""
+    from app.core.tenant import tenant_context
+
+    return tenant_context
+
+
+@pytest.fixture
+def tenant_bypass():
+    """Run the whole test body inside ``tenant_bypass("pytest: ...")``."""
+    from app.core.tenant import tenant_bypass as _bypass
+
+    with _bypass("pytest: test body crosses orgs deliberately"):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_tenant_state():
+    """Every test starts with no org context and no bypass, and leaves none.
+
+    ASGITransport runs requests in the test's own task, so without this a
+    context set during one test could leak into the next one on the same
+    xdist worker.
+    """
+    from app.core.tenant import clear_tenant_state, reset_tenant_state
+
+    token = clear_tenant_state()
+    yield
+    reset_tenant_state(token)
+
+
+@pytest.fixture
+def celery_eager():
+    """Run Celery tasks synchronously in-process for the duration of a test.
+
+    ``task.delay()`` then executes the task body immediately and re-raises its
+    exceptions. Tasks enter a tenant bypass via the worker signal handlers in
+    app/tasks/__init__.py, exactly as in a real worker.
+    """
+    from app.tasks import celery_app
+
+    previous = (celery_app.conf.task_always_eager, celery_app.conf.task_eager_propagates)
+    celery_app.conf.task_always_eager = True
+    celery_app.conf.task_eager_propagates = True
+    try:
+        yield celery_app
+    finally:
+        celery_app.conf.task_always_eager, celery_app.conf.task_eager_propagates = previous

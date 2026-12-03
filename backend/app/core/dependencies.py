@@ -14,6 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decode_token
+from app.core.tenant import set_current_org
 from app.database import get_db
 
 security = HTTPBearer()
@@ -121,6 +122,11 @@ async def get_current_user(
         role = "viewer"
     else:
         role = db_role.value if hasattr(db_role, "value") else str(db_role)
+
+    # Tenant guard (D-6): from here on, every ORM query this request makes
+    # against a TenantModel table is filtered to this organization. The
+    # context lives in the request's task, so it ends with the request.
+    set_current_org(org_id)
     return {
         "user_id": user_id,
         "org_id": org_id,

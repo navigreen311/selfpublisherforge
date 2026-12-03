@@ -31,7 +31,10 @@ from app.models.publishing import (
 PUB = "/api/v1/publishing"
 BOOKS = "/api/v1/books"
 
-pytestmark = pytest.mark.asyncio
+# Tenant guard (D-6): these tests call services and query the DB directly, with
+# no request to set an org context; they pass explicit org ids and test the
+# services' own filters, so the test body runs inside an explicit bypass.
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("tenant_bypass")]
 
 
 async def _seed_book(db: AsyncSession, org_id: uuid.UUID, *, kindle_price: float = 4.99) -> Book:

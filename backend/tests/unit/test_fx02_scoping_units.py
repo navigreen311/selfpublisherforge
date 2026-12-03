@@ -23,6 +23,11 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.core.security import create_access_token
 
+# Tenant guard (D-6): these tests call services and query the DB directly, with
+# no request to set an org context; they pass explicit org ids and test the
+# services' own filters, so the test body runs inside an explicit bypass.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
 ORG_A = uuid.uuid4()
 ORG_B = uuid.uuid4()
 
@@ -76,6 +81,9 @@ async def test_competitor_analysis_refuses_other_orgs_book(db_session: AsyncSess
         ("get", f"/api/v1/audience/growth?org_id={uuid.uuid4()}"),
         ("post", "/api/v1/audience/analyze"),
     ],
+    # Stable ids: pytest-xdist requires every worker to collect the same test
+    # ids, and the random UUIDs above made them differ per process.
+    ids=["personas", "also-bought", "growth", "analyze"],
 )
 async def test_audience_endpoints_require_auth(client: AsyncClient, method: str, path: str):
     kwargs = {"json": {"genre": "romance"}} if method == "post" else {}
