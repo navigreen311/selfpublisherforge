@@ -136,6 +136,15 @@ SECURITY_HEADERS = (
 )
 
 
+def _csp_directive(policy: str, name: str) -> list[str]:
+    """Source list of one CSP directive ([] if the directive is absent)."""
+    for directive in policy.split(";"):
+        tokens = directive.split()
+        if tokens and tokens[0] == name:
+            return tokens[1:]
+    return []
+
+
 def _assert_security_headers(resp: Any) -> None:
     for name in SECURITY_HEADERS:
         assert name in resp.headers, f"{name} missing on {resp.status_code}"
@@ -191,10 +200,11 @@ class TestSecurityHeaders:
             api = await c.get("/api/v1/health")
         assert docs.status_code == 200
         # Swagger UI's bundle comes from jsDelivr and boots with an inline script.
-        assert "https://cdn.jsdelivr.net" in docs.headers["Content-Security-Policy"]
-        assert "'unsafe-inline'" in docs.headers["Content-Security-Policy"]
+        docs_scripts = _csp_directive(docs.headers["Content-Security-Policy"], "script-src")
+        assert docs_scripts == ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net"]
         # ...but that relaxation is confined to the docs routes.
-        assert "cdn.jsdelivr.net" not in api.headers["Content-Security-Policy"]
+        assert _csp_directive(api.headers["Content-Security-Policy"], "script-src") == []
+        assert _csp_directive(api.headers["Content-Security-Policy"], "default-src") == ["'self'"]
 
 
 # ---------------------------------------------------------------------------
