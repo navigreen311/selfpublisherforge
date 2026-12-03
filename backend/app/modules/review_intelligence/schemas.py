@@ -91,6 +91,7 @@ class ReviewListParams(BaseModel):
     max_rating: float | None = Field(default=None, ge=0.0, le=5.0)
     sentiment: SentimentLabel | None = None
     is_competitor: bool | None = None
+    book_id: UUID | None = None
     sort_by: str = "review_date"
     sort_dir: str = "desc"
 

@@ -41,7 +41,6 @@ from app.modules.review_intelligence.schemas import (
     ReviewImportResult,
     ReviewInsightsResponse,
     ReviewListParams,
-    ReviewRead,
     ReviewSource,
     ReviewStats,
     ReviewTriageRead,
@@ -76,7 +75,7 @@ WRITE_ROLES = ("owner", "admin", "editor", "writer")
 
 @router.get(
     "",
-    response_model=PaginatedResponse[ReviewRead],
+    response_model=PaginatedResponse[ReviewTriageRead],
     summary="List reviews",
     description="List reviews for the organization's books with optional filters.",
 )
@@ -88,6 +87,7 @@ async def list_reviews_endpoint(
     max_rating: float | None = Query(None, ge=0.0, le=5.0),
     sentiment: SentimentLabel | None = Query(None),
     is_competitor: bool | None = Query(None),
+    book_id: UUID | None = Query(None),
     sort_by: str = Query("review_date"),
     sort_dir: str = Query("desc"),
     current_user: dict = Depends(get_current_user),
@@ -102,12 +102,13 @@ async def list_reviews_endpoint(
         max_rating=max_rating,
         sentiment=sentiment,
         is_competitor=is_competitor,
+        book_id=book_id,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
     reviews, next_cursor, total_count = await list_reviews(db, current_user["org_id"], params)
     return PaginatedResponse(
-        items=[ReviewRead.model_validate(r) for r in reviews],
+        items=[ReviewTriageRead.model_validate(r) for r in reviews],
         next_cursor=next_cursor,
         has_more=next_cursor is not None,
         total_count=total_count,
@@ -116,7 +117,7 @@ async def list_reviews_endpoint(
 
 @router.get(
     "/book/{book_id}",
-    response_model=PaginatedResponse[ReviewRead],
+    response_model=PaginatedResponse[ReviewTriageRead],
     summary="Get book reviews",
     description="Get reviews for a specific book with sentiment analysis and filters.",
 )
@@ -144,7 +145,7 @@ async def get_book_reviews_endpoint(
     )
     reviews, next_cursor, total_count = await get_reviews_for_book(db, current_user["org_id"], book_id, params)
     return PaginatedResponse(
-        items=[ReviewRead.model_validate(r) for r in reviews],
+        items=[ReviewTriageRead.model_validate(r) for r in reviews],
         next_cursor=next_cursor,
         has_more=next_cursor is not None,
         total_count=total_count,

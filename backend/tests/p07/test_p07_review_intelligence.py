@@ -407,3 +407,14 @@ async def test_review_triage_is_org_scoped(client, db_session, org_a, org_b, boo
     assert resp.json()["is_flagged"] is True and resp.json()["flag_notes"] == "check this"
     assert (await client.delete(f"{API}/{review.id}", headers=org_a.headers)).status_code == 204
     assert (await client.get(f"{API}/stats", headers=org_a.headers)).json()["total"] == 0
+
+
+async def test_feed_filters_by_book_and_returns_triage_fields(client, db_session, org_a, book_a):
+    from tests.p07.conftest import seed_book
+
+    other = await seed_book(db_session, org_a.org_id, "Second")
+    await seed_review(db_session, org_a.org_id, book_a, body="in A")
+    await seed_review(db_session, org_a.org_id, other, body="in second")
+    page = (await client.get(API, params={"book_id": str(book_a)}, headers=org_a.headers)).json()
+    assert [r["body"] for r in page["items"]] == ["in A"] and page["total_count"] == 1
+    assert {"is_read", "is_flagged", "widget_published"} <= set(page["items"][0])
