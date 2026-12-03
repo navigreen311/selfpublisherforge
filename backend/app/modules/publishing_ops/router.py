@@ -9,7 +9,12 @@ POST   /export/epub           Generate EPUB from manuscript
 POST   /export/pdf            Generate print-ready PDF
 GET    /exports               List all manuscript exports
 GET    /exports/{id}          Get export details
-GET    /exports/{id}/download  Download URL for completed export
+GET    /exports/{id}/download  Short-lived signed link to a completed export
+GET    /isbns                 List the org's ISBNs
+POST   /isbns                 Register an ISBN
+PATCH  /isbns/{id}            Assign / unassign / retire an ISBN
+DELETE /isbns/{id}            Remove an ISBN
+GET    /isbns/{id}/barcode    EAN-13 barcode PNG for an ISBN
 GET    /templates             List formatting templates
 POST   /templates             Create custom template
 GET    /listings              List all listings across platforms
@@ -27,21 +32,26 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_user
+from app.core.audit import record_audit
+from app.core.dependencies import get_current_user, require_role
 from app.database import get_db
 from app.modules.publishing_ops import service
 from app.modules.publishing_ops.schemas import (
     BookMetadata,
     BookMetadataUpdate,
     ExportDetailResponse,
+    ExportDownloadResponse,
     ExportListResponse,
     ExportRequest,
     ExportResponse,
     FormattingTemplate,
     FormattingTemplateCreate,
+    ISBNCreate,
+    ISBNResponse,
+    ISBNUpdate,
     ListingDetail,
     ListingSyncResponse,
     PricingResponse,
@@ -53,6 +63,9 @@ from app.modules.publishing_ops.schemas import (
 )
 
 router = APIRouter(tags=["publishing"])
+
+# D-3: the roles that may change publishing data (viewers read only).
+WRITE_ROLES = ("owner", "admin", "editor", "writer")
 
 # Separate router for book-level endpoints that live outside /publishing.
 metadata_router = APIRouter(tags=["publishing"])
@@ -90,7 +103,17 @@ async def create_account(
 ):
     """Connect a new publishing platform account."""
     org_id = current_user["org_id"]
-    return await service.create_account(db, org_id, data)
+    account = await service.create_account(db, org_id, data)
+    await record_audit(
+        db,
+        actor_user_id=current_user.get("user_id"),
+        org_id=org_id,
+        action="publishing.account.connected",
+        target_type="publishing_account",
+        target_id=account.id,
+        metadata={"platform": str(getattr(data.platform, "value", data.platform))},
+    )
+    return account
 
 
 @router.delete(
@@ -108,6 +131,14 @@ async def delete_account(
     deleted = await service.delete_account(db, account_id, current_user["org_id"])
     if not deleted:
         raise HTTPException(status_code=404, detail="Account not found")
+    await record_audit(
+        db,
+        actor_user_id=current_user.get("user_id"),
+        org_id=current_user["org_id"],
+        action="publishing.account.disconnected",
+        target_type="publishing_account",
+        target_id=account_id,
+    )
     return
 
 
@@ -189,23 +220,109 @@ async def get_export(
 
 @router.get(
     "/exports/{export_id}/download",
+    response_model=ExportDownloadResponse,
     summary="Download export",
-    description="Return the download URL for a completed export.",
+    description=(
+        "Return a short-lived signed link to a completed export's file. "
+        "404 for an export that is missing, another organization's, or not completed."
+    ),
 )
 async def download_export(
     export_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Return the download URL for a completed export."""
+    """Return a short-lived signed download link for a completed export."""
     org_id = current_user["org_id"]
-    url = await service.get_export_download_url(db, export_id, org_id)
-    if url is None:
+    download = await service.get_export_download(db, export_id, org_id)
+    if download is None:
         raise HTTPException(
             status_code=404,
             detail="Export not found or not yet completed",
         )
-    return {"download_url": url}
+    return download
+
+
+# ---------- ISBNs ----------
+
+
+@router.get(
+    "/isbns",
+    response_model=list[ISBNResponse],
+    summary="List ISBNs",
+    description="List the organization's registered ISBNs.",
+)
+async def list_isbns(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    return await service.list_isbns(db, current_user["org_id"])
+
+
+@router.post(
+    "/isbns",
+    response_model=ISBNResponse,
+    status_code=201,
+    summary="Register ISBN",
+    description="Register an ISBN-13 (checksum verified), optionally assigned to one of the organization's books.",
+)
+async def create_isbn(
+    data: ISBNCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+):
+    return await service.create_isbn(db, current_user["org_id"], data)
+
+
+@router.patch(
+    "/isbns/{isbn_id}",
+    response_model=ISBNResponse,
+    summary="Update ISBN",
+    description="Assign or unassign a book, change format or notes, retire or reinstate an ISBN.",
+)
+async def update_isbn(
+    isbn_id: uuid.UUID,
+    data: ISBNUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+):
+    updated = await service.update_isbn(db, isbn_id, current_user["org_id"], data)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="ISBN not found")
+    return updated
+
+
+@router.delete(
+    "/isbns/{isbn_id}",
+    status_code=204,
+    summary="Delete ISBN",
+    description="Remove an ISBN from the organization's list.",
+)
+async def delete_isbn(
+    isbn_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+):
+    if not await service.delete_isbn(db, isbn_id, current_user["org_id"]):
+        raise HTTPException(status_code=404, detail="ISBN not found")
+    return
+
+
+@router.get(
+    "/isbns/{isbn_id}/barcode",
+    summary="ISBN barcode",
+    description="EAN-13 barcode image (PNG) for one of the organization's ISBNs.",
+    responses={200: {"content": {"image/png": {}}}},
+)
+async def isbn_barcode(
+    isbn_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    png = await service.isbn_barcode_png(db, isbn_id, current_user["org_id"])
+    if png is None:
+        raise HTTPException(status_code=404, detail="ISBN not found")
+    return Response(content=png, media_type="image/png")
 
 
 # ---------- Formatting Templates ----------

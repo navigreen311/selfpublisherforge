@@ -182,7 +182,7 @@ export default function ExportPage() {
                 ? t("export.exporting", { title: selectedBook?.title, count: exportChapters.length })
                 : t("export.exportingPlural", { title: selectedBook?.title, count: exportChapters.length })}
             </p>
-            <ExportWizard bookId={selectedBookId} chapters={exportChapters} />
+            <ExportWizard bookId={selectedBookId} bookTitle={selectedBook?.title} chapters={exportChapters} />
           </div>
         )}
     </div>

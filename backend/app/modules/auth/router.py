@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.core.dependencies import get_current_user
+from app.core.dependencies import require_session_user
 from app.database import get_db
 from app.modules.auth import schemas, service
 from app.modules.notifications.email import send_transactional_email
@@ -165,7 +165,7 @@ async def verify_email(body: schemas.VerifyEmailRequest, db: AsyncSession = Depe
     description="Generate a TOTP secret and backup codes. MFA is activated after verification.",
 )
 async def mfa_setup(
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_session_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Generate a TOTP secret and backup codes.  MFA is not activated until
@@ -184,7 +184,7 @@ async def mfa_setup(
 )
 async def mfa_verify(
     body: schemas.MFAVerifyRequest,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_session_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Verify a TOTP code to finalize MFA activation."""
@@ -199,15 +199,22 @@ async def mfa_verify(
     "/mfa/disable",
     response_model=MessageResponse,
     summary="Disable MFA",
-    description="Disable MFA for the current user. Requires password confirmation.",
+    description="Disable MFA for the current user. Requires the password and a current TOTP or backup code.",
 )
 async def mfa_disable(
     body: schemas.MFADisableRequest,
-    current_user: dict = Depends(get_current_user),
+    request: Request,
+    current_user: dict = Depends(require_session_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Disable MFA (requires current password for confirmation)."""
-    await service.disable_mfa(db, user_id=current_user["user_id"], password=body.password)
+    """Disable MFA (requires the current password and a current TOTP or backup code)."""
+    await service.disable_mfa(
+        db,
+        user_id=current_user["user_id"],
+        password=body.password,
+        code=body.code,
+        ip_address=request.client.host if request.client else None,
+    )
     return MessageResponse(message="MFA disabled successfully.")
 
 
@@ -218,11 +225,14 @@ async def mfa_disable(
     "/oauth/google",
     response_model=schemas.OAuthAuthorizationURL,
     summary="Google OAuth authorization URL",
-    description="Returns the Google OAuth2 authorization URL to redirect the user to.",
+    description=(
+        "Returns the Google OAuth2 authorization URL to redirect the user to. The CSRF state is "
+        "stored in Redis for 10 minutes; 503 if Redis is unreachable."
+    ),
 )
 async def oauth_google():
     """Return Google OAuth2 authorization URL."""
-    return service.generate_google_auth_url()
+    return await service.generate_google_auth_url()
 
 
 @router.get(
@@ -251,11 +261,14 @@ async def oauth_google_callback(
     "/oauth/github",
     response_model=schemas.OAuthAuthorizationURL,
     summary="GitHub OAuth authorization URL",
-    description="Returns the GitHub OAuth authorization URL to redirect the user to.",
+    description=(
+        "Returns the GitHub OAuth authorization URL to redirect the user to. The CSRF state is "
+        "stored in Redis for 10 minutes; 503 if Redis is unreachable."
+    ),
 )
 async def oauth_github():
     """Return GitHub OAuth authorization URL."""
-    return service.generate_github_auth_url()
+    return await service.generate_github_auth_url()
 
 
 @router.get(

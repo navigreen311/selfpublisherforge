@@ -1,7 +1,7 @@
 """FX-04: the emergency stop must actually stop agent work.
 
 Before FX-04 the stop only wrote CANCELLED onto rows: the simulated runner
-slept through its remaining steps and then overwrote CANCELLED with
+(deleted by P-02; HTTP runs now use the real executor) slept through its remaining steps and then overwrote CANCELLED with
 AWAITING_APPROVAL, the real executor overwrote it with COMPLETED/AWAITING,
 queued Celery messages still ran, and new tasks could be created straight
 after the stop. Every test here fails on main.
@@ -15,7 +15,6 @@ notices if it re-reads the database.
 from __future__ import annotations
 
 import uuid
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,7 +22,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.agent_system import task_runner
+from app.modules.agent_system import runs
 from app.modules.agent_system.cancellation import (
     EmergencyStopActive,
     celery_task_id_for_task,
@@ -117,97 +116,39 @@ async def _make_task(
     return task
 
 
-@pytest.fixture
-def fast_steps(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Make the simulated runner instant; returns a list counting sleeps."""
-    monkeypatch.setitem(
-        task_runner.AGENT_STEPS,
-        "research",
-        [{"name": f"step {i}", "duration": 0.0} for i in range(4)],
-    )
-    calls: list[int] = []
-
-    async def _sleep(_: float) -> None:
-        calls.append(1)
-
-    monkeypatch.setattr(task_runner, "asyncio", SimpleNamespace(sleep=_sleep))
-    return calls
-
-
 # ---------------------------------------------------------------------------
-# Simulated runner (task_runner) -- the path HTTP actually uses
+# Progress stream (runs) -- P-02 replaced the simulated runner with the real
+# executor behind Celery; the stream now follows the row.
 # ---------------------------------------------------------------------------
 
 
-class TestTaskRunnerCooperativeCancel:
-    async def test_stop_mid_run_ends_cancelled_and_stays_cancelled(
-        self, db: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, monkeypatch: pytest.MonkeyPatch
-    ):
-        agent = await _make_agent(db, org_id)
-        task = await _make_task(db, org_id, agent, user_id)
-        await db.commit()
-
-        monkeypatch.setitem(
-            task_runner.AGENT_STEPS,
-            "research",
-            [{"name": f"step {i}", "duration": 0.0} for i in range(4)],
-        )
-        steps_run: list[int] = []
-
-        async def _sleep(_: float) -> None:
-            steps_run.append(1)
-            if len(steps_run) == 2:  # stop arrives while step 2 is working
-                await _stop_from_elsewhere(org_id, user_id)
-
-        monkeypatch.setattr(task_runner, "asyncio", SimpleNamespace(sleep=_sleep))
-
-        result = await task_runner.execute_task(db, task, agent)
-
-        assert result["status"] == TaskStatus.CANCELLED.value
-        assert len(steps_run) == 2, "runner kept working after the stop"
-        assert await _db_status(db, task.id) == TaskStatus.CANCELLED
-        await db.refresh(task)
-        assert task.output_data is None
-        assert task.error_message == "Emergency stop activated"
-
-    async def test_runner_never_starts_a_cancelled_task(
-        self, db: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, fast_steps: list[int]
-    ):
-        agent = await _make_agent(db, org_id)
-        task = await _make_task(db, org_id, agent, user_id, status=TaskStatus.CANCELLED)
-        await db.commit()
-
-        result = await task_runner.execute_task(db, task, agent)
-
-        assert result["status"] == TaskStatus.CANCELLED.value
-        assert fast_steps == []
-        assert await _db_status(db, task.id) == TaskStatus.CANCELLED
-
-    async def test_runner_completes_when_not_stopped(
-        self, db: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, fast_steps: list[int]
-    ):
-        agent = await _make_agent(db, org_id)
-        task = await _make_task(db, org_id, agent, user_id)
-        await db.commit()
-
-        result = await task_runner.execute_task(db, task, agent)
-
-        assert result["status"] == TaskStatus.AWAITING_APPROVAL.value
-        assert len(fast_steps) == 4
-        assert task.output_data is not None
-
-    async def test_stream_ends_with_cancelled_event(
-        self, db: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, fast_steps: list[int]
-    ):
+class TestProgressStreamCancel:
+    async def test_stream_ends_with_cancelled_event(self, db: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID):
         agent = await _make_agent(db, org_id)
         task = await _make_task(db, org_id, agent, user_id, status=TaskStatus.RUNNING)
         await db.commit()
         await _stop_from_elsewhere(org_id, user_id)
 
-        events = [e async for e in task_runner.stream_task_execution(db, task.id)]
+        events = [e async for e in runs.stream_task_progress(db, task.id, org_id, poll_seconds=0.0)]
 
         assert '"cancelled"' in events[-1]
         assert not any('"completed"' in e for e in events)
+
+    async def test_stream_follows_a_stop_that_arrives_mid_stream(
+        self, db: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID
+    ):
+        agent = await _make_agent(db, org_id)
+        task = await _make_task(db, org_id, agent, user_id, status=TaskStatus.RUNNING)
+        await db.commit()
+
+        stream = runs.stream_task_progress(db, task.id, org_id, poll_seconds=0.0)
+        first = await stream.__anext__()
+        assert '"started"' in first and '"running"' in first
+        await _stop_from_elsewhere(org_id, user_id)
+        rest = [e async for e in stream]
+
+        assert any('"cancelled"' in e for e in rest)
+        assert not any('"completed"' in e for e in rest)
 
 
 # ---------------------------------------------------------------------------

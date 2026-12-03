@@ -12,7 +12,8 @@ import pytest
 from app.core.exceptions import AppException
 from app.core.security import hash_password
 from app.models.user import User
-from app.modules.users.service import UserService, _generate_api_key, _role_level
+from app.modules.users.api_keys import generate_api_key
+from app.modules.users.service import UserService, _role_level
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -226,220 +227,8 @@ class TestOrganization:
         assert exc_info.value.code == "NO_FIELDS"
 
 
-# ---------------------------------------------------------------------------
-# Member Management tests
-# ---------------------------------------------------------------------------
-
-
-class TestMemberManagement:
-    @pytest.mark.asyncio
-    async def test_list_members(self, db_session):
-        org, user = await _seed_user_and_org(db_session)
-        members = await UserService.list_members(db_session, org.id)
-        assert len(members) == 1
-        assert members[0]["email"] == user.email
-
-    @pytest.mark.asyncio
-    async def test_invite_member_success(self, db_session):
-        org, user = await _seed_user_and_org(db_session, role="owner")
-        inviter = {"user_id": user.id, "role": "owner"}
-        invite = await UserService.invite_member(
-            db_session,
-            org.id,
-            "newuser@test.com",
-            "editor",
-            inviter,
-        )
-        assert invite["email"] == "newuser@test.com"
-        assert invite["role"] == "editor"
-        assert invite["id"] is not None
-
-    @pytest.mark.asyncio
-    async def test_invite_member_forbidden(self, db_session):
-        org, user = await _seed_user_and_org(db_session, role="viewer")
-        inviter = {"user_id": user.id, "role": "viewer"}
-        with pytest.raises(AppException) as exc_info:
-            await UserService.invite_member(
-                db_session,
-                org.id,
-                "fail@test.com",
-                "editor",
-                inviter,
-            )
-        assert exc_info.value.code == "FORBIDDEN"
-
-    @pytest.mark.asyncio
-    async def test_invite_member_role_escalation(self, db_session):
-        org, user = await _seed_user_and_org(db_session, role="admin")
-        inviter = {"user_id": user.id, "role": "admin"}
-        with pytest.raises(AppException) as exc_info:
-            await UserService.invite_member(
-                db_session,
-                org.id,
-                "escalate@test.com",
-                "owner",
-                inviter,
-            )
-        assert exc_info.value.code == "ROLE_ESCALATION"
-
-    @pytest.mark.asyncio
-    async def test_invite_member_duplicate(self, db_session):
-        org, user = await _seed_user_and_org(db_session, role="owner")
-        inviter = {"user_id": user.id, "role": "owner"}
-        await UserService.invite_member(
-            db_session,
-            org.id,
-            "dup@test.com",
-            "editor",
-            inviter,
-        )
-        with pytest.raises(AppException) as exc_info:
-            await UserService.invite_member(
-                db_session,
-                org.id,
-                "dup@test.com",
-                "editor",
-                inviter,
-            )
-        assert exc_info.value.code == "INVITE_EXISTS"
-
-    @pytest.mark.asyncio
-    async def test_change_member_role_success(self, db_session):
-        org, owner = await _seed_user_and_org(db_session, email="owner@test.com", role="owner")
-        # Add another member
-        member_id = uuid4()
-        member = User(
-            id=member_id,
-            org_id=org.id,
-            email="member@test.com",
-            name="Member",
-            password_hash=hash_password("Pass1234"),
-            role="viewer",
-        )
-        db_session.add(member)
-        await db_session.flush()
-
-        current_user = {"user_id": owner.id, "role": "owner"}
-        result = await UserService.change_member_role(
-            db_session,
-            org.id,
-            member_id,
-            "editor",
-            current_user,
-        )
-        assert result["role"] == "editor"
-
-    @pytest.mark.asyncio
-    async def test_change_member_role_forbidden(self, db_session):
-        org, admin = await _seed_user_and_org(db_session, email="admin@test.com", role="admin")
-        current_user = {"user_id": admin.id, "role": "admin"}
-        with pytest.raises(AppException) as exc_info:
-            await UserService.change_member_role(
-                db_session,
-                org.id,
-                uuid4(),
-                "editor",
-                current_user,
-            )
-        assert exc_info.value.code == "FORBIDDEN"
-
-    @pytest.mark.asyncio
-    async def test_change_member_role_self(self, db_session):
-        org, owner = await _seed_user_and_org(db_session, role="owner")
-        current_user = {"user_id": owner.id, "role": "owner"}
-        with pytest.raises(AppException) as exc_info:
-            await UserService.change_member_role(
-                db_session,
-                org.id,
-                owner.id,
-                "admin",
-                current_user,
-            )
-        assert exc_info.value.code == "SELF_ROLE_CHANGE"
-
-    @pytest.mark.asyncio
-    async def test_change_member_role_not_found(self, db_session):
-        org, owner = await _seed_user_and_org(db_session, role="owner")
-        current_user = {"user_id": owner.id, "role": "owner"}
-        with pytest.raises(AppException) as exc_info:
-            await UserService.change_member_role(
-                db_session,
-                org.id,
-                uuid4(),
-                "editor",
-                current_user,
-            )
-        assert exc_info.value.code == "MEMBER_NOT_FOUND"
-
-    @pytest.mark.asyncio
-    async def test_remove_member_success(self, db_session):
-        org, owner = await _seed_user_and_org(db_session, email="owner@test.com", role="owner")
-        # Add another member
-        member_id = uuid4()
-        member = User(
-            id=member_id,
-            org_id=org.id,
-            email="toremove@test.com",
-            name="ToRemove",
-            password_hash=hash_password("Pass1234"),
-            role="viewer",
-        )
-        db_session.add(member)
-        await db_session.flush()
-
-        current_user = {"user_id": owner.id, "role": "owner"}
-        await UserService.remove_member(db_session, org.id, member_id, current_user)
-
-        # Member should be soft-deleted
-        from sqlalchemy import select
-
-        result = await db_session.execute(select(User).where(User.id == member_id, User.deleted_at.is_(None)))
-        assert result.scalar_one_or_none() is None
-
-    @pytest.mark.asyncio
-    async def test_remove_member_forbidden(self, db_session):
-        org, editor = await _seed_user_and_org(db_session, role="editor")
-        current_user = {"user_id": editor.id, "role": "editor"}
-        with pytest.raises(AppException) as exc_info:
-            await UserService.remove_member(db_session, org.id, uuid4(), current_user)
-        assert exc_info.value.code == "FORBIDDEN"
-
-    @pytest.mark.asyncio
-    async def test_remove_member_self(self, db_session):
-        org, owner = await _seed_user_and_org(db_session, role="owner")
-        current_user = {"user_id": owner.id, "role": "owner"}
-        with pytest.raises(AppException) as exc_info:
-            await UserService.remove_member(db_session, org.id, owner.id, current_user)
-        assert exc_info.value.code == "SELF_REMOVE"
-
-    @pytest.mark.asyncio
-    async def test_remove_member_role_escalation(self, db_session):
-        org, admin = await _seed_user_and_org(db_session, email="admin@test.com", role="admin")
-        # Add an owner
-        owner_id = uuid4()
-        owner = User(
-            id=owner_id,
-            org_id=org.id,
-            email="owner@test.com",
-            name="Owner",
-            password_hash=hash_password("Pass1234"),
-            role="owner",
-        )
-        db_session.add(owner)
-        await db_session.flush()
-
-        current_user = {"user_id": admin.id, "role": "admin"}
-        with pytest.raises(AppException) as exc_info:
-            await UserService.remove_member(db_session, org.id, owner_id, current_user)
-        assert exc_info.value.code == "ROLE_ESCALATION"
-
-    @pytest.mark.asyncio
-    async def test_remove_member_not_found(self, db_session):
-        org, owner = await _seed_user_and_org(db_session, role="owner")
-        current_user = {"user_id": owner.id, "role": "owner"}
-        with pytest.raises(AppException) as exc_info:
-            await UserService.remove_member(db_session, org.id, uuid4(), current_user)
-        assert exc_info.value.code == "MEMBER_NOT_FOUND"
+# Member management (invite / role change / removal) moved to /api/v1/team/*
+# (P-04); UserService no longer has it, so its tests went with it (P-01, E-1).
 
 
 # ---------------------------------------------------------------------------
@@ -557,7 +346,7 @@ class TestHelperFunctions:
         assert _role_level("unknown") == 0
 
     def test_generate_api_key(self):
-        key, prefix = _generate_api_key()
+        key, prefix, _hash = generate_api_key()  # P-01: one implementation, spf_ keys
         assert len(key) > 20
-        assert len(prefix) == 8
+        assert len(prefix) == 12 and prefix.startswith("spf_")
         assert key.startswith(prefix)
