@@ -1,150 +1,245 @@
-"""API router for the AI Writing Studio module.
+"""API router for the AI Writing Studio module (mounted at /api/v1).
 
-Endpoints:
-  POST /generate                              -- Unified AI generation (SSE streaming)
-  GET  /books/{id}/manuscript                 -- Get full manuscript
-  GET  /books/{id}/manuscript/chapters        -- List chapters
-  GET  /books/{id}/manuscript/chapters/{cid}  -- Get chapter
-  POST /books/{id}/manuscript/chapters        -- Create chapter
-  PUT  /books/{id}/manuscript/chapters/{cid}  -- Update chapter
-  DELETE /books/{id}/manuscript/chapters/{cid} -- Delete chapter (stub)
-  PATCH /books/{id}/manuscript/chapters/reorder -- Reorder chapters
-  POST /books/{id}/manuscript/analyze         -- Analyze manuscript
-  GET  /books/{id}/manuscript/readability-score -- Readability metrics
-  POST /books/{id}/outline/generate           -- Generate outline (book-bound)
-  POST /writing/outline/generate              -- Generate outline (standalone)
-  POST /writing/readability                   -- Compute readability from raw text
-  POST /writing-sessions                      -- Record writing session
+Every route is backed by the database through ``service`` and scoped to the
+caller's organization: a book, chapter, version or session belonging to
+another org is a 404, indistinguishable from one that does not exist. Reads
+are open to every member role; writes need WRITE_ROLES.
 
-  --- Writing Studio stubs ---
-  GET    /manuscripts                         -- List manuscripts (stub)
-  POST   /manuscripts                         -- Create manuscript (stub)
-  GET    /manuscripts/{id}                    -- Get manuscript with chapters (stub)
-  PATCH  /manuscripts/{id}                    -- Update manuscript metadata (stub)
-  DELETE /manuscripts/{id}                    -- Delete manuscript (stub)
-  POST   /manuscripts/{id}/export             -- Export manuscript (stub)
-  POST   /writing/generate-outline            -- Generate enhanced outline (stub)
-  POST   /writing/create-from-outline         -- Create manuscript from outline (stub)
-  POST   /writing/generate                    -- AI writing generation (stub)
-  GET    /writing/readability/{chapter_id}    -- Readability scores (stub)
-  POST   /writing/sessions/start              -- Start writing session (stub)
-  PATCH  /writing/sessions/{id}/end           -- End writing session (stub)
-  GET    /writing/analytics                   -- Writing analytics (stub)
-  GET    /manuscripts/{id}/chapters/{ch_id}/versions          -- Chapter versions (stub)
-  POST   /manuscripts/{id}/chapters/{ch_id}/versions/{ver_id}/restore -- Restore version (stub)
+In the Writing Studio the *book* id is the identity: the book list, the
+editor route /writing/{id}, every /books/{id}/manuscript/... call, and the
+/manuscripts/{id}/... routes all take it (a Manuscript id is accepted by
+/manuscripts/{id} too).
+
+Books
+  GET    /books                                  -- List the org's books
+  POST   /books                                  -- Create a book (+ project, manuscript)
+  GET    /books/{id}                             -- Get a book
+  PATCH  /books/{id}                             -- Update a book
+  DELETE /books/{id}                             -- Soft-delete a book
+  GET    /manuscripts                            -- Same list as GET /books
+  POST   /manuscripts                            -- Same as POST /books
+  GET    /manuscripts/{id}                       -- Book with its chapters
+  PATCH  /manuscripts/{id}                       -- Same as PATCH /books/{id}
+  DELETE /manuscripts/{id}                       -- Same as DELETE /books/{id}
+  POST   /manuscripts/{id}/export                -- Export (file returned as a data: URL)
+
+Manuscript / chapters
+  GET    /books/{id}/manuscript                  -- Full manuscript
+  GET    /books/{id}/manuscript/chapters         -- List chapters
+  POST   /books/{id}/manuscript/chapters         -- Create chapter
+  PATCH  /books/{id}/manuscript/chapters/reorder -- Reorder chapters
+  GET    /books/{id}/manuscript/chapters/{cid}   -- Get chapter
+  PUT    /books/{id}/manuscript/chapters/{cid}   -- Update chapter (snapshots a version)
+  DELETE /books/{id}/manuscript/chapters/{cid}   -- Soft-delete chapter
+  GET    /manuscripts/{id}/chapters/{cid}/versions                 -- Chapter versions
+  POST   /manuscripts/{id}/chapters/{cid}/versions/{vid}/restore   -- Restore a version
+
+Analysis
+  POST   /books/{id}/manuscript/analyze          -- Readability, pacing, word count
+  GET    /books/{id}/manuscript/readability-score
+  GET    /writing/readability/{chapter_id}       -- One chapter's readability
+  POST   /writing/readability                    -- Readability of raw text
+
+Sessions / analytics
+  GET    /writing-sessions                       -- Recent sessions
+  POST   /writing-sessions                       -- Record a finished session
+  POST   /writing/sessions/start                 -- Open a session
+  PATCH  /writing/sessions/{id}/end              -- Close a session
+  GET    /writing/analytics                      -- Aggregates over a period
+
+AI (503 with a message when no LLM provider is configured)
+  POST   /generate                               -- Unified generation (SSE or JSON)
+  POST   /writing/generate                       -- Writing Studio action generation
+  POST   /books/{id}/outline/generate            -- Outline for a book
+  POST   /writing/outline/generate               -- Standalone outline
+  POST   /writing/generate-outline               -- Outline in the generator's shape
+  POST   /writing/create-from-outline            -- Book + chapters from an outline (no LLM)
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_role
+from app.core.exceptions import AppException
 from app.database import get_db
-from app.modules.ai_writing import schemas, service
+from app.modules.ai_writing import generator, schemas, service
 from app.modules.ai_writing.generator import generate_stream, generate_sync
 
 router = APIRouter()
 
+# Reads stay open to every member role; anything that writes (or spends LLM
+# credit) needs one of these. Module-local by decision D-3.
+WRITE_ROLES = ("owner", "admin", "editor", "writer")
+
+_writer = require_role(*WRITE_ROLES)
+
 
 # ---------------------------------------------------------------------------
-# Unified Generation Endpoint
+# Books
 # ---------------------------------------------------------------------------
+
+
+@router.get("/books", response_model=list[schemas.BookEntry], summary="List books")
+async def list_books(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """All live books in the caller's organization, most recently updated first."""
+    return await service.list_books(db, current_user["org_id"])
 
 
 @router.post(
-    "/generate",
-    response_model=schemas.GenerateResponse | None,
-    summary="AI content generation",
-    description="Unified AI content generation endpoint. Supports SSE streaming and synchronous modes.",
+    "/books",
+    response_model=schemas.BookEntry,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create book",
 )
-async def generate(
-    request: schemas.GenerateRequest,
+async def create_book(
+    data: schemas.BookCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    """Create a book with its manuscript. Without ``project_id`` a project of
+    type "book" is created for it."""
+    return await service.create_book(db, current_user["org_id"], data)
+
+
+@router.get("/books/{book_id}", response_model=schemas.BookEntry, summary="Get book")
+async def get_book(
+    book_id: UUID,
+    db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Unified AI content generation endpoint.
-
-    When `stream=true` (default), returns SSE events:
-      - event:token   -- incremental text chunks
-      - event:quality -- quality check results
-      - event:complete -- final metadata
-
-    When `stream=false`, returns a complete GenerateResponse JSON.
-    """
-    if request.stream:
-        return StreamingResponse(
-            generate_stream(request),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
-    return await generate_sync(request)
+    return await service.get_book_entry(db, current_user["org_id"], book_id)
 
 
-# ---------------------------------------------------------------------------
-# Manuscript
-# ---------------------------------------------------------------------------
+@router.patch("/books/{book_id}", response_model=schemas.BookEntry, summary="Update book")
+async def update_book(
+    book_id: UUID,
+    data: schemas.BookUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    return await service.update_book(db, current_user["org_id"], book_id, data)
 
 
-@router.get(
-    "/books/{book_id}/manuscript",
-    response_model=schemas.ManuscriptResponse,
-    summary="Get full manuscript",
-    description="Get the full manuscript for a book, including all chapters.",
+@router.delete("/books/{book_id}", summary="Delete book")
+async def delete_book(
+    book_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    return await service.delete_book(db, current_user["org_id"], book_id)
+
+
+# /manuscripts: the names the New Manuscript modal and the manuscript card
+# menu use for the same resource.
+
+
+@router.get("/manuscripts", response_model=list[schemas.BookEntry], summary="List manuscripts")
+async def list_manuscripts(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    return await service.list_books(db, current_user["org_id"])
+
+
+@router.post(
+    "/manuscripts",
+    response_model=schemas.BookEntry,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create manuscript",
 )
+async def create_manuscript(
+    data: schemas.BookCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    return await service.create_book(db, current_user["org_id"], data)
+
+
+@router.get("/manuscripts/{manuscript_id}", response_model=schemas.ManuscriptResponse, summary="Get manuscript")
+async def get_manuscript_by_ref(
+    manuscript_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    book = await service.resolve_book_ref(db, current_user["org_id"], manuscript_id)
+    return await service.get_manuscript(db, book.id)
+
+
+@router.patch("/manuscripts/{manuscript_id}", response_model=schemas.BookEntry, summary="Update manuscript")
+async def update_manuscript(
+    manuscript_id: UUID,
+    data: schemas.BookUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    book = await service.resolve_book_ref(db, current_user["org_id"], manuscript_id)
+    return await service.update_book(db, current_user["org_id"], book.id, data)
+
+
+@router.delete("/manuscripts/{manuscript_id}", summary="Delete manuscript")
+async def delete_manuscript(
+    manuscript_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    book = await service.resolve_book_ref(db, current_user["org_id"], manuscript_id)
+    return await service.delete_book(db, current_user["org_id"], book.id)
+
+
+@router.post(
+    "/manuscripts/{manuscript_id}/export",
+    response_model=schemas.ManuscriptExportResponse,
+    summary="Export manuscript",
+)
+async def export_manuscript(
+    manuscript_id: UUID,
+    data: schemas.ExportRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Render the manuscript (docx, pdf, epub, txt, markdown) and return it
+    inline as a ``data:`` URL the client downloads directly."""
+    book = await service.resolve_book_ref(db, current_user["org_id"], manuscript_id)
+    return await service.export_book(db, book.id, data.format)
+
+
+# ---------------------------------------------------------------------------
+# Manuscript + chapters
+# ---------------------------------------------------------------------------
+
+
+@router.get("/books/{book_id}/manuscript", response_model=schemas.ManuscriptResponse, summary="Get full manuscript")
 async def get_manuscript(
     book_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Get the full manuscript for a book, including all chapters."""
+    """The book's manuscript with all chapters in order."""
+    await service.require_book(db, current_user["org_id"], book_id)
     return await service.get_manuscript(db, book_id)
-
-
-# ---------------------------------------------------------------------------
-# Chapter CRUD
-# ---------------------------------------------------------------------------
 
 
 @router.get(
     "/books/{book_id}/manuscript/chapters",
     response_model=list[schemas.ChapterContent],
     summary="List chapters",
-    description="List all chapters for a book in order.",
 )
 async def list_chapters(
     book_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """List all chapters for a book."""
+    await service.require_book(db, current_user["org_id"], book_id)
     return await service.list_chapters(db, book_id)
-
-
-@router.get(
-    "/books/{book_id}/manuscript/chapters/{chapter_id}",
-    response_model=schemas.ChapterContent,
-    summary="Get chapter",
-    description="Get a single chapter by ID.",
-)
-async def get_chapter(
-    book_id: UUID,
-    chapter_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """Get a single chapter."""
-    chapter = await service.get_chapter(db, book_id, chapter_id)
-    if not chapter:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chapter not found")
-    return chapter
 
 
 @router.post(
@@ -152,56 +247,109 @@ async def get_chapter(
     response_model=schemas.ChapterContent,
     status_code=status.HTTP_201_CREATED,
     summary="Create chapter",
-    description="Create a new chapter for a book.",
 )
 async def create_chapter(
     book_id: UUID,
     data: schemas.ChapterCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(_writer),
 ):
-    """Create a new chapter for a book."""
+    await service.require_book(db, current_user["org_id"], book_id)
     return await service.create_chapter(db, book_id, data)
-
-
-@router.put(
-    "/books/{book_id}/manuscript/chapters/{chapter_id}",
-    response_model=schemas.ChapterContent,
-    summary="Update chapter",
-    description="Update an existing chapter's title or content.",
-)
-async def update_chapter(
-    book_id: UUID,
-    chapter_id: UUID,
-    data: schemas.ChapterUpdate,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """Update an existing chapter."""
-    chapter = await service.update_chapter(db, book_id, chapter_id, data)
-    if not chapter:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chapter not found")
-    return chapter
 
 
 @router.patch(
     "/books/{book_id}/manuscript/chapters/reorder",
     response_model=list[schemas.ChapterContent],
     summary="Reorder chapters",
-    description="Reorder chapters within a manuscript by providing new sort positions.",
 )
 async def reorder_chapters(
     book_id: UUID,
     data: schemas.ChapterReorderRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(_writer),
 ):
-    """Reorder chapters within a manuscript."""
+    await service.require_book(db, current_user["org_id"], book_id)
     return await service.reorder_chapters(db, book_id, data)
 
 
+@router.get(
+    "/books/{book_id}/manuscript/chapters/{chapter_id}",
+    response_model=schemas.ChapterContent,
+    summary="Get chapter",
+)
+async def get_chapter(
+    book_id: UUID,
+    chapter_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    await service.require_book(db, current_user["org_id"], book_id)
+    return await service.get_chapter(db, book_id, chapter_id)
+
+
+@router.put(
+    "/books/{book_id}/manuscript/chapters/{chapter_id}",
+    response_model=schemas.ChapterContent,
+    summary="Update chapter",
+)
+async def update_chapter(
+    book_id: UUID,
+    chapter_id: UUID,
+    data: schemas.ChapterUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    """Update title, content or order. Overwritten content is kept as a
+    version snapshot (first save, then every 5 minutes or 100 words)."""
+    await service.require_book(db, current_user["org_id"], book_id)
+    return await service.update_chapter(db, book_id, chapter_id, data, user_id=current_user["user_id"])
+
+
+@router.delete("/books/{book_id}/manuscript/chapters/{chapter_id}", summary="Delete chapter")
+async def delete_chapter(
+    book_id: UUID,
+    chapter_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    await service.require_book(db, current_user["org_id"], book_id)
+    return await service.delete_chapter(db, book_id, chapter_id)
+
+
+@router.get(
+    "/manuscripts/{manuscript_id}/chapters/{chapter_id}/versions",
+    response_model=list[schemas.ChapterVersionEntry],
+    summary="List chapter versions",
+)
+async def list_chapter_versions(
+    manuscript_id: UUID,
+    chapter_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    book = await service.resolve_book_ref(db, current_user["org_id"], manuscript_id)
+    return await service.list_chapter_versions(db, book.id, chapter_id)
+
+
+@router.post(
+    "/manuscripts/{manuscript_id}/chapters/{chapter_id}/versions/{version_id}/restore",
+    response_model=schemas.ChapterContent,
+    summary="Restore chapter version",
+)
+async def restore_chapter_version(
+    manuscript_id: UUID,
+    chapter_id: UUID,
+    version_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    book = await service.resolve_book_ref(db, current_user["org_id"], manuscript_id)
+    return await service.restore_chapter_version(db, book.id, chapter_id, version_id)
+
+
 # ---------------------------------------------------------------------------
-# Analysis / Readability
+# Analysis / readability
 # ---------------------------------------------------------------------------
 
 
@@ -209,14 +357,13 @@ async def reorder_chapters(
     "/books/{book_id}/manuscript/analyze",
     response_model=schemas.ManuscriptAnalysis,
     summary="Analyze manuscript",
-    description="Analyze manuscript for readability, pacing, and word count metrics.",
 )
 async def analyze_manuscript(
     book_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Analyze manuscript: readability, pacing, word count."""
+    await service.require_book(db, current_user["org_id"], book_id)
     return await service.analyze_manuscript(db, book_id)
 
 
@@ -224,391 +371,55 @@ async def analyze_manuscript(
     "/books/{book_id}/manuscript/readability-score",
     response_model=schemas.ReadabilityScore,
     summary="Get readability score",
-    description="Get readability metrics (Flesch-Kincaid, grade level) for a manuscript.",
 )
 async def get_readability_score(
     book_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Get readability metrics for a manuscript."""
+    await service.require_book(db, current_user["org_id"], book_id)
     return await service.get_readability_score(db, book_id)
 
 
-# ---------------------------------------------------------------------------
-# Outline
-# ---------------------------------------------------------------------------
-
-
-@router.post(
-    "/books/{book_id}/outline/generate",
-    response_model=schemas.OutlineResponse,
-    summary="Generate book outline",
-    description="AI-generate a book outline based on genre, topic, and audience parameters.",
-)
-async def generate_outline(
-    book_id: UUID,
-    data: schemas.OutlineRequest,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """AI-generate a book outline."""
-    return await service.generate_outline(db, book_id, data)
-
-
-@router.post(
-    "/writing/outline/generate",
-    response_model=schemas.OutlineGenerateResponse,
-    summary="Generate standalone book outline",
-    description=(
-        "AI-generate a structured book outline from title, genre, and optional "
-        "parameters. Does not require an existing book record."
-    ),
-)
-async def generate_outline_standalone(
-    data: schemas.OutlineGenerateRequest,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """AI-generate a standalone book outline without requiring an existing book."""
-    return await service.generate_outline_standalone(data, db)
-
-
-# ---------------------------------------------------------------------------
-# Writing Sessions
-# ---------------------------------------------------------------------------
-
-
-@router.get(
-    "/writing-sessions",
-    summary="List writing sessions (stub)",
-    description="Return recent writing sessions. Stub: returns sample data.",
-)
-async def list_writing_sessions_stub(
-    book_id: str | None = Query(None),
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """List writing sessions (stub with sample data)."""
-    now = datetime.now(UTC)
-    return [
-        {
-            "id": "session-001",
-            "book_id": "book-001",
-            "book_title": "The Art of Self-Publishing",
-            "chapter_title": "Chapter 3: Marketing",
-            "words_written": 1250,
-            "duration_minutes": 45,
-            "created_at": (now - timedelta(hours=2)).isoformat(),
-        },
-        {
-            "id": "session-002",
-            "book_id": "book-002",
-            "book_title": "Midnight in the Garden of Words",
-            "chapter_title": "Chapter 1: Prologue",
-            "words_written": 800,
-            "duration_minutes": 30,
-            "created_at": (now - timedelta(days=1)).isoformat(),
-        },
-    ]
-
-
-@router.post(
-    "/writing-sessions",
-    response_model=schemas.WritingSessionRecord,
-    status_code=status.HTTP_201_CREATED,
-    summary="Record writing session",
-    description="Record a writing session with word count and duration for productivity tracking.",
-)
-async def record_writing_session(
-    data: schemas.WritingSessionCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """Record a writing session."""
-    user_id = current_user["user_id"]
-    return await service.record_writing_session(db, user_id, data, org_id=current_user["org_id"])
-
-
-# ===========================================================================
-# Writing Studio – Stub Endpoints
-# ===========================================================================
-# These endpoints return placeholder data so the frontend can be developed
-# against a stable API contract before the real implementation is wired up.
-# ---------------------------------------------------------------------------
-
-_STUB_MANUSCRIPT_ID = "00000000-0000-0000-0000-000000000001"
-_STUB_CHAPTER_ID = "00000000-0000-0000-0000-000000000010"
-_STUB_VERSION_ID = "00000000-0000-0000-0000-000000000100"
-_STUB_SESSION_ID = "00000000-0000-0000-0000-000000001000"
-
-
-def _stub_chapter(*, chapter_id: str = _STUB_CHAPTER_ID, order: int = 1) -> dict:
-    now = datetime.now(UTC).isoformat()
-    return {
-        "id": chapter_id,
-        "manuscript_id": _STUB_MANUSCRIPT_ID,
-        "title": f"Chapter {order} (stub)",
-        "content": "",
-        "order": order,
-        "synopsis": "",
-        "word_count": 0,
-        "created_at": now,
-        "updated_at": now,
-    }
-
-
-def _stub_manuscript(*, include_chapters: bool = False) -> dict:
-    now = datetime.now(UTC).isoformat()
-    return {
-        "id": _STUB_MANUSCRIPT_ID,
-        "title": "Untitled Manuscript (stub)",
-        "status": "draft",
-        "chapters": [_stub_chapter()] if include_chapters else [],
-        "total_word_count": 0,
-        "created_at": now,
-        "updated_at": now,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Manuscripts CRUD (stub)
-# ---------------------------------------------------------------------------
-
-
-@router.get(
-    "/books",
-    summary="List books (stub)",
-    description="Return all books for the current user. Stub: returns sample data.",
-)
-async def list_books_stub(
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """List books for the authenticated user (stub)."""
-    now = datetime.now(UTC)
-    return [
-        {
-            "id": "book-001",
-            "title": "The Art of Self-Publishing",
-            "status": "writing",
-            "chapter_count": 12,
-            "word_count": 34500,
-            "target_word_count": 60000,
-            "genre": "Non-Fiction",
-            "cover_url": None,
-            "updated_at": (now - timedelta(hours=2)).isoformat(),
-            "created_at": now.isoformat(),
-        },
-        {
-            "id": "book-002",
-            "title": "Midnight in the Garden of Words",
-            "status": "draft",
-            "chapter_count": 5,
-            "word_count": 8200,
-            "target_word_count": 80000,
-            "genre": "Fiction",
-            "cover_url": None,
-            "updated_at": (now - timedelta(days=1)).isoformat(),
-            "created_at": now.isoformat(),
-        },
-        {
-            "id": "book-003",
-            "title": "Marketing for Authors",
-            "status": "editing",
-            "chapter_count": 10,
-            "word_count": 45000,
-            "target_word_count": 50000,
-            "genre": "Self-Help",
-            "cover_url": None,
-            "updated_at": (now - timedelta(days=5)).isoformat(),
-            "created_at": now.isoformat(),
-        },
-    ]
-
-
-@router.get(
-    "/manuscripts",
-    summary="List manuscripts (stub)",
-    description="Return all manuscripts for the current user. Stub: returns empty list.",
-)
-async def list_manuscripts_stub(
-    page: int = Query(1, ge=1),
-    per_page: int = Query(20, ge=1, le=100),
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """List manuscripts for the authenticated user (stub)."""
-    return []
-
-
-@router.post(
-    "/manuscripts",
-    status_code=status.HTTP_201_CREATED,
-    summary="Create manuscript (stub)",
-    description="Create a new manuscript. Stub: returns placeholder manuscript.",
-)
-async def create_manuscript_stub(
-    body: dict,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """Create a new manuscript (stub)."""
-    return _stub_manuscript()
-
-
-@router.get(
-    "/manuscripts/{manuscript_id}",
-    summary="Get manuscript (stub)",
-    description="Get a manuscript with its chapters. Stub: returns placeholder.",
-)
-async def get_manuscript_stub(
-    manuscript_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """Get a single manuscript with chapters (stub)."""
-    return _stub_manuscript(include_chapters=True)
-
-
-@router.delete(
-    "/manuscripts/{manuscript_id}",
-    summary="Delete manuscript (stub)",
-    description="Delete a manuscript. Stub: returns confirmation message.",
-)
-async def delete_manuscript_stub(
-    manuscript_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """Delete a manuscript (stub)."""
-    return {"message": "Deleted"}
-
-
-@router.post(
-    "/manuscripts/{manuscript_id}/export",
-    summary="Export manuscript (stub)",
-    description="Export a manuscript to the specified format. Stub: returns a download URL.",
-)
-async def export_manuscript_stub(
-    manuscript_id: UUID,
-    body: dict,
-    current_user: dict = Depends(get_current_user),
-):
-    """Export manuscript (stub)."""
-    fmt = body.get("format", "docx")
-    return {"download_url": f"/exports/manuscript-{manuscript_id}.{fmt}", "format": fmt}
-
-
-@router.patch(
-    "/manuscripts/{manuscript_id}",
-    summary="Update manuscript metadata (stub)",
-    description="Update manuscript metadata such as title or status. Stub: echoes back the update.",
-)
-async def update_manuscript_stub(
-    manuscript_id: UUID,
-    body: dict,
-    current_user: dict = Depends(get_current_user),
-):
-    """Update manuscript metadata (stub)."""
-    return {"id": str(manuscript_id), **body}
-
-
-@router.delete(
-    "/books/{book_id}/manuscript/chapters/{chapter_id}",
-    summary="Delete chapter (stub)",
-    description="Delete a chapter from a book's manuscript. Stub: returns confirmation.",
-)
-async def delete_chapter_stub(
-    book_id: UUID,
+@router.get("/writing/readability/{chapter_id}", summary="Get chapter readability scores")
+async def get_chapter_readability(
     chapter_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Delete a chapter (stub)."""
-    return {"message": "Chapter deleted", "chapter_id": str(chapter_id)}
+    return await service.get_chapter_readability(db, current_user["org_id"], chapter_id)
 
 
-# ---------------------------------------------------------------------------
-# Enhanced Outline (stub)
-# ---------------------------------------------------------------------------
+_PASSIVE_AUXILIARIES = frozenset({"was", "were", "been", "being", "is", "are", "am"})
 
 
-@router.post(
-    "/writing/generate-outline",
-    summary="Generate enhanced outline (stub)",
-    description="AI-generate a detailed chapter outline for a book. Stub: returns empty chapters.",
-)
-async def generate_outline_enhanced_stub(
-    body: dict,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """Generate an enhanced book outline (stub)."""
-    return {"chapters": []}
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
 
 
-@router.post(
-    "/writing/create-from-outline",
-    summary="Create manuscript from outline (stub)",
-    description="Create a full manuscript scaffold from an outline. Stub: returns placeholder.",
-)
-async def create_from_outline_stub(
-    body: dict,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """Create a manuscript from an outline (stub)."""
-    return _stub_manuscript(include_chapters=True)
+def count_simple_passives(text: str) -> int:
+    r"""Count ``be-verb + word ending in -ed`` pairs, without a regex.
 
-
-# ---------------------------------------------------------------------------
-# AI Writing (stub)
-# ---------------------------------------------------------------------------
-
-
-@router.post(
-    "/writing/generate",
-    summary="AI writing generation (stub)",
-    description="Generate AI-written content for a chapter or section. Stub: returns empty content.",
-)
-async def generate_writing_stub(
-    body: dict,
-    current_user: dict = Depends(get_current_user),
-):
-    """AI content generation for Writing Studio (stub)."""
-    return {"content": ""}
-
-
-# ---------------------------------------------------------------------------
-# Readability (stub)
-# ---------------------------------------------------------------------------
-
-
-@router.get(
-    "/writing/readability/{chapter_id}",
-    summary="Get chapter readability scores (stub)",
-    description="Get readability metrics for a specific chapter. Stub: returns placeholder scores.",
-)
-async def get_chapter_readability_stub(
-    chapter_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """Readability scores for a chapter (stub)."""
-    return {
-        "chapter_id": str(chapter_id),
-        "flesch_kincaid_grade": 0.0,
-        "flesch_reading_ease": 0.0,
-        "gunning_fog": 0.0,
-        "smog_index": 0.0,
-        "word_count": 0,
-        "sentence_count": 0,
-        "syllable_count": 0,
-        "avg_words_per_sentence": 0.0,
-        "avg_syllables_per_word": 0.0,
-        "reading_level": "N/A",
-    }
+    Same count as ``re.findall(r"\b(was|were|been|being|is|are|am)\b\s+\w+ed\b",
+    text, re.IGNORECASE)``: the auxiliary is the trailing word-run of one
+    whitespace-separated token, and the leading word-run of the next token
+    ends in "ed". One pass over the tokens, so the cost is linear in the text
+    (the regex was reachable from HTTP with unbounded input).
+    """
+    tokens = text.split()
+    count = 0
+    for current, nxt in pairwise(tokens):
+        start = len(current)
+        while start > 0 and _is_word_char(current[start - 1]):
+            start -= 1
+        if current[start:].lower() not in _PASSIVE_AUXILIARIES:
+            continue
+        run = 0
+        while run < len(nxt) and _is_word_char(nxt[run]):
+            run += 1
+        if run >= 3 and nxt[run - 2 : run].lower() == "ed":
+            count += 1
+    return count
 
 
 @router.post(
@@ -621,8 +432,6 @@ async def compute_readability(
     current_user: dict = Depends(get_current_user),
 ):
     """Compute readability metrics for arbitrary text."""
-    import re
-
     import textstat
 
     text = body.get("text", "")
@@ -663,8 +472,7 @@ async def compute_readability(
         flesch_label = "Very Confusing"
 
     # Passive voice detection (simple heuristic)
-    passive_patterns = re.findall(r"\b(was|were|been|being|is|are|am)\b\s+\w+ed\b", text, re.IGNORECASE)
-    passive_pct = round(len(passive_patterns) / max(sentence_count, 1) * 100, 1)
+    passive_pct = round(count_simple_passives(text) / max(sentence_count, 1) * 100, 1)
 
     # Suggestions
     suggestions: list[str] = []
@@ -689,98 +497,244 @@ async def compute_readability(
 
 
 # ---------------------------------------------------------------------------
-# Writing Sessions (stub)
+# Writing sessions + analytics
 # ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/writing-sessions",
+    response_model=list[schemas.WritingSessionEntry],
+    summary="List writing sessions",
+)
+async def list_writing_sessions(
+    book_id: UUID | None = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """The organization's recent writing sessions, newest first."""
+    if book_id is not None:
+        await service.require_book(db, current_user["org_id"], book_id)
+    return await service.list_org_sessions(db, current_user["org_id"], book_id, limit)
+
+
+@router.post(
+    "/writing-sessions",
+    response_model=schemas.WritingSessionRecord,
+    status_code=status.HTTP_201_CREATED,
+    summary="Record writing session",
+)
+async def record_writing_session(
+    data: schemas.WritingSessionCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    """Record a finished writing session against one of the org's books."""
+    await service.require_book(db, current_user["org_id"], data.book_id)
+    return await service.record_writing_session(db, current_user["user_id"], data, org_id=current_user["org_id"])
 
 
 @router.post(
     "/writing/sessions/start",
-    summary="Start writing session (stub)",
-    description="Start a timed writing session for productivity tracking. Stub: returns session ID.",
+    status_code=status.HTTP_201_CREATED,
+    summary="Start writing session",
 )
-async def start_writing_session_stub(
-    body: dict,
+async def start_writing_session(
+    data: schemas.WritingSessionStartRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(_writer),
 ):
-    """Start a writing session (stub)."""
-    return {"session_id": "stub"}
+    """Open a session. ``manuscript_id`` is the book id (or a manuscript id)."""
+    if data.manuscript_id is None:
+        raise AppException(status_code=422, code="VALIDATION_ERROR", message="manuscript_id is required")
+    return await service.start_org_session(
+        db,
+        current_user["org_id"],
+        current_user["user_id"],
+        data.manuscript_id,
+        data.chapter_id,
+    )
 
 
 @router.patch(
     "/writing/sessions/{session_id}/end",
-    summary="End writing session (stub)",
-    description="End an active writing session. Stub: returns confirmation.",
+    response_model=schemas.WritingSessionEndResponse,
+    summary="End writing session",
 )
-async def end_writing_session_stub(
+async def end_writing_session(
     session_id: UUID,
-    body: dict | None = None,
+    data: schemas.WritingSessionEndRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(_writer),
 ):
-    """End a writing session (stub)."""
-    return {"message": "Session ended"}
-
-
-# ---------------------------------------------------------------------------
-# Analytics (stub)
-# ---------------------------------------------------------------------------
+    """Close the caller's own session with its final word count and duration."""
+    return await service.end_org_session(
+        db,
+        current_user["org_id"],
+        current_user["user_id"],
+        session_id,
+        data.words_written,
+        data.duration_seconds,
+    )
 
 
 @router.get(
     "/writing/analytics",
-    summary="Get writing analytics (stub)",
-    description="Get writing productivity and progress analytics. Stub: returns placeholder data.",
+    response_model=schemas.WritingAnalyticsResponse,
+    summary="Get writing analytics",
 )
-async def get_writing_analytics_stub(
-    days: int = Query(30, ge=1, le=365),
+async def get_writing_analytics(
+    period: str = Query("30d", description="7d, 30d, 90d, 365d or all"),
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Writing analytics dashboard data (stub)."""
-    return {
-        "total_words_written": 0,
-        "total_sessions": 0,
-        "total_minutes": 0,
-        "avg_words_per_session": 0.0,
-        "avg_session_duration_minutes": 0.0,
-        "daily_breakdown": [],
-        "streak_days": 0,
-        "manuscripts_in_progress": 0,
-    }
+    """Totals, daily words, per-book split, streak and session log."""
+    return await service.writing_analytics(db, current_user["org_id"], period)
 
 
 # ---------------------------------------------------------------------------
-# Chapter Versions (stub)
+# AI generation -- 503 with a message when no LLM provider is configured
 # ---------------------------------------------------------------------------
-
-
-@router.get(
-    "/manuscripts/{manuscript_id}/chapters/{chapter_id}/versions",
-    summary="List chapter versions (stub)",
-    description="List saved versions / snapshots of a chapter. Stub: returns empty list.",
-)
-async def list_chapter_versions_stub(
-    manuscript_id: UUID,
-    chapter_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
-    """List chapter versions (stub)."""
-    return []
 
 
 @router.post(
-    "/manuscripts/{manuscript_id}/chapters/{chapter_id}/versions/{version_id}/restore",
-    summary="Restore chapter version (stub)",
-    description="Restore a chapter to a previous version. Stub: returns placeholder chapter.",
+    "/generate",
+    response_model=schemas.GenerateResponse | None,
+    summary="AI content generation",
+    description="Unified AI content generation endpoint. Supports SSE streaming and synchronous modes.",
 )
-async def restore_chapter_version_stub(
-    manuscript_id: UUID,
-    chapter_id: UUID,
-    version_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+async def generate(
+    request: schemas.GenerateRequest,
+    current_user: dict = Depends(_writer),
 ):
-    """Restore a chapter to a previous version (stub)."""
-    return _stub_chapter(chapter_id=str(chapter_id))
+    """When ``stream=true`` (default) returns SSE events (token, quality,
+    complete, error); otherwise a GenerateResponse."""
+    if request.stream:
+        # Checked before the response starts: once the 200 and the
+        # event-stream headers are sent, the status can no longer say 503.
+        generator.ensure_llm_available()
+        return StreamingResponse(
+            generate_stream(request),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+    return await generate_sync(request)
+
+
+_ACTION_ALIASES = {"brainstorm": "ideas"}
+
+
+@router.post("/writing/generate", response_model=schemas.AIWriteResponse, summary="AI writing generation")
+async def generate_writing(
+    data: schemas.AIWriteRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    """Run one Writing Studio action (write, rewrite, expand, shorten,
+    continue, brainstorm) with the chapter's text as context."""
+    generator.ensure_llm_available()
+    book = await service.resolve_book_ref(db, current_user["org_id"], data.manuscript_id)
+    previous = ""
+    if data.chapter_id is not None:
+        chapter = await service.get_chapter(db, book.id, data.chapter_id)
+        previous = chapter.content[-4000:]
+    request = schemas.ActionGenerateRequest(
+        action=schemas.WritingAction(_ACTION_ALIASES.get(data.action, data.action)),
+        project_id=book.project_id,
+        instruction=data.instruction,
+        selected_text=data.selected_text,
+        previous_content=previous,
+        tone=data.tone,
+        length=data.length,
+        stream=False,
+    )
+    result = await generator.action_generate_sync(request)
+    return schemas.AIWriteResponse(content=result.content, word_count=result.word_count, model_used=result.model_used)
+
+
+@router.post(
+    "/books/{book_id}/outline/generate",
+    response_model=schemas.OutlineResponse,
+    summary="Generate book outline",
+)
+async def generate_outline(
+    book_id: UUID,
+    data: schemas.OutlineRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    await service.require_book(db, current_user["org_id"], book_id)
+    generator.ensure_llm_available()
+    return await service.generate_outline(db, book_id, data)
+
+
+@router.post(
+    "/writing/outline/generate",
+    response_model=schemas.OutlineGenerateResponse,
+    summary="Generate standalone book outline",
+)
+async def generate_outline_standalone(
+    data: schemas.OutlineGenerateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    """AI-generate an outline from title, genre and options; needs no book."""
+    generator.ensure_llm_available()
+    return await service.generate_outline_standalone(data, db)
+
+
+@router.post(
+    "/writing/generate-outline",
+    response_model=schemas.EnhancedOutlineResponse,
+    summary="Generate enhanced outline",
+)
+async def generate_outline_enhanced(
+    data: schemas.EnhancedOutlineRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    """The standalone outline, in the shape the outline generator UI edits."""
+    generator.ensure_llm_available()
+    num_chapters = min(max(data.chapter_count, 3), 50)
+    premise_parts = [p for p in (data.unique_angle, f"Book type: {data.type}" if data.type else None) if p]
+    outline = await service.generate_outline_standalone(
+        schemas.OutlineGenerateRequest(
+            book_title=data.title,
+            genre=data.genre or "general",
+            target_audience=data.target_audience or None,
+            num_chapters=num_chapters,
+            premise=". ".join(premise_parts) or None,
+        ),
+        db,
+    )
+    default_words = data.word_count_target // max(len(outline.chapters), 1) if data.word_count_target else 0
+    return schemas.EnhancedOutlineResponse(
+        chapters=[
+            schemas.EnhancedOutlineChapter(
+                title=ch.title,
+                summary=ch.description,
+                target_words=ch.estimated_word_count or default_words,
+                key_points=ch.key_points,
+            )
+            for ch in outline.chapters
+        ]
+    )
+
+
+@router.post(
+    "/writing/create-from-outline",
+    response_model=schemas.ManuscriptResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create manuscript from outline",
+)
+async def create_from_outline(
+    data: schemas.CreateFromOutlineRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(_writer),
+):
+    """Create a book with one empty chapter per outline entry (no LLM call)."""
+    return await service.create_book_from_outline(db, current_user["org_id"], data)

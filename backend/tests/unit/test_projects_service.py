@@ -235,7 +235,7 @@ class TestGetProject:
 
     @pytest.mark.asyncio
     async def test_access_denied_for_different_org(self):
-        """Should raise ACCESS_DENIED when user's org doesn't match project's org."""
+        """Another org's project is a 404, indistinguishable from a missing one."""
         project_id = uuid.uuid4()
         project_org_id = uuid.uuid4()
         user_org_id = uuid.uuid4()
@@ -246,8 +246,8 @@ class TestGetProject:
         with pytest.raises(AppException) as exc_info:
             await service.get_project(mock_db, project_id, user_org_id)
 
-        assert exc_info.value.status_code == 403
-        assert exc_info.value.code == "ACCESS_DENIED"
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.code == "PROJECT_NOT_FOUND"
 
 
 # ===========================================================================
@@ -324,7 +324,7 @@ class TestUpdateProject:
 
     @pytest.mark.asyncio
     async def test_access_denied_for_different_org(self):
-        """Should raise ACCESS_DENIED when user's org doesn't match."""
+        """Another org's project is a 404, indistinguishable from a missing one."""
         project_id = uuid.uuid4()
         project_org_id = uuid.uuid4()
         user_org_id = uuid.uuid4()
@@ -335,8 +335,8 @@ class TestUpdateProject:
         with pytest.raises(AppException) as exc_info:
             await service.update_project(mock_db, project_id, user_org_id, user_role="admin", title="New Title")
 
-        assert exc_info.value.status_code == 403
-        assert exc_info.value.code == "ACCESS_DENIED"
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.code == "PROJECT_NOT_FOUND"
 
 
 # ===========================================================================
@@ -458,7 +458,7 @@ class TestDeleteProject:
 
     @pytest.mark.asyncio
     async def test_access_denied_for_different_org(self):
-        """Should raise ACCESS_DENIED when user's org doesn't match."""
+        """Another org's project is a 404, indistinguishable from a missing one."""
         project_id = uuid.uuid4()
         project_org_id = uuid.uuid4()
         user_org_id = uuid.uuid4()
@@ -469,8 +469,8 @@ class TestDeleteProject:
         with pytest.raises(AppException) as exc_info:
             await service.delete_project(mock_db, project_id, user_org_id, user_role="admin")
 
-        assert exc_info.value.status_code == 403
-        assert exc_info.value.code == "ACCESS_DENIED"
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.code == "PROJECT_NOT_FOUND"
 
     @pytest.mark.asyncio
     async def test_already_deleted_project_not_found(self):

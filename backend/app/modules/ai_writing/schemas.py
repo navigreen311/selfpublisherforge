@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -161,6 +161,8 @@ class ChapterContent(BaseModel):
     order: int
     synopsis: str = ""
     word_count: int = 0
+    status: str | None = None
+    target_word_count: int | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -187,6 +189,90 @@ class ManuscriptResponse(BaseModel):
     title: str = ""
     chapters: list[ChapterContent] = []
     total_word_count: int = 0
+    target_word_count: int | None = None
+
+
+# ---------------------------------------------------------------------------
+# Books (the Writing Studio's top-level resource)
+# ---------------------------------------------------------------------------
+#
+# The frontend's "manuscript" list, the editor route /writing/{id} and every
+# /books/{id}/manuscript/... call all key on the *book* id, so the book is the
+# identity the Writing Studio works in. /manuscripts/{id} accepts the same id.
+
+BookStatusLiteral = Literal["draft", "writing", "editing", "formatting", "published", "archived"]
+
+
+class BookCreateRequest(BaseModel):
+    """Body for POST /books and POST /manuscripts."""
+
+    title: str = Field(..., min_length=1, max_length=500)
+    subtitle: str | None = Field(None, max_length=500)
+    genre: str | None = Field(None, max_length=100)
+    description: str | None = Field(None, max_length=5000)
+    project_id: UUID | None = None
+    format: Literal["ebook", "print", "audio"] = "ebook"
+    # The New Manuscript modal sends book | series | short_story and the
+    # /writing/new page sends "book"; it is recorded in the book's metadata.
+    type: str | None = Field(None, max_length=50)
+    content_type: ManuscriptTypeEnum = ManuscriptTypeEnum.fiction
+    target_word_count: int | None = Field(None, ge=0, le=5_000_000)
+
+
+class BookUpdateRequest(BaseModel):
+    """Body for PATCH /books/{id} and PATCH /manuscripts/{id}."""
+
+    title: str | None = Field(None, min_length=1, max_length=500)
+    subtitle: str | None = Field(None, max_length=500)
+    status: BookStatusLiteral | None = None
+    genre: str | None = Field(None, max_length=100)
+    description: str | None = Field(None, max_length=5000)
+    target_word_count: int | None = Field(None, ge=0, le=5_000_000)
+    project_id: UUID | None = None
+
+
+class BookEntry(BaseModel):
+    """A book as the Writing Studio lists it (frontend type ``BookEntry``)."""
+
+    id: UUID
+    title: str
+    subtitle: str | None = None
+    status: str
+    format: str | None = None
+    project_id: UUID
+    genre: str | None = None
+    description: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    chapter_count: int = 0
+    word_count: int = 0
+    target_word_count: int | None = None
+    cover_url: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ManuscriptExportResponse(BaseModel):
+    """Response for POST /manuscripts/{id}/export.
+
+    ``download_url`` is a ``data:`` URL holding the exported file, so the
+    client's anchor-click download works without a second authenticated
+    request or object storage.
+    """
+
+    download_url: str
+    format: str
+    filename: str
+    size_bytes: int
+
+
+class ChapterVersionEntry(BaseModel):
+    """A saved snapshot of a chapter (frontend type ``ChapterVersion``)."""
+
+    id: UUID
+    chapter_id: UUID
+    content: str
+    word_count: int = 0
+    created_at: datetime
 
 
 # ---------------------------------------------------------------------------
@@ -412,9 +498,11 @@ class WritingSessionHeartbeatRequest(BaseModel):
 
 
 class WritingSessionEndRequest(BaseModel):
-    """Body for POST /writing/sessions/{id}/end."""
+    """Body for PATCH /writing/sessions/{id}/end."""
 
-    words_written: int = 0
+    words_written: int = Field(0, ge=0)
+    # Sent by the frontend; when omitted it is measured from started_at.
+    duration_seconds: int | None = Field(None, ge=0)
     notes: str = ""
 
 
@@ -425,6 +513,46 @@ class WritingSessionEndResponse(BaseModel):
     duration_seconds: int
     words_written: int
     ended_at: datetime
+
+
+class WritingSessionEntry(BaseModel):
+    """A recorded session as the Writing Studio lists it."""
+
+    id: UUID
+    user_id: UUID
+    book_id: UUID
+    book_title: str = ""
+    chapter_id: UUID | None = None
+    chapter_title: str | None = None
+    words_written: int = 0
+    duration_minutes: int = 0
+    notes: str = ""
+    created_at: datetime
+
+
+class DailyWords(BaseModel):
+    date: str
+    words: int
+
+
+class ManuscriptWords(BaseModel):
+    manuscript_id: UUID
+    title: str
+    words: int
+    pct: float
+
+
+class WritingAnalyticsResponse(BaseModel):
+    """Response for GET /writing/analytics (frontend ``WritingAnalyticsData``)."""
+
+    period: str
+    total_words: int = 0
+    sessions_count: int = 0
+    avg_wpm: float = 0.0
+    streak: int = 0
+    daily_data: list[DailyWords] = []
+    by_manuscript: list[ManuscriptWords] = []
+    session_log: list[WritingSessionEntry] = []
 
 
 class WritingSessionListItem(BaseModel):
@@ -471,3 +599,62 @@ class ImportResponse(BaseModel):
     chapter_count: int
     word_count: int
     imported_at: datetime = Field(default_factory=_utcnow)
+
+
+# ---------------------------------------------------------------------------
+# Writing Studio AI endpoints
+# ---------------------------------------------------------------------------
+
+
+class AIWriteRequest(BaseModel):
+    """Body for POST /writing/generate (frontend ``AIWriteRequest``)."""
+
+    manuscript_id: UUID
+    chapter_id: UUID | None = None
+    action: Literal["write", "rewrite", "expand", "shorten", "continue", "brainstorm", "ideas"]
+    instruction: str = Field("", max_length=10000)
+    selected_text: str = Field("", max_length=50000)
+    cursor_position: int | None = None
+    style_profile_id: UUID | None = None
+    tone: str = Field("", max_length=100)
+    length: str = Field("", max_length=20)
+
+
+class AIWriteResponse(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
+    content: str
+    word_count: int = 0
+    model_used: str = ""
+
+
+class EnhancedOutlineRequest(BaseModel):
+    """Body for POST /writing/generate-outline."""
+
+    title: str = Field(..., min_length=1, max_length=500)
+    genre: str = Field("", max_length=100)
+    type: str = Field("nonfiction", max_length=50)
+    target_audience: str = Field("", max_length=500)
+    unique_angle: str | None = Field(None, max_length=2000)
+    chapter_count: int = Field(12, ge=1, le=100)
+    word_count_target: int = Field(50000, ge=0, le=5_000_000)
+    style_profile_id: UUID | None = None
+
+
+class EnhancedOutlineChapter(BaseModel):
+    title: str = Field(..., min_length=1, max_length=500)
+    summary: str = ""
+    target_words: int = Field(0, ge=0)
+    key_points: list[str] = []
+
+
+class EnhancedOutlineResponse(BaseModel):
+    chapters: list[EnhancedOutlineChapter]
+
+
+class CreateFromOutlineRequest(BaseModel):
+    """Body for POST /writing/create-from-outline."""
+
+    title: str = Field(..., min_length=1, max_length=500)
+    project_id: UUID | None = None
+    outline: EnhancedOutlineResponse

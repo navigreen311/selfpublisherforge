@@ -26,6 +26,8 @@ import type {
   StyleProfile,
   AIWriteRequest,
   CreateManuscriptRequest,
+  CreateBookRequest,
+  UpdateBookRequest,
   ReadabilityPostResponse,
   ExportResponse,
 } from "./types";
@@ -475,6 +477,46 @@ export function useBooks() {
     queryFn: async () => {
       const { data } = await api.get("/api/v1/books");
       return data;
+    },
+  });
+}
+
+export function useBook(bookId: string) {
+  return useQuery<BookEntry>({
+    queryKey: ["books", bookId],
+    queryFn: async () => {
+      const { data } = await api.get(`/api/v1/books/${bookId}`);
+      return data;
+    },
+    enabled: !!bookId,
+  });
+}
+
+/** Create a real Book (with its project and manuscript) -- /writing/new. */
+export function useCreateBook() {
+  const qc = useQueryClient();
+  return useMutation<BookEntry, Error, CreateBookRequest>({
+    mutationFn: async (payload) => {
+      const { data } = await api.post("/api/v1/books", payload);
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["books"] });
+      qc.invalidateQueries({ queryKey: ["projects"] });
+    },
+  });
+}
+
+export function useUpdateBook(bookId: string) {
+  const qc = useQueryClient();
+  return useMutation<BookEntry, Error, UpdateBookRequest>({
+    mutationFn: async (payload) => {
+      const { data } = await api.patch(`/api/v1/books/${bookId}`, payload);
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["books"] });
+      qc.invalidateQueries({ queryKey: ["manuscript", bookId] });
     },
   });
 }

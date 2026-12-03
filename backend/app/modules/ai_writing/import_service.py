@@ -30,7 +30,7 @@ from app.models.content import (
     Manuscript,
     ManuscriptStatus,
 )
-from app.modules.ai_writing.tiptap_converter import text_to_tiptap
+from app.modules.ai_writing.tiptap_converter import strip_tags, text_to_tiptap
 
 logger = logging.getLogger(__name__)
 
@@ -258,7 +258,7 @@ def _parse_epub(raw_bytes: bytes) -> tuple[str, list[tuple[str, str]]]:
         heading_match = re.search(r"<h[1-3][^>]*>(.*?)</h[1-3]>", html_text, re.DOTALL | re.IGNORECASE)
         ch_title = ""
         if heading_match:
-            ch_title = re.sub(r"<[^>]+>", "", heading_match.group(1)).strip()
+            ch_title = strip_tags(heading_match.group(1), "", allow_empty=False).strip()
 
         # Extract body text
         body_match = re.search(r"<body[^>]*>(.*?)</body>", html_text, re.DOTALL | re.IGNORECASE)
@@ -289,7 +289,7 @@ def _strip_html_tags(html_text: str) -> str:
     text = re.sub(r"</(?:p|div|h[1-6]|blockquote|li|tr)>", "\n\n", html_text, flags=re.IGNORECASE)
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     # Remove all remaining tags
-    text = re.sub(r"<[^>]+>", "", text)
+    text = strip_tags(text, "", allow_empty=False)
     # Decode HTML entities
     text = _html_module.unescape(text)
     # Collapse excessive blank lines

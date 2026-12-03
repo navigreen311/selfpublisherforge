@@ -138,6 +138,7 @@ async def update_project(
         user_role=current_user["role"],
         title=body.title,
         description=body.description,
+        project_type=body.project_type,
         book_type=body.book_type,
         target_launch_date=body.target_launch_date,
         status=body.status,

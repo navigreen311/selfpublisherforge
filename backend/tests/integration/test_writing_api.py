@@ -49,9 +49,22 @@ class FakeChapter:
 
 @pytest.fixture
 def override_deps():
-    """Override auth dependency for all tests."""
+    """Override auth for all tests, and stub the org-ownership check and the
+    LLM-availability check: these tests exercise routing against a mocked
+    service. Real ownership, persistence and 503 behaviour are covered against
+    the database in tests/integration/test_fx05_writing_studio.py."""
+    from types import SimpleNamespace
+
+    from app.modules.ai_writing import generator, service
+
     app.dependency_overrides[get_current_user] = _override_current_user
-    yield
+    fake_book = SimpleNamespace(id=BOOK_ID, project_id=uuid.uuid4())
+    with (
+        patch.object(service, "require_book", new_callable=AsyncMock, return_value=fake_book),
+        patch.object(service, "resolve_book_ref", new_callable=AsyncMock, return_value=fake_book),
+        patch.object(generator, "ensure_llm_available", return_value="anthropic"),
+    ):
+        yield
     app.dependency_overrides.clear()
 
 
@@ -132,9 +145,10 @@ class TestManuscriptEndpoints:
 
     @pytest.mark.asyncio
     async def test_get_chapter_not_found(self, async_client):
+        from app.core.exceptions import NotFoundError
         from app.modules.ai_writing import service
 
-        with patch.object(service, "get_chapter", new_callable=AsyncMock, return_value=None):
+        with patch.object(service, "get_chapter", new_callable=AsyncMock, side_effect=NotFoundError("Chapter")):
             resp = await async_client.get(f"/api/v1/books/{BOOK_ID}/manuscript/chapters/{uuid.uuid4()}")
             assert resp.status_code == 404
 
@@ -186,9 +200,10 @@ class TestManuscriptEndpoints:
 
     @pytest.mark.asyncio
     async def test_update_chapter_not_found(self, async_client):
+        from app.core.exceptions import NotFoundError
         from app.modules.ai_writing import service
 
-        with patch.object(service, "update_chapter", new_callable=AsyncMock, return_value=None):
+        with patch.object(service, "update_chapter", new_callable=AsyncMock, side_effect=NotFoundError("Chapter")):
             resp = await async_client.put(
                 f"/api/v1/books/{BOOK_ID}/manuscript/chapters/{uuid.uuid4()}",
                 json={"title": "Nope"},

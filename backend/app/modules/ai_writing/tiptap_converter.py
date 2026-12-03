@@ -182,10 +182,40 @@ def _extract_text(node: dict) -> str:
     return inner
 
 
+def strip_tags(text: str, replacement: str = "", *, allow_empty: bool = True) -> str:
+    """Replace every ``<...>`` tag in ``text`` with ``replacement``, in linear time.
+
+    Same result as ``re.sub(r"<[^>]*>", replacement, text)`` (``allow_empty``)
+    or ``re.sub(r"<[^>]+>", ...)`` (not ``allow_empty``, so ``<>`` is kept).
+    Those patterns are polynomial on input with many ``<`` and no ``>``: each
+    ``<`` scans to the end of the string before failing (CodeQL
+    py/polynomial-redos). Here, once no ``>`` follows a ``<`` no later ``<``
+    can close either, so the scan stops; each character is visited O(1) times.
+    """
+    out: list[str] = []
+    pos = 0
+    while True:
+        lt = text.find("<", pos)
+        if lt == -1:
+            break
+        gt = text.find(">", lt + 1)
+        if gt == -1:
+            break
+        if gt == lt + 1 and not allow_empty:
+            # "<>" is not a tag for <[^>]+>; the regex resumes after the "<".
+            out.append(text[pos : lt + 1])
+            pos = lt + 1
+            continue
+        out.append(text[pos:lt])
+        out.append(replacement)
+        pos = gt + 1
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def _strip_html(text: str) -> str:
     """Remove HTML tags from a string."""
-    clean = re.sub(r"<[^>]+>", "", text)
-    return clean.strip()
+    return strip_tags(text, "", allow_empty=False).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -342,7 +372,7 @@ def _extract_marked_segments(html_text: str) -> list[tuple[str, list[dict]]]:
     plain = re.sub(r"<s[^>]*>(.*?)</s>", r"\1", plain, flags=re.DOTALL)
     plain = re.sub(r"<code[^>]*>(.*?)</code>", r"\1", plain, flags=re.DOTALL)
     plain = re.sub(r"<a[^>]*>(.*?)</a>", r"\1", plain, flags=re.DOTALL)
-    plain = re.sub(r"<[^>]+>", "", plain)
+    plain = strip_tags(plain, "", allow_empty=False)
 
     if not plain.strip():
         return []
