@@ -359,7 +359,8 @@ class TestUtils:
     def test_backup_codes(self):
         codes = generate_backup_codes(count=8)
         assert len(codes) == 8
-        assert all(len(c) == 8 for c in codes)
+        # 64 bits each (16 hex chars), shown in groups of four; was 8 hex = 32 bits.
+        assert all(len(c.replace("-", "")) == 16 for c in codes)
 
     def test_password_hashing(self):
         pw = "MyP@ssw0rd"
