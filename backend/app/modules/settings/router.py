@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import require_role
+from app.core.dependencies import get_current_user, require_role
 from app.database import get_db
 from app.modules.settings import service
 from app.modules.settings.schemas import (
@@ -27,10 +27,18 @@ from app.modules.settings.schemas import (
 
 router = APIRouter()
 
+# D-3: the role vocabulary is owner/admin/editor/writer/viewer. These endpoints
+# used require_role("member", ...), and no token ever carries "member", so the
+# list silently excluded writers. Org-level reads use WRITE_ROLES; endpoints
+# that only touch the caller's own account (password, 2FA, sessions, login
+# history, notification preferences) are open to every authenticated user,
+# viewers included.
+WRITE_ROLES = ("owner", "admin", "editor", "writer")
+
 
 @router.get("/integrations/status")
 async def get_integrations_status(
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Get configured/not-configured status for each integration."""
     from app.config import get_settings
@@ -90,7 +98,7 @@ async def get_integrations_status(
 
 @router.get("/organization", response_model=OrgSettingsResponse)
 async def get_org_settings(
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
     db: AsyncSession = Depends(get_db),
 ):
     """Get organization settings."""
@@ -110,16 +118,22 @@ async def update_org_settings(
 @router.post("/security/change-password")
 async def change_password(
     data: ChangePasswordRequest,
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Change user password."""
-    return await service.change_password(db, current_user["user_id"], data.current_password, data.new_password)
+    return await service.change_password(
+        db,
+        current_user["user_id"],
+        data.current_password,
+        data.new_password,
+        current_session_id=current_user.get("session_id"),
+    )
 
 
 @router.post("/security/enable-2fa", response_model=Enable2FAResponse)
 async def enable_2fa(
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Enable two-factor authentication."""
@@ -128,7 +142,7 @@ async def enable_2fa(
 
 @router.post("/security/disable-2fa")
 async def disable_2fa(
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Disable two-factor authentication."""
@@ -137,17 +151,17 @@ async def disable_2fa(
 
 @router.get("/security/sessions", response_model=list[SessionInfo])
 async def get_sessions(
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get all active sessions."""
-    return await service.get_sessions(db, current_user["user_id"])
+    return await service.get_sessions(db, current_user["user_id"], current_user.get("session_id"))
 
 
 @router.delete("/security/sessions/{session_id}")
 async def revoke_session(
     session_id: UUID,
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Revoke a specific session."""
@@ -156,16 +170,16 @@ async def revoke_session(
 
 @router.delete("/security/sessions")
 async def revoke_all_sessions(
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Revoke all sessions except current."""
-    return await service.revoke_all_sessions(db, current_user["user_id"])
+    return await service.revoke_all_sessions(db, current_user["user_id"], current_user.get("session_id"))
 
 
 @router.get("/security/login-history", response_model=list[LoginHistoryEntry])
 async def get_login_history(
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get login history."""
@@ -198,7 +212,7 @@ async def delete_api_key(
     db: AsyncSession = Depends(get_db),
 ):
     """Delete an API key (admin/owner only)."""
-    return await service.delete_api_key(db, current_user["user_id"], key_id)
+    return await service.delete_api_key(db, current_user["user_id"], key_id, org_id=current_user["org_id"])
 
 
 @router.post("/api-keys/{key_id}/regenerate", response_model=ApiKeyCreatedResponse)
@@ -208,7 +222,7 @@ async def regenerate_api_key(
     db: AsyncSession = Depends(get_db),
 ):
     """Regenerate an API key (admin/owner only)."""
-    return await service.regenerate_api_key(db, current_user["user_id"], key_id)
+    return await service.regenerate_api_key(db, current_user["user_id"], key_id, org_id=current_user["org_id"])
 
 
 @router.get("/webhooks", response_model=list[WebhookResponse])
@@ -263,7 +277,7 @@ async def test_webhook(
 
 @router.get("/notifications", response_model=NotificationPrefsResponse)
 async def get_notification_prefs(
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get notification preferences."""
@@ -273,7 +287,7 @@ async def get_notification_prefs(
 @router.patch("/notifications", response_model=NotificationPrefsResponse)
 async def update_notification_prefs(
     data: NotificationPrefsUpdateRequest,
-    current_user: dict = Depends(require_role("member", "editor", "admin", "owner")),
+    current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Update notification preferences."""

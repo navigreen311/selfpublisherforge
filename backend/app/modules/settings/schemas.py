@@ -44,6 +44,7 @@ class Enable2FAResponse(BaseModel):
 
     secret: str
     qr_code_url: str
+    backup_codes: list[str] = Field(default_factory=list)
 
 
 class SessionInfo(BaseModel):

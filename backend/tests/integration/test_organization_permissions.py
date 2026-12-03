@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.core.security import create_access_token, hash_password
 from app.models.organization import Organization
-from app.models.user import User, UserRole
+from app.models.user import User, UserRole, UserSession
 
 settings = get_settings()
 PREFIX = f"{settings.API_V1_PREFIX}/orgs"
@@ -55,6 +55,11 @@ async def _create_user(
     db.add(user)
     await db.commit()
     await db.refresh(user)
+    # get_current_user only accepts tokens bound to a live session (`sid`).
+    login = UserSession(user_id=user.id)
+    db.add(login)
+    await db.commit()
+    user._test_session_id = login.id
     return user
 
 
@@ -63,6 +68,7 @@ def _make_token(user: User) -> str:
     return create_access_token(
         data={
             "sub": str(user.id),
+            "sid": str(user._test_session_id),
             "email": user.email,
             "org_id": str(user.org_id),
             "role": user.role.value,

@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from app.core.exceptions import AppException
 from app.core.sql import assert_known_columns
 from app.models.organization import Organization as _OrgModel
 from app.models.user import User as _UserModel
+from app.models.user import UserSession as _SessionModel
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -153,6 +154,58 @@ class UserService:
                 code="SESSION_NOT_FOUND",
                 message="Session not found or already revoked",
             )
+
+    @staticmethod
+    async def list_active_session_rows(db: AsyncSession, user_id: UUID) -> list[_SessionModel]:
+        """Live sessions (not revoked, not deleted, not expired), newest activity first."""
+        now = datetime.now(UTC)
+        result = await db.execute(
+            select(_SessionModel)
+            .where(
+                _SessionModel.user_id == user_id,
+                _SessionModel.revoked_at.is_(None),
+                _SessionModel.deleted_at.is_(None),
+                or_(_SessionModel.expires_at.is_(None), _SessionModel.expires_at > now),
+            )
+            .order_by(_SessionModel.created_at.desc())
+        )
+        return list(result.scalars().all())
+
+    @staticmethod
+    async def revoke_other_sessions(
+        db: AsyncSession,
+        user_id: UUID,
+        keep_session_id: UUID | None,
+    ) -> int:
+        """Revoke every live session of the user except ``keep_session_id``.
+
+        Returns the number of sessions revoked. Passing ``None`` revokes all.
+        """
+        stmt = update(_SessionModel).where(
+            _SessionModel.user_id == user_id,
+            _SessionModel.revoked_at.is_(None),
+        )
+        if keep_session_id is not None:
+            stmt = stmt.where(_SessionModel.id != keep_session_id)
+        result = await db.execute(stmt.values(revoked_at=datetime.now(UTC)))
+        await db.flush()
+        return int(result.rowcount or 0)  # type: ignore[attr-defined]
+
+    @staticmethod
+    async def list_login_rows(db: AsyncSession, user_id: UUID, limit: int = 50) -> list[_SessionModel]:
+        """Every recorded login (session), revoked or not, newest first.
+
+        A session row is created only by a successful login, registration or
+        OAuth sign-in, so this is a history of successful logins. Failed
+        attempts are not recorded anywhere yet.
+        """
+        result = await db.execute(
+            select(_SessionModel)
+            .where(_SessionModel.user_id == user_id)
+            .order_by(_SessionModel.created_at.desc())
+            .limit(limit)
+        )
+        return list(result.scalars().all())
 
     # ── Organization ──────────────────────────────────────────────────────
 
