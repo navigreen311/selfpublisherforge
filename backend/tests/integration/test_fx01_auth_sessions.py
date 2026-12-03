@@ -24,6 +24,12 @@ UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrom
 UA_PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
 
 
+@pytest.fixture(autouse=True)
+def _no_outbound_email(monkeypatch):
+    """Registration sends a verification email; keep it off the network."""
+    monkeypatch.setattr("app.modules.auth.router.send_transactional_email", lambda **_kw: None)
+
+
 def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
