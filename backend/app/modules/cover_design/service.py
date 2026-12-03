@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -19,8 +20,10 @@ from app.modules.cover_design.generator import (
     generate_cover_image,
     generate_variations,
 )
-from app.modules.cover_design.models import Cover
+from app.modules.cover_design.models import ABTest, ABTestVote, Cover
 from app.modules.cover_design.schemas import (
+    ABTestResponse,
+    ABTestResultsResponse,
     CompetitorAnalysisResponse,
     CompetitorCoverAnalysisRequest,
     CoverDimensions,
@@ -71,6 +74,8 @@ def _cover_to_response(cover: Cover) -> CoverResponse:
         prompt_used=cover.prompt_used,
         dimensions=dims,
         platform=CoverPlatform(cover.platform),
+        is_active=cover.is_active is True,
+        parent_cover_id=cover.parent_cover_id if isinstance(cover.parent_cover_id, UUID) else None,
         metadata=cover.metadata_json or {},
         created_at=cover.created_at,
         updated_at=cover.updated_at,
@@ -133,7 +138,13 @@ async def generate_cover(
         cover.width_px = result.get("width_px", dimensions.width_px)
         cover.height_px = result.get("height_px", dimensions.height_px)
         cover.dpi = result.get("dpi", dimensions.dpi)
-        cover.status = CoverStatus.COMPLETED.value
+        if result.get("image_url"):
+            cover.status = CoverStatus.COMPLETED.value
+        else:
+            # The generator reports a missing key / provider error as a result
+            # with no image; that is a failed cover, not a completed one.
+            cover.status = CoverStatus.FAILED.value
+            cover.metadata_json = {**(cover.metadata_json or {}), "error": result.get("error")}
 
     except (KeyError, ValueError, TypeError, RuntimeError, OSError) as exc:
         logger.exception("Cover generation failed for cover %s: %s", cover.id, exc)
@@ -332,268 +343,300 @@ async def delete_cover(
     return True
 
 
-# Additional service methods for router endpoints
+# ---------------------------------------------------------------------------
+# Cover listing, update, duplicate, active cover, editor state, export
+# ---------------------------------------------------------------------------
+
+_SORTABLE_COLUMNS = {"created_at", "updated_at", "title", "status"}
+
+
+async def _load_cover(db: AsyncSession, org_id: UUID, cover_id: UUID) -> Cover:
+    stmt = select(Cover).where(Cover.id == cover_id, Cover.org_id == org_id, Cover.deleted_at.is_(None))
+    cover = (await db.execute(stmt)).scalar_one_or_none()
+    if cover is None:
+        raise AppException(status_code=404, code="COVER_NOT_FOUND", message=f"Cover {cover_id} not found")
+    return cover
+
+
 async def list_covers(
-    db, org_id, project_id=None, format_filter=None, sort_by="created_at", sort_dir="desc", limit=50, offset=0
-):
+    db: AsyncSession,
+    org_id: UUID,
+    project_id: UUID | None = None,
+    format_filter: str | None = None,
+    sort_by: str = "created_at",
+    sort_dir: str = "desc",
+    limit: int = 50,
+    offset: int = 0,
+) -> list[CoverResponse]:
     from sqlalchemy import asc as sql_asc
     from sqlalchemy import desc as sql_desc
 
     stmt = select(Cover).where(Cover.org_id == org_id, Cover.deleted_at.is_(None))
     if project_id:
         stmt = stmt.where(Cover.book_id == project_id)
-    order_col = getattr(Cover, sort_by, Cover.created_at)
+    order_col = getattr(Cover, sort_by if sort_by in _SORTABLE_COLUMNS else "created_at")
     stmt = stmt.order_by(sql_desc(order_col) if sort_dir == "desc" else sql_asc(order_col))
     stmt = stmt.limit(limit).offset(offset)
     result = await db.execute(stmt)
     return [_cover_to_response(c) for c in result.scalars().all()]
 
 
-async def update_cover(db, org_id, cover_id, **updates):
-    await get_cover_by_id(db, org_id, cover_id)
-    stmt = select(Cover).where(Cover.id == cover_id, Cover.org_id == org_id, Cover.deleted_at.is_(None))
-    result = await db.execute(stmt)
-    cover_orm = result.scalar_one_or_none()
-    if cover_orm:
-        for key, value in updates.items():
-            if hasattr(cover_orm, key):
-                setattr(cover_orm, key, value)
-        await db.flush()
-        await db.refresh(cover_orm)
-    return _cover_to_response(cover_orm)
-
-
-async def update_editor_state(db, org_id, cover_id, editor_state):
-    stmt = select(Cover).where(Cover.id == cover_id, Cover.org_id == org_id, Cover.deleted_at.is_(None))
-    result = await db.execute(stmt)
-    cover = result.scalar_one_or_none()
-    if not cover:
-        raise AppException(status_code=404, code="COVER_NOT_FOUND", message=f"Cover {cover_id} not found")
-    if cover.metadata_json is None:
-        cover.metadata_json = {}
-    cover.metadata_json["editor_state"] = editor_state
+async def update_cover(db: AsyncSession, org_id: UUID, cover_id: UUID, **updates: Any) -> CoverResponse:
+    """Update editable metadata. Callers pass only validated CoverUpdateRequest fields."""
+    allowed = {"title", "subtitle", "author_name", "genre"}
+    cover = await _load_cover(db, org_id, cover_id)
+    for key, value in updates.items():
+        if key not in allowed:
+            raise AppException(status_code=422, code="FIELD_NOT_EDITABLE", message=f"{key} cannot be edited")
+        if key == "genre" and value is not None:
+            value = CoverGenre(value).value
+        setattr(cover, key, value)
     await db.flush()
     await db.refresh(cover)
     return _cover_to_response(cover)
 
 
-async def export_cover(db, org_id, cover_id, export_format, dpi, include_bleed, color_profile):
-    stmt = select(Cover).where(Cover.id == cover_id, Cover.org_id == org_id, Cover.deleted_at.is_(None))
-    result = await db.execute(stmt)
-    cover = result.scalar_one_or_none()
-    if not cover:
-        raise AppException(status_code=404, code="COVER_NOT_FOUND", message=f"Cover {cover_id} not found")
-    export_url = f"{cover.image_url}?format={export_format}&dpi={dpi}"
-    return {
-        "export_url": export_url,
-        "format": export_format,
-        "file_size_bytes": 1024000,
-        "dimensions": CoverDimensions(
-            width_px=cover.width_px or 2560,
-            height_px=cover.height_px or 1600,
-            dpi=dpi,
-            bleed_px=cover.bleed_px if include_bleed else 0,
-        ),
-        "created_at": datetime.now(UTC),
-    }
+async def duplicate_cover(
+    db: AsyncSession,
+    org_id: UUID,
+    cover_id: UUID,
+    title: str | None = None,
+    author_name: str | None = None,
+) -> CoverResponse:
+    """Copy a cover (image, prompt, editor state) into a new, inactive cover."""
+    original = await _load_cover(db, org_id, cover_id)
+    copy = Cover(
+        org_id=org_id,
+        book_id=original.book_id,
+        project_id=original.project_id,
+        is_active=False,
+        title=title or original.title,
+        subtitle=original.subtitle,
+        author_name=author_name or original.author_name,
+        genre=original.genre,
+        status=original.status,
+        image_url=original.image_url,
+        thumbnail_url=original.thumbnail_url,
+        prompt_used=original.prompt_used,
+        width_px=original.width_px,
+        height_px=original.height_px,
+        dpi=original.dpi,
+        bleed_px=original.bleed_px,
+        platform=original.platform,
+        metadata_json={**(original.metadata_json or {}), "duplicated_from": str(original.id)},
+        parent_cover_id=original.id,
+    )
+    db.add(copy)
+    await db.flush()
+    await db.refresh(copy)
+    return _cover_to_response(copy)
 
 
-async def create_ab_test(
-    db, org_id, name, description, cover_a_id, cover_b_id, target_audience, duration_days, public_url_enabled
-):
+async def set_active_cover(db: AsyncSession, org_id: UUID, book_id: UUID, cover_id: UUID) -> CoverResponse:
+    """Mark one of a book's covers active and every other cover of that book inactive."""
+    target = await _load_cover(db, org_id, cover_id)
+    if target.book_id != book_id:
+        raise AppException(
+            status_code=404, code="COVER_NOT_FOUND", message=f"Cover {cover_id} does not belong to book {book_id}"
+        )
+    stmt = select(Cover).where(Cover.org_id == org_id, Cover.book_id == book_id, Cover.deleted_at.is_(None))
+    for cover in (await db.execute(stmt)).scalars().all():
+        cover.is_active = cover.id == cover_id
+    await db.flush()
+    await db.refresh(target)
+    return _cover_to_response(target)
+
+
+async def update_editor_state(
+    db: AsyncSession, org_id: UUID, cover_id: UUID, editor_state: dict[str, Any]
+) -> CoverResponse:
+    cover = await _load_cover(db, org_id, cover_id)
+    # Assign a new dict: an in-place change to a plain JSONB dict is not
+    # tracked by SQLAlchemy, so the old code's edit was never written.
+    cover.metadata_json = {**(cover.metadata_json or {}), "editor_state": editor_state}
+    await db.flush()
+    await db.refresh(cover)
+    return _cover_to_response(cover)
+
+
+# API format -> export_service format. PSD is not produced by the exporter.
+_EXPORT_FORMATS = {"png": "png_300", "jpg": "jpeg", "pdf": "pdf"}
+
+
+async def export_cover(
+    db: AsyncSession,
+    org_id: UUID,
+    cover_id: UUID,
+    export_format: str,
+    dpi: int,
+    include_bleed: bool,
+    color_profile: str | None = None,
+) -> tuple[bytes, str, str]:
+    """Render the cover file. Returns ``(bytes, filename, content_type)``."""
+    from app.modules.cover_design import export_service
+
+    await _load_cover(db, org_id, cover_id)  # 404 for another org's cover
+    fmt = _EXPORT_FORMATS.get(export_format)
+    if fmt is None:
+        raise AppException(
+            status_code=400,
+            code="UNSUPPORTED_FORMAT",
+            message=f"Export to {export_format} is not supported; use png, jpg or pdf",
+        )
+    if fmt == "png_300" and dpi <= 72:
+        fmt = "png_72"
+    return await export_service.export_cover(db, cover_id, fmt, include_bleed=include_bleed)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# A/B tests (cover_ab_tests + ab_test_votes, migration 022)
+# ---------------------------------------------------------------------------
+
+
+async def _vote_counts(db: AsyncSession, test: ABTest) -> dict[str, int]:
+    rows = await db.execute(
+        select(ABTestVote.cover_id, func.count(ABTestVote.id))
+        .where(ABTestVote.test_id == test.id, ABTestVote.deleted_at.is_(None))
+        .group_by(ABTestVote.cover_id)
+    )
+    counts = {str(cid): 0 for cid in test.cover_ids}
+    for cover_id, n in rows.all():
+        if str(cover_id) in counts:
+            counts[str(cover_id)] = int(n)
+    return counts
+
+
+def _ab_test_dict(test: ABTest, counts: dict[str, int]) -> dict[str, Any]:
+    return ABTestResponse(
+        id=test.id,
+        org_id=test.org_id,
+        name=test.name,
+        cover_ids=[UUID(str(c)) for c in test.cover_ids],
+        status=test.status,
+        share_token=test.share_token,
+        winner_cover_id=UUID(test.winner_cover_id) if test.winner_cover_id else None,
+        total_votes=sum(counts.values()),
+        ended_at=test.ended_at,
+        created_at=test.created_at,
+        updated_at=test.updated_at,
+    ).model_dump(mode="json")
+
+
+async def _load_ab_test(db: AsyncSession, test_id: UUID, org_id: UUID | None) -> ABTest:
+    stmt = select(ABTest).where(ABTest.id == test_id, ABTest.deleted_at.is_(None))
+    if org_id is not None:
+        stmt = stmt.where(ABTest.org_id == org_id)
+    test = (await db.execute(stmt)).scalar_one_or_none()
+    if test is None:
+        raise AppException(status_code=404, code="AB_TEST_NOT_FOUND", message=f"A/B test {test_id} not found")
+    return test
+
+
+async def create_ab_test(db: AsyncSession, org_id: UUID, name: str, cover_ids: list[UUID]) -> dict[str, Any]:
     import secrets
 
-    from app.modules.cover_design.models import CoverABTest
-
-    stmt = select(Cover).where(
-        Cover.id.in_([cover_a_id, cover_b_id]), Cover.org_id == org_id, Cover.deleted_at.is_(None)
-    )
-    result = await db.execute(stmt)
-    if len(result.scalars().all()) != 2:
-        raise AppException(status_code=404, code="COVER_NOT_FOUND", message="One or both covers not found")
-    public_url = f"ab-test-{secrets.token_urlsafe(16)}" if public_url_enabled else None
-    ab_test = CoverABTest(
+    stmt = select(Cover.id).where(Cover.id.in_(cover_ids), Cover.org_id == org_id, Cover.deleted_at.is_(None))
+    found = set((await db.execute(stmt)).scalars().all())
+    if found != set(cover_ids):
+        raise AppException(status_code=404, code="COVER_NOT_FOUND", message="One or more covers not found")
+    test = ABTest(
         org_id=org_id,
         name=name,
-        description=description,
-        cover_a_id=cover_a_id,
-        cover_b_id=cover_b_id,
+        cover_ids=[str(c) for c in cover_ids],
+        share_token=secrets.token_urlsafe(24),
         status="active",
-        public_url=public_url,
-        target_audience=target_audience,
-        duration_days=duration_days,
-        started_at=datetime.now(UTC),
     )
-    db.add(ab_test)
+    db.add(test)
     await db.flush()
-    await db.refresh(ab_test)
-    return {
-        "id": ab_test.id,
-        "org_id": ab_test.org_id,
-        "name": ab_test.name,
-        "description": ab_test.description,
-        "cover_a_id": ab_test.cover_a_id,
-        "cover_b_id": ab_test.cover_b_id,
-        "status": ab_test.status,
-        "votes_a": ab_test.votes_a,
-        "votes_b": ab_test.votes_b,
-        "public_url": ab_test.public_url,
-        "target_audience": ab_test.target_audience,
-        "duration_days": ab_test.duration_days,
-        "started_at": ab_test.started_at,
-        "ended_at": ab_test.ended_at,
-        "created_at": ab_test.created_at,
-        "updated_at": ab_test.updated_at,
-    }
+    await db.refresh(test)
+    return _ab_test_dict(test, {str(c): 0 for c in cover_ids})
 
 
-async def list_ab_tests(db, org_id):
-    from app.modules.cover_design.models import CoverABTest
-
-    stmt = (
-        select(CoverABTest)
-        .where(CoverABTest.org_id == org_id, CoverABTest.deleted_at.is_(None))
-        .order_by(CoverABTest.created_at.desc())
-    )
-    result = await db.execute(stmt)
-    tests = result.scalars().all()
-    return [
-        {
-            "id": t.id,
-            "org_id": t.org_id,
-            "name": t.name,
-            "description": t.description,
-            "cover_a_id": t.cover_a_id,
-            "cover_b_id": t.cover_b_id,
-            "status": t.status,
-            "votes_a": t.votes_a,
-            "votes_b": t.votes_b,
-            "public_url": t.public_url,
-            "target_audience": t.target_audience,
-            "duration_days": t.duration_days,
-            "started_at": t.started_at,
-            "ended_at": t.ended_at,
-            "created_at": t.created_at,
-            "updated_at": t.updated_at,
-        }
-        for t in tests
-    ]
+async def list_ab_tests(db: AsyncSession, org_id: UUID) -> list[dict[str, Any]]:
+    stmt = select(ABTest).where(ABTest.org_id == org_id, ABTest.deleted_at.is_(None)).order_by(ABTest.created_at.desc())
+    tests = (await db.execute(stmt)).scalars().all()
+    return [_ab_test_dict(t, await _vote_counts(db, t)) for t in tests]
 
 
-async def get_ab_test(db, test_id, org_id=None):
-    from app.modules.cover_design.models import CoverABTest
-
-    stmt = select(CoverABTest).where(CoverABTest.id == test_id, CoverABTest.deleted_at.is_(None))
-    if org_id:
-        stmt = stmt.where(CoverABTest.org_id == org_id)
-    result = await db.execute(stmt)
-    test = result.scalar_one_or_none()
-    if not test:
-        raise AppException(status_code=404, code="AB_TEST_NOT_FOUND", message=f"A/B test {test_id} not found")
-    return {
-        "id": test.id,
-        "org_id": test.org_id,
-        "name": test.name,
-        "description": test.description,
-        "cover_a_id": test.cover_a_id,
-        "cover_b_id": test.cover_b_id,
-        "status": test.status,
-        "votes_a": test.votes_a,
-        "votes_b": test.votes_b,
-        "public_url": test.public_url,
-        "target_audience": test.target_audience,
-        "duration_days": test.duration_days,
-        "started_at": test.started_at,
-        "ended_at": test.ended_at,
-        "created_at": test.created_at,
-        "updated_at": test.updated_at,
-    }
+async def get_ab_test(db: AsyncSession, test_id: UUID, org_id: UUID | None = None) -> dict[str, Any]:
+    """The test, votes per cover, its covers and (once declared) the winner."""
+    test = await _load_ab_test(db, test_id, org_id)
+    counts = await _vote_counts(db, test)
+    ids = [UUID(str(c)) for c in test.cover_ids]
+    rows = (await db.execute(select(Cover).where(Cover.id.in_(ids), Cover.org_id == test.org_id))).scalars().all()
+    by_id = {c.id: c for c in rows}
+    covers = [_cover_to_response(by_id[i]) for i in ids if i in by_id]
+    winner = None
+    if test.winner_cover_id:
+        winner = next((c for c in covers if str(c.id) == test.winner_cover_id), None)
+    return ABTestResultsResponse(
+        test=ABTestResponse.model_validate(_ab_test_dict(test, counts)),
+        votes_by_cover=counts,
+        covers=covers,
+        winner=winner,
+    ).model_dump(mode="json")
 
 
-async def vote_on_ab_test(db, test_id, choice, voter_fingerprint=None):
-    from app.modules.cover_design.models import CoverABTest
+def _hash(value: str) -> str:
+    import hashlib
 
-    stmt = select(CoverABTest).where(CoverABTest.id == test_id, CoverABTest.deleted_at.is_(None))
-    result = await db.execute(stmt)
-    test = result.scalar_one_or_none()
-    if not test:
-        raise AppException(status_code=404, code="AB_TEST_NOT_FOUND", message=f"A/B test {test_id} not found")
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+async def vote_on_ab_test(
+    db: AsyncSession,
+    test_id: UUID,
+    choice: str | None = None,
+    voter_fingerprint: str | None = None,
+    cover_id: UUID | None = None,
+    client_ip: str | None = None,
+) -> dict[str, Any]:
+    """Record one vote. Public: the caller resolves the test inside a tenant bypass."""
+    test = await _load_ab_test(db, test_id, None)
     if test.status != "active":
         raise AppException(status_code=400, code="AB_TEST_NOT_ACTIVE", message="This A/B test is not active")
-    if choice == "a":
-        test.votes_a += 1
-    elif choice == "b":
-        test.votes_b += 1
-    else:
-        raise AppException(status_code=400, code="INVALID_CHOICE", message="Choice must be a or b")
-    await db.flush()
-    await db.refresh(test)
-    return {
-        "success": True,
-        "message": "Vote recorded successfully",
-        "current_votes_a": test.votes_a,
-        "current_votes_b": test.votes_b,
-    }
+    cover_ids = [str(c) for c in test.cover_ids]
+    if cover_id is None and choice is not None:
+        index = 0 if choice == "a" else 1
+        cover_id = UUID(cover_ids[index]) if index < len(cover_ids) else None
+    if cover_id is None or str(cover_id) not in cover_ids:
+        raise AppException(status_code=400, code="INVALID_CHOICE", message="That cover is not part of this test")
 
+    fingerprint = _hash(voter_fingerprint) if voter_fingerprint else None
+    if fingerprint is not None:
+        dup = await db.execute(
+            select(ABTestVote.id).where(ABTestVote.test_id == test.id, ABTestVote.fingerprint == fingerprint)
+        )
+        if dup.first() is not None:
+            return {
+                "success": False,
+                "message": "Already voted",
+                "votes_by_cover": await _vote_counts(db, test),
+            }
 
-async def end_ab_test(db, org_id, test_id, winner, notes):
-    from app.modules.cover_design.models import CoverABTest
-
-    stmt = select(CoverABTest).where(
-        CoverABTest.id == test_id, CoverABTest.org_id == org_id, CoverABTest.deleted_at.is_(None)
+    db.add(
+        ABTestVote(
+            test_id=test.id,
+            cover_id=cover_id,
+            ip_hash=_hash(client_ip or "unknown"),
+            fingerprint=fingerprint,
+        )
     )
-    result = await db.execute(stmt)
-    test = result.scalar_one_or_none()
-    if not test:
-        raise AppException(status_code=404, code="AB_TEST_NOT_FOUND", message=f"A/B test {test_id} not found")
+    await db.flush()
+    return {"success": True, "message": "Vote recorded", "votes_by_cover": await _vote_counts(db, test)}
+
+
+async def end_ab_test(
+    db: AsyncSession, org_id: UUID, test_id: UUID, winner_cover_id: UUID | None = None
+) -> dict[str, Any]:
+    test = await _load_ab_test(db, test_id, org_id)
+    if winner_cover_id is not None and str(winner_cover_id) not in [str(c) for c in test.cover_ids]:
+        raise AppException(
+            status_code=400, code="INVALID_WINNER", message="The winner must be one of the test's covers"
+        )
     test.status = "ended"
     test.ended_at = datetime.now(UTC)
-    if test.metadata_json is None:
-        test.metadata_json = {}
-    test.metadata_json["winner"] = winner
-    test.metadata_json["notes"] = notes
+    test.winner_cover_id = str(winner_cover_id) if winner_cover_id else None
     await db.flush()
     await db.refresh(test)
-    return {
-        "id": test.id,
-        "org_id": test.org_id,
-        "name": test.name,
-        "description": test.description,
-        "cover_a_id": test.cover_a_id,
-        "cover_b_id": test.cover_b_id,
-        "status": test.status,
-        "votes_a": test.votes_a,
-        "votes_b": test.votes_b,
-        "public_url": test.public_url,
-        "target_audience": test.target_audience,
-        "duration_days": test.duration_days,
-        "started_at": test.started_at,
-        "ended_at": test.ended_at,
-        "created_at": test.created_at,
-        "updated_at": test.updated_at,
-    }
-
-
-_generation_jobs = {}
-
-
-async def start_generation_job(db, org_id, request):
-    import secrets
-
-    job_id = f"job-{secrets.token_urlsafe(16)}"
-    _generation_jobs[job_id] = {
-        "job_id": job_id,
-        "status": "pending",
-        "progress": 0,
-        "cover_id": None,
-        "error_message": None,
-        "created_at": datetime.now(UTC),
-        "completed_at": None,
-    }
-    return job_id
-
-
-async def get_generation_job_status(job_id):
-    if job_id not in _generation_jobs:
-        raise AppException(status_code=404, code="JOB_NOT_FOUND", message=f"Job {job_id} not found")
-    return _generation_jobs[job_id]
+    return _ab_test_dict(test, await _vote_counts(db, test))

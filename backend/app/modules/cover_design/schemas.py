@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -134,6 +134,8 @@ class CoverResponse(BaseModel):
     prompt_used: str | None = None
     dimensions: CoverDimensions | None = None
     platform: CoverPlatform
+    is_active: bool = False
+    parent_cover_id: UUID | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
@@ -249,47 +251,74 @@ class ABTestStatus(str, Enum):
 
 
 class CreateABTestRequest(BaseModel):
-    """Request to create an A/B test."""
+    """Request to create an A/B test between two or more of the org's covers.
+
+    ``cover_ids`` is the native shape (the ``cover_ab_tests`` table stores a
+    list). ``cover_a_id``/``cover_b_id`` are accepted for older clients and
+    folded into ``cover_ids``.
+    """
 
     name: str = Field(..., min_length=1, max_length=200)
-    description: str | None = Field(None, max_length=1000)
-    cover_a_id: UUID
-    cover_b_id: UUID
-    target_audience: str | None = Field(None, max_length=500)
-    duration_days: int = Field(7, ge=1, le=90)
-    public_url_enabled: bool = True
+    cover_ids: list[UUID] = Field(default_factory=list, max_length=6)
+    cover_a_id: UUID | None = None
+    cover_b_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _fold_legacy_ids(self) -> CreateABTestRequest:
+        if not self.cover_ids and self.cover_a_id and self.cover_b_id:
+            self.cover_ids = [self.cover_a_id, self.cover_b_id]
+        if len(self.cover_ids) < 2:
+            raise ValueError("an A/B test needs at least two covers")
+        if len(set(self.cover_ids)) != len(self.cover_ids):
+            raise ValueError("cover_ids must be distinct")
+        return self
 
 
 class ABTestResponse(BaseModel):
-    """Response for an A/B test."""
+    """An A/B test as stored in ``cover_ab_tests``, with its vote total."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
     org_id: UUID
     name: str
-    description: str | None
-    cover_a_id: UUID
-    cover_b_id: UUID
+    cover_ids: list[UUID]
     status: ABTestStatus
-    votes_a: int = 0
-    votes_b: int = 0
-    public_url: str | None
-    target_audience: str | None
-    duration_days: int
-    started_at: datetime | None
-    ended_at: datetime | None
+    share_token: str
+    winner_cover_id: UUID | None = None
+    total_votes: int = 0
+    ended_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
 
-class VoteRequest(BaseModel):
-    """Request to vote on an A/B test."""
+class ABTestResultsResponse(BaseModel):
+    """A/B test detail: the test, votes per cover, the covers, the winner."""
 
-    choice: str = Field(..., pattern="^(a|b)$", description="Must be 'a' or 'b'")
+    test: ABTestResponse
+    votes_by_cover: dict[str, int]
+    covers: list[CoverResponse]
+    winner: CoverResponse | None = None
+
+
+class VoteRequest(BaseModel):
+    """Request to vote on an A/B test.
+
+    ``cover_id`` names the cover voted for. ``choice`` ('a'/'b', the first or
+    second cover) is accepted for older clients.
+    """
+
+    cover_id: UUID | None = None
+    choice: str | None = Field(None, pattern="^(a|b)$", description="Legacy: 'a' or 'b'")
     voter_fingerprint: str | None = Field(
-        None, max_length=500, description="Optional fingerprint to prevent duplicate votes"
+        None, max_length=500, description="Optional fingerprint; one vote per fingerprint per test"
     )
+
+    @model_validator(mode="after")
+    def _need_a_choice(self) -> VoteRequest:
+        if self.cover_id is None and self.choice is None:
+            raise ValueError("cover_id is required")
+        return self
 
 
 class VoteResponse(BaseModel):
@@ -297,15 +326,40 @@ class VoteResponse(BaseModel):
 
     success: bool
     message: str
-    current_votes_a: int
-    current_votes_b: int
+    votes_by_cover: dict[str, int]
 
 
 class EndABTestRequest(BaseModel):
-    """Request to end an A/B test."""
+    """Request to end an A/B test, optionally declaring the winning cover."""
 
-    winner: str | None = Field(None, pattern="^(a|b|tie)$", description="Declare winner: 'a', 'b', or 'tie'")
-    notes: str | None = Field(None, max_length=2000)
+    winner_cover_id: UUID | None = None
+
+
+# ---------------------------------------------------------------------------
+# Cover update / duplicate / active
+# ---------------------------------------------------------------------------
+
+
+class CoverUpdateRequest(BaseModel):
+    """Editable cover metadata. Anything else (org, image URL, status) is not."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(None, min_length=1, max_length=300)
+    subtitle: str | None = Field(None, max_length=300)
+    author_name: str | None = Field(None, min_length=1, max_length=200)
+    genre: CoverGenre | None = None
+
+
+class DuplicateCoverRequest(BaseModel):
+    """Optional overrides for the copy."""
+
+    title: str | None = Field(None, min_length=1, max_length=300)
+    author_name: str | None = Field(None, min_length=1, max_length=200)
+
+
+class SetActiveCoverRequest(BaseModel):
+    cover_id: UUID
 
 
 # ---------------------------------------------------------------------------

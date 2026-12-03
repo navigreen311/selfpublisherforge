@@ -15,6 +15,7 @@ from typing import Any, TypedDict
 import httpx
 from PIL import Image, ImageStat
 
+from app.core.safe_fetch import ResponseTooLargeError, UnsafeURLError, safe_get
 from app.modules.cover_design.schemas import (
     ColorAnalysis,
     CompetitorAnalysisResponse,
@@ -155,16 +156,30 @@ def _closest_named_colour(hex_code: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-async def _download_image(url: str) -> Image.Image:
-    """Download an image from *url* and return a PIL Image.
+class ImageDownloadError(RuntimeError):
+    """The image URL was refused, unreachable, too large or not 2xx."""
 
-    Raises ``httpx.HTTPStatusError`` on non-2xx responses and
+
+_IMAGE_MAX_BYTES = 10 * 1024 * 1024  # covers are a few MB at most
+
+
+async def _download_image(url: str) -> Image.Image:
+    """Download a user-supplied image URL and return a PIL Image.
+
+    The URL comes from the caller, so it goes through ``safe_get``: private,
+    loopback, link-local and cloud-metadata addresses are refused, every
+    redirect hop is re-checked, and the body is size-capped (CodeQL #5).
+
+    Raises ``ImageDownloadError`` for a refused, failed or non-2xx fetch and
     ``PIL.UnidentifiedImageError`` if the payload is not a valid image.
     """
-    async with httpx.AsyncClient(follow_redirects=True, timeout=_IMAGE_DOWNLOAD_TIMEOUT) as client:
-        response = await client.get(url)
-        response.raise_for_status()
-        return Image.open(io.BytesIO(response.content))
+    try:
+        response = await safe_get(url, timeout=_IMAGE_DOWNLOAD_TIMEOUT, max_bytes=_IMAGE_MAX_BYTES)
+    except (UnsafeURLError, ResponseTooLargeError, httpx.HTTPError) as exc:
+        raise ImageDownloadError(str(exc)) from exc
+    if not 200 <= response.status_code < 300:
+        raise ImageDownloadError(f"image URL answered HTTP {response.status_code}")
+    return Image.open(io.BytesIO(response.content))
 
 
 # ---------------------------------------------------------------------------
@@ -255,13 +270,13 @@ async def analyze_single_cover(
     """
     try:
         img = await _download_image(image_url)
-    except (httpx.HTTPError, OSError, Image.UnidentifiedImageError) as exc:
-        logger.exception("Failed to download cover image %s: %s", image_url, exc)
+    except (ImageDownloadError, OSError, Image.UnidentifiedImageError) as exc:
+        logger.warning("Failed to download cover image %s: %s", image_url, exc)
         return CompetitorCoverAnalysis(
             image_url=image_url,
             dominant_colors=[],
             overall_mood="Unable to analyse — image download failed",
-            effectiveness_score=0.0,
+            effectiveness_score=None,
         )
 
     try:
@@ -275,7 +290,7 @@ async def analyze_single_cover(
             image_url=image_url,
             dominant_colors=[],
             overall_mood="Unable to analyse — image processing failed",
-            effectiveness_score=0.0,
+            effectiveness_score=None,
         )
 
     return CompetitorCoverAnalysis(
@@ -528,7 +543,7 @@ async def analyze_genre_covers(
                 color_name = color.name or color.hex_code
                 all_colors[color_name] = all_colors.get(color_name, 0) + color.percentage
 
-        except (httpx.HTTPError, OSError, Image.UnidentifiedImageError, ValueError, TypeError) as exc:
+        except (ImageDownloadError, OSError, Image.UnidentifiedImageError, ValueError, TypeError) as exc:
             logger.warning("Failed to analyze cover %s: %s", cover_url, exc)
             continue
 
