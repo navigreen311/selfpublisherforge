@@ -8,7 +8,6 @@ export/preflight.
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid as _uuid
 from datetime import UTC, datetime
@@ -45,88 +44,36 @@ logger = logging.getLogger(__name__)
 
 
 async def _llm_generate(prompt: str, system_prompt: str = "", max_tokens: int = 4000) -> str:
-    """Call the LLM orchestration service and return generated text."""
-    try:
-        from app.modules.llm_orchestration.schemas import (
-            CompletionRequest,
-            ModelConfig,
-            TaskTypeEnum,
-        )
-        from app.modules.llm_orchestration.service import LLMOrchestrationService
+    """Generate text through the shared LLM provider factory.
 
-        svc = LLMOrchestrationService()
-        request = CompletionRequest(
-            prompt=prompt,
-            system_prompt=system_prompt,
-            task_type=TaskTypeEnum.LONG_FORM_WRITING,
-            config=ModelConfig(max_tokens=max_tokens),
-        )
-        response = await svc.complete(request)
-        return response.content
-    except Exception:
-        logger.warning("LLM orchestration unavailable; returning structured fallback", exc_info=True)
-        return json.dumps(
-            {
-                "status": "service_unavailable",
-                "message": (
-                    "The AI text-generation service is currently unavailable. "
-                    "A manual template has been provided below."
-                ),
-                "template": {
-                    "pages": [
-                        {
-                            "page_number": i,
-                            "panels": [
-                                {
-                                    "panel_number": 1,
-                                    "description": f"[Enter panel description for page {i}]",
-                                    "dialogue": "[Enter dialogue]",
-                                },
-                            ],
-                        }
-                        for i in range(1, 6)
-                    ],
-                },
-            }
-        )
+    Never returns an empty string: raises ``LLMProviderNotConfiguredError``
+    when no provider is configured and ``LLMGenerationFailedError`` when the
+    providers return nothing. Both are 503s via the global error handler.
+    """
+    from app.modules.llm_orchestration.factory import generate_text
+    from app.modules.llm_orchestration.schemas import TaskTypeEnum
+
+    return await generate_text(
+        prompt,
+        system_prompt=system_prompt,
+        task_type=TaskTypeEnum.LONG_FORM_WRITING,
+        max_tokens=max_tokens,
+    )
 
 
 async def _llm_generate_image(prompt: str) -> dict[str, str]:
-    """Request an AI-generated image. Returns dict with ``image_url``."""
-    try:
-        from app.modules.llm_orchestration.schemas import (
-            CompletionRequest,
-            ModelConfig,
-            TaskTypeEnum,
-        )
-        from app.modules.llm_orchestration.service import LLMOrchestrationService
+    """Refuse: no image-generation provider is wired into specialty books.
 
-        svc = LLMOrchestrationService()
-        request = CompletionRequest(
-            prompt=f"Generate a comic panel illustration: {prompt}",
-            system_prompt="You are an image generation dispatcher. Return a JSON object with 'image_url' key.",
-            task_type=TaskTypeEnum.LONG_FORM_WRITING,
-            config=ModelConfig(max_tokens=500),
-        )
-        response = await svc.complete(request)
-        try:
-            data = json.loads(response.content)
-            return {"image_url": data.get("image_url", ""), "prompt_used": prompt}
-        except (json.JSONDecodeError, KeyError):
-            return {"image_url": "", "prompt_used": prompt}
-    except Exception:
-        logger.warning("Image generation unavailable; returning pending stub", exc_info=True)
-        panel_id = str(_uuid.uuid4())
-        return {
-            "image_url": f"/api/v1/storage/specialty/comic/pending/panels/{panel_id}/illustration.png",
-            "status": "pending_generation",
-            "prompt_used": prompt,
-            "message": (
-                "The illustration generation service is currently unavailable. "
-                "The image has been queued and will be generated when the service "
-                "is restored."
-            ),
-        }
+    This used to ask the *text* LLM to "return a JSON object with
+    'image_url'", which can never yield a real image: with no provider it
+    returned an empty URL (stored and returned with a 200), and with a
+    provider it would return a made-up URL. It now fails loudly with a 503
+    until a real image provider is integrated here.
+    """
+    from app.modules.llm_orchestration.factory import ImageGenerationNotConfiguredError
+
+    logger.warning("Illustration requested but no image provider is integrated (prompt length=%d)", len(prompt))
+    raise ImageGenerationNotConfiguredError()
 
 
 # ---------------------------------------------------------------------------

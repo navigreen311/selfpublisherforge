@@ -17,6 +17,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.agent_system.audit import record_audit
+from app.modules.agent_system.cancellation import (
+    ACTIVE_TASK_STATUSES,
+    cancel_task_if_active,
+    is_org_stopped,
+    task_should_stop,
+    transition_task,
+)
 from app.modules.agent_system.governance import (
     BudgetExceeded,
     PermissionDenied,
@@ -300,13 +307,28 @@ class TaskExecutor:
         5. Quality check
         6. Determine status (awaiting_approval vs completed)
         7. Record usage and audit
+
+        Cancellation is cooperative: the task row and the org kill switch are
+        re-read before the LLM call and before the result is recorded, and
+        every status write is conditional on the task still being RUNNING, so
+        a task cancelled while this runs ends -- and stays -- CANCELLED.
         """
         agent = await self._load_agent(task.agent_id)
 
-        # Mark as running
-        task.status = TaskStatus.RUNNING
-        task.started_at = datetime.now(UTC)
-        await self.db.flush()
+        if await is_org_stopped(self.db, task.org_id):
+            await cancel_task_if_active(self.db, task)
+            return task
+
+        # Mark as running -- never out of CANCELLED (or any terminal status).
+        started = await transition_task(
+            self.db,
+            task,
+            TaskStatus.RUNNING,
+            from_statuses=ACTIVE_TASK_STATUSES,
+            started_at=datetime.now(UTC),
+        )
+        if not started:
+            return task
 
         await record_audit(
             self.db,
@@ -338,6 +360,12 @@ class TaskExecutor:
             # 3. Build prompt
             user_prompt = self._build_prompt(task)
 
+            # Checkpoint: do not spend tokens on a task that has been stopped.
+            if await task_should_stop(self.db, task):
+                await cancel_task_if_active(self.db, task)
+                await self.db.flush()
+                return task
+
             # 4. Call LLM
             llm_result = await _call_llm(
                 model_id=agent.model_id,
@@ -348,13 +376,26 @@ class TaskExecutor:
                 agent_type=agent.agent_type,
             )
 
+            # The tokens were spent whether or not the task survives.
+            await record_usage(
+                self.db,
+                agent_id=agent.id,
+                tokens_used=llm_result["tokens_used"],
+                cost_usd=llm_result["cost_usd"],
+            )
+
+            # Checkpoint: stopped while the LLM was running -- keep CANCELLED,
+            # do not record the output as a result.
+            if await task_should_stop(self.db, task):
+                await cancel_task_if_active(self.db, task)
+                await self.db.flush()
+                return task
+
             # 5. Record output
-            task.output_data = {
+            output_data: dict[str, Any] = {
                 "text": llm_result["text"],
                 "model": llm_result["model"],
             }
-            task.tokens_used = llm_result["tokens_used"]
-            task.cost_usd = llm_result["cost_usd"]
 
             # 6. Quality check
             # Extract keywords from the task title and input data for relevance scoring.
@@ -375,8 +416,8 @@ class TaskExecutor:
                 expected_min_words=expected_min_words,
                 keywords=quality_keywords or None,
             )
-            task.quality_score = quality
 
+            final_status: TaskStatus | None = None
             try:
                 threshold = (agent.config or {}).get("quality_threshold", 0.7)
                 validate_quality(quality, threshold=threshold)
@@ -387,24 +428,28 @@ class TaskExecutor:
                     quality,
                     threshold,
                 )
-                task.status = TaskStatus.AWAITING_APPROVAL
-                task.output_data["quality_warning"] = f"Quality score {quality:.2f} below threshold {threshold:.2f}"
+                final_status = TaskStatus.AWAITING_APPROVAL
+                output_data["quality_warning"] = f"Quality score {quality:.2f} below threshold {threshold:.2f}"
 
             # 7. Determine final status
-            if task.status != TaskStatus.AWAITING_APPROVAL:
+            final_values: dict[str, Any] = {}
+            if final_status is None:
                 if requires_approval(agent):
-                    task.status = TaskStatus.AWAITING_APPROVAL
+                    final_status = TaskStatus.AWAITING_APPROVAL
                 else:
-                    task.status = TaskStatus.COMPLETED
-                    task.completed_at = datetime.now(UTC)
+                    final_status = TaskStatus.COMPLETED
+                    final_values["completed_at"] = datetime.now(UTC)
 
-            # 8. Record budget usage
-            await record_usage(
-                self.db,
-                agent_id=agent.id,
-                tokens_used=llm_result["tokens_used"],
-                cost_usd=llm_result["cost_usd"],
-            )
+            # Guarded write: matches no row if the task was cancelled meanwhile.
+            if not await transition_task(self.db, task, final_status, **final_values):
+                await self.db.flush()
+                return task
+
+            # Record the result now that the status write has won (and holds the row).
+            task.output_data = output_data
+            task.tokens_used = llm_result["tokens_used"]
+            task.cost_usd = llm_result["cost_usd"]
+            task.quality_score = quality
 
             # 9. Audit completion
             completion_action = (
@@ -431,27 +476,30 @@ class TaskExecutor:
 
         except PermissionDenied as exc:
             logger.warning("Task %s failed: permission denied — %s", task.id, exc.message)
-            task.status = TaskStatus.FAILED
-            task.error_message = f"Permission denied: {exc.message}"
-            task.completed_at = datetime.now(UTC)
-            await self._audit_failure(task, exc.message, ip_address)
+            await self._fail(task, f"Permission denied: {exc.message}", exc.message, ip_address)
 
         except BudgetExceeded as exc:
             logger.warning("Task %s failed: budget exceeded — %s", task.id, exc.message)
-            task.status = TaskStatus.FAILED
-            task.error_message = f"Budget exceeded: {exc.message}"
-            task.completed_at = datetime.now(UTC)
-            await self._audit_failure(task, exc.message, ip_address)
+            await self._fail(task, f"Budget exceeded: {exc.message}", exc.message, ip_address)
 
         except (RuntimeError, ValueError, OSError) as exc:
             logger.error("Task %s failed with unexpected error: %s", task.id, exc, exc_info=True)
-            task.status = TaskStatus.FAILED
-            task.error_message = f"Execution error: {exc!s}"
-            task.completed_at = datetime.now(UTC)
-            await self._audit_failure(task, str(exc), ip_address)
+            await self._fail(task, f"Execution error: {exc!s}", str(exc), ip_address)
 
         await self.db.flush()
         return task
+
+    async def _fail(self, task: AgentTask, message: str, audit_error: str, ip_address: str | None) -> None:
+        """Mark the task FAILED unless it was cancelled meanwhile (CANCELLED wins)."""
+        failed = await transition_task(
+            self.db,
+            task,
+            TaskStatus.FAILED,
+            error_message=message,
+            completed_at=datetime.now(UTC),
+        )
+        if failed:
+            await self._audit_failure(task, audit_error, ip_address)
 
     async def _load_agent(self, agent_id: uuid.UUID) -> Agent:
         result = await self.db.execute(select(Agent).where(Agent.id == agent_id))
