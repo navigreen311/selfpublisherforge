@@ -235,9 +235,7 @@ async def list_integrations(db: AsyncSession, org_id: uuid.UUID) -> dict[str, An
     """Platform status plus this organization's connections (no secrets)."""
     platform = [{**item, "scope": "platform"} for item in get_integrations_status()["integrations"]]
     rows = (
-        (await db.execute(select(IntegrationConnection).where(IntegrationConnection.org_id == org_id)))
-        .scalars()
-        .all()
+        (await db.execute(select(IntegrationConnection).where(IntegrationConnection.org_id == org_id))).scalars().all()
     )
     by_provider = {row.provider: row for row in rows}
     org = [_org_entry(spec, by_provider.get(spec.id)) for spec in PROVIDERS.values()]

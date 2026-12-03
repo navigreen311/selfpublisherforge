@@ -45,7 +45,9 @@ def decrypt_credentials(token: str) -> dict[str, Any]:
     try:
         raw = _fernet().decrypt(token.encode("ascii"))
     except InvalidToken as exc:
-        raise CredentialDecryptionError("integration credentials cannot be decrypted; reconnect the integration") from exc
+        raise CredentialDecryptionError(
+            "integration credentials cannot be decrypted; reconnect the integration"
+        ) from exc
     value = json.loads(raw.decode("utf-8"))
     if not isinstance(value, dict):
         raise CredentialDecryptionError("integration credentials are malformed; reconnect the integration")

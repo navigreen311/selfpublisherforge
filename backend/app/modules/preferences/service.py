@@ -35,9 +35,7 @@ MAX_FAVORITES_PER_USER = 200
 
 
 async def _get_row(db: AsyncSession, user_id: uuid.UUID) -> UserPreference | None:
-    return (
-        await db.execute(select(UserPreference).where(UserPreference.user_id == user_id))
-    ).scalar_one_or_none()
+    return (await db.execute(select(UserPreference).where(UserPreference.user_id == user_id))).scalar_one_or_none()
 
 
 def _prefs_out(row: UserPreference | None) -> dict[str, Any]:
@@ -276,7 +274,9 @@ async def save_onboarding(
     project_id: uuid.UUID | None,
 ) -> dict[str, Any]:
     if state == "in_progress" and step is None:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="step is required while in progress")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="step is required while in progress"
+        )
     if project_id is not None:
         exists = (
             await db.execute(select(Project.id).where(Project.id == project_id, Project.deleted_at.is_(None)))

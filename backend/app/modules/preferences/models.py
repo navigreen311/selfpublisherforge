@@ -63,9 +63,7 @@ class Favorite(TenantModel):
     org_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     item_type: Mapped[str] = mapped_column(String(20), nullable=False)
     # A UUID for books/projects, an app path (``/royalties``) for pages.
     item_id: Mapped[str] = mapped_column(String(255), nullable=False)
