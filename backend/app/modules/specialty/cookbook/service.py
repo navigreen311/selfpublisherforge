@@ -861,9 +861,9 @@ async def batch_calculate_nutrition(db: AsyncSession, org_id: UUID, cookbook_id:
     processed = 0
     estimated = 0
     for recipe in recipes:
-        result = await calculate_nutrition(db, org_id, recipe.id)
+        outcome = await calculate_nutrition(db, org_id, recipe.id)
         processed += 1
-        if result["status"] == "estimated":
+        if outcome["status"] == "estimated":
             estimated += 1
 
     return {

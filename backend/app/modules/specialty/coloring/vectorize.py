@@ -61,7 +61,7 @@ def _load_ink_mask(image_data: bytes, max_side: int) -> tuple[np.ndarray, int, i
     scale = min(1.0, max_side / max(src_w, src_h))
     if scale < 1.0:
         gray = gray.resize((max(1, round(src_w * scale)), max(1, round(src_h * scale))), Image.Resampling.LANCZOS)
-    mask = np.asarray(gray, dtype=np.uint8) < INK_THRESHOLD
+    mask = np.less(np.asarray(gray, dtype=np.uint8), INK_THRESHOLD)
     return mask, src_w, src_h
 
 
