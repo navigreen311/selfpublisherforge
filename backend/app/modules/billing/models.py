@@ -5,6 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     Date,
     DateTime,
     ForeignKey,
@@ -21,7 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.database import Base
+from app.database import Base, TenantModel
 
 
 class BillingEvent(Base):
@@ -130,3 +131,54 @@ class Webhook(Base):
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=True
     )
+
+
+# ---------------------------------------------------------------------------
+# Feature flags (P-19, migration 044). They live here rather than in
+# admin/models.py because this module is in the model barrel
+# (app/models/__init__.py), which `alembic check` and the test schema read;
+# flags are entitlements, next to the billing tables. The admin panel manages
+# them; ``app.modules.billing.feature_flags`` is the read helper.
+# ---------------------------------------------------------------------------
+
+
+class FeatureFlag(Base):
+    """A platform feature flag: a key with a global default.
+
+    Platform-wide (no org): managed only by platform administrators.
+    ``FeatureFlagOverride`` rows turn a flag on or off for one organization.
+    """
+
+    __tablename__ = "feature_flags"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    key: Mapped[str] = mapped_column(String(100), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (UniqueConstraint("key", name="uq_feature_flags_key"),)
+
+
+class FeatureFlagOverride(TenantModel):
+    """One organization's override of a flag's global default.
+
+    A tenant table (D-6): reads in an org's request are filtered to that org.
+    Platform-admin views that list every org's overrides use ``tenant_bypass``.
+    """
+
+    __tablename__ = "feature_flag_overrides"
+
+    flag_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("feature_flags.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, default=None)
+
+    __table_args__ = (UniqueConstraint("flag_id", "org_id", name="uq_feature_flag_overrides_flag_org"),)

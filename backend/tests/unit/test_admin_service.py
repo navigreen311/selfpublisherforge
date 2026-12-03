@@ -282,34 +282,36 @@ class TestListUsers:
 
 
 class TestFeatureFlags:
-    """Tests for feature flag management."""
+    """Feature flags are stored (P-19): these used to pin the stub
+    (``get`` returned [] and ``update`` echoed its arguments)."""
 
     @pytest.mark.asyncio
-    async def test_get_feature_flags_returns_empty(self):
-        """Should return empty flags list (stub implementation)."""
-        mock_db = AsyncMock()
-        result = await service.get_feature_flags(mock_db)
-        assert result.flags == []
+    async def test_get_feature_flags_lists_known_flags_before_any_write(self, db_session):
+        """With no rows, the code-known flags are listed with their defaults, unpersisted."""
+        result = await service.get_feature_flags(db_session)
+        keys = {f.key: f for f in result.flags}
+        assert "ai-generation" in keys
+        assert keys["ai-generation"].persisted is False
 
     @pytest.mark.asyncio
-    async def test_update_feature_flag_returns_flag(self):
-        """Should return the updated flag (stub implementation)."""
-        mock_db = AsyncMock()
+    async def test_update_feature_flag_returns_flag(self, db_session):
+        """Updating a known flag persists it and returns the stored state."""
         result = await service.update_feature_flag(
-            mock_db, flag_key="test_feature", enabled=True, description="Test feature flag"
+            db_session, flag_key="ai-generation", enabled=False, description="Test feature flag"
         )
-        assert result.key == "test_feature"
-        assert result.enabled is True
+        assert result.key == "ai-generation"
+        assert result.enabled is False
         assert result.description == "Test feature flag"
+        assert result.persisted is True
+        again = {f.key: f for f in (await service.get_feature_flags(db_session)).flags}
+        assert again["ai-generation"].enabled is False
 
     @pytest.mark.asyncio
-    async def test_update_feature_flag_without_description(self):
-        """Should update flag without description."""
-        mock_db = AsyncMock()
-        result = await service.update_feature_flag(mock_db, flag_key="another_feature", enabled=False)
-        assert result.key == "another_feature"
-        assert result.enabled is False
-        assert result.description is None
+    async def test_update_unknown_feature_flag_is_404(self, db_session):
+        """A key that is neither stored nor known is not silently created."""
+        with pytest.raises(AppException) as exc_info:
+            await service.update_feature_flag(db_session, flag_key="another_feature", enabled=False)
+        assert exc_info.value.status_code == 404
 
 
 # ===========================================================================
