@@ -192,12 +192,13 @@ async def get_project(
             message="Project not found",
         )
 
-    # Permission check: ensure user belongs to the project's org
+    # Another org's project is a 404, the same as a missing one: a 403 here
+    # told any caller which project ids exist in other organizations.
     if project.org_id != org_id:
         raise AppException(
-            status_code=403,
-            code="ACCESS_DENIED",
-            message="Access denied",
+            status_code=404,
+            code="PROJECT_NOT_FOUND",
+            message="Project not found",
         )
 
     linked = await _compute_linked_modules(db, project.id)
@@ -322,12 +323,13 @@ async def update_project(
             message="Project not found",
         )
 
-    # Permission check: ensure user belongs to the project's org
+    # Another org's project is a 404, the same as a missing one: a 403 here
+    # told any caller which project ids exist in other organizations.
     if project.org_id != org_id:
         raise AppException(
-            status_code=403,
-            code="ACCESS_DENIED",
-            message="Access denied",
+            status_code=404,
+            code="PROJECT_NOT_FOUND",
+            message="Project not found",
         )
 
     if title is not None:
@@ -483,12 +485,13 @@ async def delete_project(
             message="Project not found",
         )
 
-    # Permission check: ensure user belongs to the project's org
+    # Another org's project is a 404, the same as a missing one: a 403 here
+    # told any caller which project ids exist in other organizations.
     if project.org_id != org_id:
         raise AppException(
-            status_code=403,
-            code="ACCESS_DENIED",
-            message="Access denied",
+            status_code=404,
+            code="PROJECT_NOT_FOUND",
+            message="Project not found",
         )
 
     # Soft delete: set deleted_at timestamp
