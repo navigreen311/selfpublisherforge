@@ -17,7 +17,6 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
 from app.models.marketing import LaunchPhaseType, PhaseTaskStatus
 from app.modules.marketing.schemas import (
     GenerateLaunchPlanRequest,
@@ -27,7 +26,30 @@ from app.modules.marketing.schemas import (
 )
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
+
+
+# ---------------------------------------------------------------------------
+# LLM access (P-18): only through llm_orchestration.factory, never an SDK
+# client built here. No key -> LLMProviderNotConfiguredError (503); an answer
+# that is not the requested JSON -> LLMGenerationFailedError (503). There is
+# no silent fallback to template text on the AI path.
+# ---------------------------------------------------------------------------
+
+
+def _parse_llm_json(content: str) -> dict[str, Any]:
+    from app.modules.llm_orchestration.factory import LLMGenerationFailedError
+
+    text = content.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rsplit("```", 1)[0]
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise LLMGenerationFailedError("the AI answer was not valid JSON") from exc
+    if not isinstance(data, dict):
+        raise LLMGenerationFailedError("the AI answer was not a JSON object")
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -239,55 +261,32 @@ class LaunchPlanner:
     async def generate_plan_with_ai(
         self,
         request: GenerateLaunchPlanRequest,
+        org_id: uuid.UUID | str | None = None,
     ) -> LaunchPlanCreate:
-        """Generate a launch plan using an LLM for fully customized content.
+        """Generate a launch plan with the LLM (llm_orchestration factory).
 
-        Falls back to template-based generation if the LLM call fails.
+        ``org_id`` is passed through so the call's cost is recorded for the
+        org. Raises LLMProviderNotConfiguredError (503) with no key and
+        LLMGenerationFailedError (503) when the answer is unusable; it never
+        falls back to the template plan.
         """
+        from app.modules.llm_orchestration.factory import LLMGenerationFailedError, generate_text
+        from app.modules.llm_orchestration.schemas import TaskTypeEnum
+
+        content = await generate_text(
+            self._build_plan_prompt(request),
+            task_type=TaskTypeEnum.MARKET_ANALYSIS,
+            max_tokens=4096,
+            org_id=str(org_id) if org_id else None,
+        )
+        data = _parse_llm_json(content)
         try:
-            return await self._call_llm_for_plan(request)
-        except (OSError, ValueError, KeyError, RuntimeError, TypeError) as exc:
-            logger.warning(
-                "LLM-based plan generation failed (%s: %s), falling back to template",
-                type(exc).__name__,
-                exc,
-                exc_info=True,
-            )
-            return await self.generate_plan(request)
-
-    async def _call_llm_for_plan(
-        self,
-        request: GenerateLaunchPlanRequest,
-    ) -> LaunchPlanCreate:
-        """Call the LLM to generate a customized launch plan.
-
-        ASSUMPTION: anthropic SDK is configured and available.
-        This method builds a prompt and parses the structured response.
-        """
-        prompt = self._build_plan_prompt(request)
-
-        try:
-            import anthropic
-
-            client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-            message = await client.messages.create(
-                model=settings.DEFAULT_LLM_MODEL,
-                max_tokens=4096,
-                messages=[{"role": "user", "content": prompt}],
-            )
-
-            block = message.content[0]
-            # Only a TextBlock carries .text; a ToolUseBlock would raise.
-            content = block.text if hasattr(block, "text") else ""
-            plan_data = json.loads(content)
-            return self._parse_llm_response(request, plan_data)
-
-        except ImportError:
-            logger.warning("anthropic package not available, using template fallback")
-            return await self.generate_plan(request)
-        except (json.JSONDecodeError, KeyError, IndexError) as e:
-            logger.warning(f"Failed to parse LLM response: {e}")
-            return await self.generate_plan(request)
+            plan = self._parse_llm_response(request, data)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise LLMGenerationFailedError("the AI plan was missing required fields") from exc
+        if not plan.phases or not any(ph.tasks for ph in plan.phases):
+            raise LLMGenerationFailedError("the AI plan had no tasks")
+        return plan
 
     def _build_plan_prompt(self, request: GenerateLaunchPlanRequest) -> str:
         """Build a detailed prompt for the LLM."""

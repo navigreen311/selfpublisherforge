@@ -17,7 +17,6 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
 from app.models.marketing import SocialPlatform, SocialPostStatus
 from app.modules.marketing.schemas import (
     GenerateSocialContentRequest,
@@ -25,7 +24,30 @@ from app.modules.marketing.schemas import (
 )
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
+
+
+# ---------------------------------------------------------------------------
+# LLM access (P-18): only through llm_orchestration.factory, never an SDK
+# client built here. No key -> LLMProviderNotConfiguredError (503); an answer
+# that is not the requested JSON -> LLMGenerationFailedError (503). There is
+# no silent fallback to template text on the AI path.
+# ---------------------------------------------------------------------------
+
+
+def _parse_llm_json(content: str) -> dict[str, Any]:
+    from app.modules.llm_orchestration.factory import LLMGenerationFailedError
+
+    text = content.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rsplit("```", 1)[0]
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise LLMGenerationFailedError("the AI answer was not valid JSON") from exc
+    if not isinstance(data, dict):
+        raise LLMGenerationFailedError("the AI answer was not a JSON object")
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -144,21 +166,27 @@ class SocialContentGenerator:
     async def generate_content_with_ai(
         self,
         request: GenerateSocialContentRequest,
+        org_id: uuid.UUID | str | None = None,
     ) -> list[SocialPostCreate]:
-        """Generate social media content using an LLM.
+        """Generate social posts with the LLM (llm_orchestration factory).
 
-        Falls back to template generation on failure.
+        ``org_id`` is passed through so the cost is recorded. 503 without a
+        key or with an unusable answer; never falls back to template posts.
         """
-        try:
-            return await self._call_llm_for_content(request)
-        except (OSError, ValueError, KeyError, RuntimeError, TypeError) as exc:
-            logger.warning(
-                "LLM social content generation failed (%s: %s), using templates",
-                type(exc).__name__,
-                exc,
-                exc_info=True,
-            )
-            return await self.generate_content(request)
+        from app.modules.llm_orchestration.factory import LLMGenerationFailedError, generate_text
+        from app.modules.llm_orchestration.schemas import TaskTypeEnum
+
+        content = await generate_text(
+            self._build_social_prompt(request),
+            task_type=TaskTypeEnum.BLURB_AD_COPY,
+            max_tokens=4096,
+            org_id=str(org_id) if org_id else None,
+        )
+        posts = self._parse_llm_social_response(request, _parse_llm_json(content))
+        posts = [p for p in posts if p.content.strip()]
+        if not posts:
+            raise LLMGenerationFailedError("the AI answer contained no posts")
+        return posts
 
     def _generate_for_platform(
         self,
@@ -212,36 +240,6 @@ class SocialContentGenerator:
             )
 
         return posts
-
-    async def _call_llm_for_content(
-        self,
-        request: GenerateSocialContentRequest,
-    ) -> list[SocialPostCreate]:
-        """Call the LLM to generate custom social media content."""
-        prompt = self._build_social_prompt(request)
-
-        try:
-            import anthropic
-
-            client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-            message = await client.messages.create(
-                model=settings.DEFAULT_LLM_MODEL,
-                max_tokens=4096,
-                messages=[{"role": "user", "content": prompt}],
-            )
-
-            block = message.content[0]
-            # Only a TextBlock carries .text; a ToolUseBlock would raise.
-            content = block.text if hasattr(block, "text") else ""
-            posts_data = json.loads(content)
-            return self._parse_llm_social_response(request, posts_data)
-
-        except ImportError:
-            logger.warning("anthropic package not available")
-            return await self.generate_content(request)
-        except (json.JSONDecodeError, KeyError, IndexError):
-            logger.warning("Failed to parse LLM social response")
-            return await self.generate_content(request)
 
     def _build_social_prompt(self, request: GenerateSocialContentRequest) -> str:
         """Build a prompt for social media content generation."""
