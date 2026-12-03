@@ -169,7 +169,7 @@ async def test_enforcement_off_is_a_no_op(client, org_a, monkeypatch):
         (f"{API}/extension/clip", "chrome-extension"),
         (f"{API}/publishing/validate/ebook", "kdp-validation"),
         (f"{API}/publishing/exports", "publishing-ops"),
-        (f"{API}/books/{uuid.uuid4()}/metadata", "publishing-ops"),
+        (f"{API}/books/3f1c9a52-6a43-4c55-9d0e-2b7f5a1e8c11/metadata", "publishing-ops"),
         (f"{API}/style-profiles", "style-cloning"),
         (f"{API}/pipelines/x", "production-pipeline"),
         (f"{API}/product-page/blurbs", "product-page"),
@@ -192,7 +192,7 @@ def test_module_for_path(path, slug):
         f"{API}/admin/users",
         f"{API}/public/reviews/widget.js",
         f"{API}/projects",
-        f"{API}/books/{uuid.uuid4()}",  # writing (FREE) is not publishing metadata
+        f"{API}/books/3f1c9a52-6a43-4c55-9d0e-2b7f5a1e8c11",  # writing (FREE) is not publishing metadata
         f"{API}/pricingx",  # prefix match is per path segment
         f"{API}/ws/projects",
     ],
