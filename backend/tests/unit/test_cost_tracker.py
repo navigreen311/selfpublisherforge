@@ -193,35 +193,35 @@ class TestAlertLevels:
         assert tracker.get_alert_level(org_id) == BudgetAlertLevel.NONE
 
     async def test_warning_at_50_percent(self, tracker: CostTracker, org_id: str):
-        tracker.set_budget(org_id, 1.0)
+        tracker.set_budget(org_id, 0.25)
         # Spend enough to hit ~50%
-        # Opus: $0.015 input + $0.075 output = $0.09 per 1K each
-        # 6 calls => ~$0.54 => 54%
+        # Opus 5.5: $0.004 input + $0.020 output = $0.024 per 1K/1K call
+        # 6 calls => ~$0.144 => 57.6%
         for _ in range(6):
             await tracker.record_usage(org_id, ModelID.CLAUDE_OPUS.value, "test", 1000, 1000)
         level = tracker.get_alert_level(org_id)
         assert level == BudgetAlertLevel.WARNING_50
 
     async def test_warning_at_75_percent(self, tracker: CostTracker, org_id: str):
-        tracker.set_budget(org_id, 1.0)
-        # 9 Opus calls => ~$0.81 => 81%
-        for _ in range(9):
+        tracker.set_budget(org_id, 0.25)
+        # 8 Opus calls => ~$0.192 => 76.8%
+        for _ in range(8):
             await tracker.record_usage(org_id, ModelID.CLAUDE_OPUS.value, "test", 1000, 1000)
         level = tracker.get_alert_level(org_id)
         assert level == BudgetAlertLevel.WARNING_75
 
     async def test_critical_at_90_percent(self, tracker: CostTracker, org_id: str):
-        tracker.set_budget(org_id, 1.0)
-        # 10 Opus calls => ~$0.90 => 90%
+        tracker.set_budget(org_id, 0.25)
+        # 10 Opus calls => ~$0.24 => 96%
         for _ in range(10):
             await tracker.record_usage(org_id, ModelID.CLAUDE_OPUS.value, "test", 1000, 1000)
         level = tracker.get_alert_level(org_id)
         assert level == BudgetAlertLevel.CRITICAL_90
 
     async def test_exceeded_at_100_percent(self, tracker: CostTracker, org_id: str):
-        tracker.set_budget(org_id, 1.0)
-        # 12 Opus calls => ~$1.08 => 108%
-        for _ in range(12):
+        tracker.set_budget(org_id, 0.25)
+        # 11 Opus calls => ~$0.264 => 105.6%
+        for _ in range(11):
             await tracker.record_usage(org_id, ModelID.CLAUDE_OPUS.value, "test", 1000, 1000)
         level = tracker.get_alert_level(org_id)
         assert level == BudgetAlertLevel.EXCEEDED_100
