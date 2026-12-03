@@ -608,6 +608,12 @@ async def create_agent_task(
     """Create and execute a task for a specific agent."""
     from app.modules.agent_system.task_runner import execute_task
 
+    if payload.agent_id is not None and payload.agent_id != agent_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Body agent_id does not match the agent in the URL",
+        )
+
     # Verify agent exists
     agent = await service.get_agent(db, agent_id, current_user["org_id"])
     if agent is None:
@@ -752,7 +758,7 @@ async def stop_running_task(
 async def stream_task(
     task_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+    current_user: dict = Depends(get_current_user),
 ):
     """Stream task execution progress via SSE."""
     from app.modules.agent_system.task_runner import stream_task_execution
@@ -777,7 +783,7 @@ async def stream_task(
 async def get_agent_usage(
     period: str = Query("30d", description="Time period (e.g., 7d, 30d, 90d)"),
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+    current_user: dict = Depends(get_current_user),
 ):
     """Get usage statistics for agents."""
     from sqlalchemy import func, select
@@ -877,32 +883,25 @@ async def configure_agent(
     current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
     """Configure agent settings."""
-    # Map AgentConfigureRequest to AgentConfigUpdate
-    config_update = AgentConfigUpdate(
-        name=payload.name,
-        description=payload.description,
-        system_prompt=payload.system_prompt,
-        model_id=payload.model,
-        max_tokens=payload.max_tokens,
-        temperature=payload.temperature,
-        config={
-            "default_execution_mode": payload.default_execution_mode,
-            "task_types": payload.task_types,
-            "context_sources": payload.context_sources,
-            "budget_per_task": payload.budget_per_task,
-            "monthly_budget": payload.monthly_budget,
-        }
-        if any(
-            [
-                payload.default_execution_mode,
-                payload.task_types,
-                payload.context_sources,
-                payload.budget_per_task,
-                payload.monthly_budget,
-            ]
-        )
-        else None,
-    )
+    # Map AgentConfigureRequest to AgentConfigUpdate -- only the fields the
+    # caller actually sent. (Passing every field explicitly made them all
+    # "set", so a PATCH of just the name wrote NULL into model_id & co.)
+    sent = payload.model_dump(exclude_unset=True)
+    column_fields = {
+        "name": "name",
+        "description": "description",
+        "system_prompt": "system_prompt",
+        "model": "model_id",
+        "max_tokens": "max_tokens",
+        "temperature": "temperature",
+    }
+    update_fields: dict = {column_fields[k]: v for k, v in sent.items() if k in column_fields}
+    config_fields = {k: v for k, v in sent.items() if k not in column_fields}
+    if config_fields:
+        existing = await service.get_agent(db, agent_id, current_user["org_id"])
+        # Merge, so keys such as is_custom survive a settings change.
+        update_fields["config"] = {**(existing.config or {}), **config_fields}
+    config_update = AgentConfigUpdate(**update_fields)
 
     agent = await service.update_agent_config(
         db,
