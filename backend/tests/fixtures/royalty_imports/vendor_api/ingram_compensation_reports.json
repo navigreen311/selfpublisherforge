@@ -1,0 +1,34 @@
+{
+  "_fixture": "CONTRACT FIXTURE, NOT A RECORDING. The response shape app/modules/analytics/ingram_client.py assumes for GET {DEFAULT_BASE_URL}/compensation/reports. IngramSpark publishes no such API; replace with a real recorded response when one exists. Titles and ISBNs are anonymised.",
+  "reports": [
+    {
+      "title": "Keto Cookbook Secrets",
+      "isbn13": "9781234567890",
+      "format": "Paperback",
+      "marketplace": "US",
+      "currency": "USD",
+      "quantitySold": 39,
+      "unitsRefunded": 1,
+      "netRevenue": "280.00",
+      "grossAmount": "584.61",
+      "listPrice": "14.99",
+      "royaltyRate": "0.4790"
+    },
+    {
+      "bookTitle": "Keto Cookbook Secrets",
+      "isbn": "9781234567890",
+      "format": "Hardcover",
+      "marketplace": "GB",
+      "currency": "GBP",
+      "units": 4,
+      "royalties": "22.40",
+      "listPrice": "19.99"
+    },
+    {
+      "title": "Broken Entry",
+      "isbn": "9780000000000",
+      "units": "not-a-number",
+      "royalties": "1.00"
+    }
+  ]
+}

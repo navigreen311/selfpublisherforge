@@ -295,7 +295,7 @@ def _generate_insights(
     by_book: list[dict],
     by_format: list[dict],
 ) -> list[dict]:
-    """Generate mock AI analytics insights based on data patterns."""
+    """Rule-based insights computed from the period's figures (deterministic)."""
     insights: list[dict] = []
 
     # Revenue trend insight
