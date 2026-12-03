@@ -56,6 +56,7 @@ async def _project(db, org_id, title="Pinned Project"):
 
 @pytest.mark.asyncio
 async def test_defaults_before_anything_is_saved(client, org_a):
+    assert (await client.get(BASE)).status_code in (401, 403)
     resp = await client.get(BASE, headers=org_a.headers)
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -135,11 +136,6 @@ async def test_preferences_refuse_api_keys(client, db_session, org_a):
     await db_session.commit()
     resp = await client.get(BASE, headers={"Authorization": f"Bearer {minted['key']}"})
     assert resp.status_code == 403
-
-
-@pytest.mark.asyncio
-async def test_preferences_require_auth(client):
-    assert (await client.get(BASE)).status_code in (401, 403)
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +261,11 @@ async def test_org_b_cannot_reach_org_a_favorites(client, db_session, org_a, org
     ],
 )
 async def test_invalid_favorites_are_rejected(client, org_a, item_type, item_id, code):
+    # The endpoint exists and accepts a valid pin (so the refusal below is the
+    # validator's, not a missing route's)...
+    ok = await client.post(f"{BASE}/favorites", json={"item_type": "page", "item_id": "/tax"}, headers=org_a.headers)
+    assert ok.status_code == 201
+    # ...and refuses this one.
     resp = await client.post(
         f"{BASE}/favorites", json={"item_type": item_type, "item_id": item_id}, headers=org_a.headers
     )

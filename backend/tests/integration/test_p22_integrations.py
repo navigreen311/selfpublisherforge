@@ -262,6 +262,9 @@ async def test_paapi_test_is_honestly_unsupported(client, org_a):
 
 @pytest.mark.asyncio
 async def test_test_requires_a_connection(client, org_a):
+    # Connecting a different provider does not make d2d testable.
+    other = await client.put(f"{BASE}/ingram", json={"credentials": INGRAM}, headers=org_a.headers)
+    assert other.status_code == 200
     assert (await client.post(f"{BASE}/d2d/test", headers=org_a.headers)).status_code == 404
     assert (await client.post(f"{BASE}/nope/test", headers=org_a.headers)).status_code == 404
 
