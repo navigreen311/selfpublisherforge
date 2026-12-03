@@ -14,6 +14,7 @@ import { NewTaskModal } from "@/modules/agents/components/NewTaskModal";
 import { ConfigureAgentPanel } from "@/modules/agents/components/ConfigureAgentPanel";
 import { CreateAgentModal } from "@/modules/agents/components/CreateAgentModal";
 import { TaskExecutionView } from "@/modules/agents/components/TaskExecutionView";
+import { EmergencyStopBanner } from "@/modules/agents/components/EmergencyStopBanner";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Agent } from "@/modules/agents/types";
 import { useTranslations } from "@/hooks/use-translations";
@@ -168,6 +169,9 @@ export default function AgentDashboardPage() {
           )}
         </div>
       </div>
+
+      {/* Kill-switch state, with resume for owner/admin */}
+      <EmergencyStopBanner />
 
       {/* Emergency stop result */}
       {emergencyStop.isSuccess && (
