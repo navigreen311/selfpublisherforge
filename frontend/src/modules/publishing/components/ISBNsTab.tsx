@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Plus, Barcode, Download, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -38,96 +38,76 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-type ISBNFormat = "Print" | "Ebook" | "Audiobook";
-type ISBNStatus = "Available" | "In Use" | "Retired";
-
-interface ISBN {
-  id: string;
-  isbn: string;
-  format: ISBNFormat;
-  assignedTo: string | null;
-  status: ISBNStatus;
-}
-
-// ---------------------------------------------------------------------------
-// Placeholder hook — will be replaced with a real API hook later
-// ---------------------------------------------------------------------------
-
-function useISBNs() {
-  const [isbns, setISBNs] = useState<ISBN[]>([]);
-
-  const addISBN = useCallback(
-    (entry: Omit<ISBN, "id" | "status">) => {
-      const newISBN: ISBN = {
-        ...entry,
-        id: crypto.randomUUID(),
-        status: entry.assignedTo ? "In Use" : "Available",
-      };
-      setISBNs((prev) => [...prev, newISBN]);
-    },
-    [],
-  );
-
-  const retireISBN = useCallback((id: string) => {
-    setISBNs((prev) =>
-      prev.map((isbn) =>
-        isbn.id === id ? { ...isbn, status: "Retired" as const } : isbn,
-      ),
-    );
-  }, []);
-
-  return { isbns, addISBN, retireISBN };
-}
+import { useBooks } from "@/modules/writing/hooks";
+import {
+  downloadISBNBarcode,
+  useCreateISBN,
+  useISBNs,
+  useUpdateISBN,
+} from "../hooks";
+import type { ISBN, ISBNFormat, ISBNStatus } from "../types";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-const ISBN_FORMATS: ISBNFormat[] = ["Print", "Ebook", "Audiobook"];
+const ISBN_FORMATS: { value: ISBNFormat; label: string }[] = [
+  { value: "print", label: "Print" },
+  { value: "hardcover", label: "Hardcover" },
+  { value: "ebook", label: "Ebook" },
+  { value: "audiobook", label: "Audiobook" },
+];
 
-/** Validates that the value is exactly 13 digits. */
-function isValidISBN13(value: string): boolean {
-  return /^\d{13}$/.test(value);
-}
+const FORMAT_LABEL: Record<string, string> = Object.fromEntries(
+  ISBN_FORMATS.map((f) => [f.value, f.label]),
+);
 
-const STATUS_VARIANT: Record<ISBNStatus, "default" | "secondary" | "destructive"> = {
-  Available: "default",
-  "In Use": "secondary",
-  Retired: "destructive",
+const STATUS_LABEL: Record<ISBNStatus, string> = {
+  available: "Available",
+  assigned: "In Use",
+  retired: "Retired",
 };
 
-// Placeholder book list for the assignment dropdown
-const SAMPLE_BOOKS = [
-  { id: "book-1", title: "Untitled Book 1" },
-  { id: "book-2", title: "Untitled Book 2" },
-  { id: "book-3", title: "Untitled Book 3" },
-];
+const STATUS_VARIANT: Record<ISBNStatus, "default" | "secondary" | "destructive"> = {
+  available: "default",
+  assigned: "secondary",
+  retired: "destructive",
+};
+
+const NO_BOOK = "__none__";
+
+/** 13 digits with a valid ISBN-13 check digit (the server checks too). */
+export function isValidISBN13(value: string): boolean {
+  if (!/^\d{13}$/.test(value)) return false;
+  const sum = value
+    .split("")
+    .reduce((acc, d, i) => acc + Number(d) * (i % 2 === 0 ? 1 : 3), 0);
+  return sum % 10 === 0;
+}
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
 export function ISBNsTab() {
-  const { isbns, addISBN, retireISBN } = useISBNs();
+  const { data: isbns = [], isLoading, error } = useISBNs();
+  const { data: books = [] } = useBooks();
+  const createISBN = useCreateISBN();
+  const updateISBN = useUpdateISBN();
 
   // Add-ISBN dialog state
   const [dialogOpen, setDialogOpen] = useState(false);
   const [newIsbn, setNewIsbn] = useState("");
-  const [newFormat, setNewFormat] = useState<ISBNFormat>("Print");
-  const [newAssignment, setNewAssignment] = useState<string>("");
+  const [newFormat, setNewFormat] = useState<ISBNFormat>("print");
+  const [newBookId, setNewBookId] = useState<string>(NO_BOOK);
   const [isbnError, setIsbnError] = useState("");
 
-  // Barcode generator state
-  const [barcodeIsbn, setBarcodeIsbn] = useState<string>("");
-  const [barcodePrice, setBarcodePrice] = useState("");
+  // Barcode state
+  const [barcodeIsbnId, setBarcodeIsbnId] = useState<string>("");
+  const [downloading, setDownloading] = useState(false);
 
   const unassignedCount = useMemo(
-    () => isbns.filter((i) => i.status === "Available").length,
+    () => isbns.filter((i) => i.status === "available").length,
     [isbns],
   );
 
@@ -135,39 +115,53 @@ export function ISBNsTab() {
 
   const resetDialog = () => {
     setNewIsbn("");
-    setNewFormat("Print");
-    setNewAssignment("");
+    setNewFormat("print");
+    setNewBookId(NO_BOOK);
     setIsbnError("");
   };
 
   const handleAddISBN = () => {
     if (!isValidISBN13(newIsbn)) {
-      setIsbnError("ISBN must be exactly 13 digits");
+      setIsbnError("Enter a valid 13-digit ISBN (the check digit did not match)");
       return;
     }
-
-    if (isbns.some((i) => i.isbn === newIsbn)) {
-      setIsbnError("This ISBN has already been added");
-      return;
-    }
-
-    addISBN({
-      isbn: newIsbn,
-      format: newFormat,
-      assignedTo: newAssignment || null,
-    });
-
-    toast.success("ISBN added successfully");
-    resetDialog();
-    setDialogOpen(false);
+    createISBN.mutate(
+      {
+        isbn: newIsbn,
+        format: newFormat,
+        book_id: newBookId === NO_BOOK ? null : newBookId,
+      },
+      {
+        onSuccess: () => {
+          toast.success("ISBN added");
+          resetDialog();
+          setDialogOpen(false);
+        },
+      },
+    );
   };
 
-  const handleGenerateBarcode = () => {
-    if (!barcodeIsbn) {
+  const handleRetire = (entry: ISBN) => {
+    updateISBN.mutate(
+      { id: entry.id, status: "retired" },
+      { onSuccess: () => toast.success(`ISBN ${entry.isbn} retired`) },
+    );
+  };
+
+  const handleDownloadBarcode = async () => {
+    const entry = isbns.find((i) => i.id === barcodeIsbnId);
+    if (!entry) {
       toast.error("Please select an ISBN first");
       return;
     }
-    toast.success("Barcode generated (placeholder)");
+    setDownloading(true);
+    try {
+      await downloadISBNBarcode(entry);
+    } catch {
+      toast.error("Could not generate the barcode");
+    } finally {
+      setDownloading(false);
+    }
   };
 
   // ------ render ------
@@ -177,15 +171,19 @@ export function ISBNsTab() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-semibold tracking-tight">
-            ISBN Management
-          </h2>
+          <h2 className="text-2xl font-semibold tracking-tight">ISBN Management</h2>
           <p className="text-sm text-muted-foreground">
             Manage ISBNs across your books and formats.
           </p>
         </div>
 
-        <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) resetDialog(); }}>
+        <Dialog
+          open={dialogOpen}
+          onOpenChange={(open) => {
+            setDialogOpen(open);
+            if (!open) resetDialog();
+          }}
+        >
           <DialogTrigger asChild>
             <Button>
               <Plus className="mr-2 h-4 w-4" />
@@ -197,63 +195,52 @@ export function ISBNsTab() {
             <DialogHeader>
               <DialogTitle>Add ISBN</DialogTitle>
               <DialogDescription>
-                Enter a 13-digit ISBN, choose a format, and optionally assign it
-                to a book.
+                Enter a 13-digit ISBN, choose a format, and optionally assign it to a book.
               </DialogDescription>
             </DialogHeader>
 
             <div className="space-y-4 py-2">
-              {/* ISBN input */}
               <div className="space-y-2">
                 <Label htmlFor="isbn-input">ISBN (13 digits)</Label>
                 <Input
                   id="isbn-input"
-                  placeholder="9781234567890"
+                  placeholder="9780306406157"
                   maxLength={13}
                   value={newIsbn}
                   onChange={(e) => {
-                    const digits = e.target.value.replace(/\D/g, "");
-                    setNewIsbn(digits);
+                    setNewIsbn(e.target.value.replace(/\D/g, ""));
                     if (isbnError) setIsbnError("");
                   }}
                   error={isbnError || undefined}
                 />
               </div>
 
-              {/* Format dropdown */}
               <div className="space-y-2">
                 <Label>Format</Label>
-                <Select
-                  value={newFormat}
-                  onValueChange={(v) => setNewFormat(v as ISBNFormat)}
-                >
+                <Select value={newFormat} onValueChange={(v) => setNewFormat(v as ISBNFormat)}>
                   <SelectTrigger>
                     <SelectValue placeholder="Select format" />
                   </SelectTrigger>
                   <SelectContent>
                     {ISBN_FORMATS.map((f) => (
-                      <SelectItem key={f} value={f}>
-                        {f}
+                      <SelectItem key={f.value} value={f.value}>
+                        {f.label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
 
-              {/* Book assignment dropdown (optional) */}
               <div className="space-y-2">
                 <Label>Assign to Book (optional)</Label>
-                <Select
-                  value={newAssignment}
-                  onValueChange={setNewAssignment}
-                >
+                <Select value={newBookId} onValueChange={setNewBookId}>
                   <SelectTrigger>
                     <SelectValue placeholder="None" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__none__">None</SelectItem>
-                    {SAMPLE_BOOKS.map((book) => (
-                      <SelectItem key={book.id} value={book.title}>
+                    <SelectItem value={NO_BOOK}>None</SelectItem>
+                    {books.map((book) => (
+                      <SelectItem key={book.id} value={book.id}>
                         {book.title}
                       </SelectItem>
                     ))}
@@ -263,26 +250,31 @@ export function ISBNsTab() {
             </div>
 
             <DialogFooter>
-              <Button variant="outline" onClick={() => { resetDialog(); setDialogOpen(false); }}>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  resetDialog();
+                  setDialogOpen(false);
+                }}
+              >
                 Cancel
               </Button>
-              <Button onClick={handleAddISBN}>Add ISBN</Button>
+              <Button onClick={handleAddISBN} disabled={createISBN.isPending}>
+                {createISBN.isPending ? "Adding..." : "Add ISBN"}
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
       </div>
 
-      {/* Unassigned count info */}
       <div className="flex items-center gap-2 rounded-lg border bg-muted/40 px-4 py-3 text-sm">
         <Info className="h-4 w-4 text-muted-foreground" />
         <span>
-          You have{" "}
-          <span className="font-semibold">{unassignedCount}</span>{" "}
-          unassigned ISBN{unassignedCount !== 1 ? "s" : ""}.
+          You have <span className="font-semibold">{unassignedCount}</span> unassigned ISBN
+          {unassignedCount !== 1 ? "s" : ""}.
         </span>
       </div>
 
-      {/* ISBN Table */}
       <Card>
         <CardHeader>
           <CardTitle className="text-lg">ISBNs</CardTitle>
@@ -294,7 +286,13 @@ export function ISBNsTab() {
         </CardHeader>
 
         <CardContent>
-          {isbns.length > 0 ? (
+          {error ? (
+            <p role="alert" className="text-sm text-red-600">
+              Could not load ISBNs. Please try again.
+            </p>
+          ) : isLoading ? (
+            <p className="text-sm text-muted-foreground">Loading ISBNs...</p>
+          ) : isbns.length > 0 ? (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -308,26 +306,25 @@ export function ISBNsTab() {
               <TableBody>
                 {isbns.map((entry) => (
                   <TableRow key={entry.id}>
-                    <TableCell className="font-mono text-sm">
-                      {entry.isbn}
-                    </TableCell>
-                    <TableCell>{entry.format}</TableCell>
+                    <TableCell className="font-mono text-sm">{entry.isbn}</TableCell>
+                    <TableCell>{FORMAT_LABEL[entry.format] ?? entry.format}</TableCell>
                     <TableCell>
-                      {entry.assignedTo ?? (
+                      {entry.book_title ?? (
                         <span className="text-muted-foreground">Unassigned</span>
                       )}
                     </TableCell>
                     <TableCell>
-                      <Badge variant={STATUS_VARIANT[entry.status]}>
-                        {entry.status}
+                      <Badge variant={STATUS_VARIANT[entry.status] ?? "default"}>
+                        {STATUS_LABEL[entry.status] ?? entry.status}
                       </Badge>
                     </TableCell>
                     <TableCell className="text-right">
-                      {entry.status !== "Retired" && (
+                      {entry.status !== "retired" && (
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => retireISBN(entry.id)}
+                          onClick={() => handleRetire(entry)}
+                          disabled={updateISBN.isPending}
                         >
                           Retire
                         </Button>
@@ -339,32 +336,26 @@ export function ISBNsTab() {
             </Table>
           ) : (
             <div className="rounded-lg border-2 border-dashed border-gray-300 p-12 text-center">
-              <p className="text-sm text-muted-foreground">
-                No ISBNs to display.
-              </p>
+              <p className="text-sm text-muted-foreground">No ISBNs to display.</p>
             </div>
           )}
         </CardContent>
       </Card>
 
-      {/* Barcode Generator */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-lg">
             <Barcode className="h-5 w-5" />
-            Barcode Generator
+            Barcode
           </CardTitle>
-          <CardDescription>
-            Generate a barcode image for any registered ISBN.
-          </CardDescription>
+          <CardDescription>Download the EAN-13 barcode image (PNG) for a registered ISBN.</CardDescription>
         </CardHeader>
 
         <CardContent>
           <div className="grid gap-4 sm:grid-cols-3">
-            {/* ISBN selection */}
-            <div className="space-y-2">
+            <div className="space-y-2 sm:col-span-2">
               <Label>ISBN</Label>
-              <Select value={barcodeIsbn} onValueChange={setBarcodeIsbn}>
+              <Select value={barcodeIsbnId} onValueChange={setBarcodeIsbnId}>
                 <SelectTrigger>
                   <SelectValue placeholder="Select ISBN" />
                 </SelectTrigger>
@@ -375,57 +366,25 @@ export function ISBNsTab() {
                     </SelectItem>
                   ) : (
                     isbns.map((entry) => (
-                      <SelectItem key={entry.id} value={entry.isbn}>
-                        {entry.isbn} ({entry.format})
+                      <SelectItem key={entry.id} value={entry.id}>
+                        {entry.isbn} ({FORMAT_LABEL[entry.format] ?? entry.format})
                       </SelectItem>
                     ))
                   )}
                 </SelectContent>
               </Select>
             </div>
-
-            {/* Price input */}
-            <div className="space-y-2">
-              <Label htmlFor="barcode-price">Price</Label>
-              <Input
-                id="barcode-price"
-                type="number"
-                min={0}
-                step={0.01}
-                placeholder="9.99"
-                value={barcodePrice}
-                onChange={(e) => setBarcodePrice(e.target.value)}
-              />
-            </div>
-
-            {/* Generate button */}
             <div className="flex items-end">
-              <Button onClick={handleGenerateBarcode} className="w-full">
-                Generate Barcode
+              <Button
+                variant="outline"
+                className="w-full"
+                disabled={!barcodeIsbnId || downloading}
+                onClick={handleDownloadBarcode}
+              >
+                <Download className="mr-2 h-4 w-4" />
+                {downloading ? "Preparing..." : "Download PNG"}
               </Button>
             </div>
-          </div>
-
-          {/* Download buttons (placeholder) */}
-          <div className="mt-4 flex gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!barcodeIsbn}
-              onClick={() => toast.info("PNG download coming soon")}
-            >
-              <Download className="mr-2 h-4 w-4" />
-              Download PNG
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!barcodeIsbn}
-              onClick={() => toast.info("SVG download coming soon")}
-            >
-              <Download className="mr-2 h-4 w-4" />
-              Download SVG
-            </Button>
           </div>
         </CardContent>
       </Card>

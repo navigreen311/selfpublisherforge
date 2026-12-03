@@ -1,1 +1,62 @@
-{}
+{
+  "title": "Royalties",
+  "subtitle": "Import distributor royalty reports and see revenue per book and per platform.",
+  "import": {
+    "title": "Import a royalty report",
+    "description": "Upload the CSV report from Amazon KDP, IngramSpark or Draft2Digital. Importing the same report again changes nothing.",
+    "platformLabel": "Distributor",
+    "fileLabel": "CSV file",
+    "submit": "Import report",
+    "importing": "Importing...",
+    "platforms": {
+      "auto": "Detect from the file",
+      "kdp": "Amazon KDP",
+      "ingram_spark": "IngramSpark",
+      "draft2digital": "Draft2Digital"
+    },
+    "result": "Read {rows} rows: {created} new, {updated} updated, {unchanged} unchanged, {skipped} skipped.",
+    "skippedRows": "Rows that were not imported",
+    "failed": "Import failed: {message}",
+    "readFailed": "Could not read the file."
+  },
+  "window": {
+    "start": "From",
+    "end": "To",
+    "basis": "Dates are the sales periods the distributors reported."
+  },
+  "summary": {
+    "title": "Totals",
+    "byCurrency": "Amounts in different currencies are shown separately and never added together.",
+    "monthly": "By month"
+  },
+  "platforms": {
+    "title": "By platform",
+    "platform": "Platform",
+    "books": "Books",
+    "records": "Records"
+  },
+  "books": {
+    "title": "By book",
+    "book": "Book",
+    "platforms": "Platforms",
+    "unlinked": "Not linked to a book in your catalogue"
+  },
+  "columns": {
+    "currency": "Currency",
+    "net": "Net royalties",
+    "gross": "Gross",
+    "units": "Net units",
+    "month": "Month"
+  },
+  "platformNames": {
+    "kdp": "Amazon KDP",
+    "ingram_spark": "IngramSpark",
+    "draft2digital": "Draft2Digital"
+  },
+  "empty": {
+    "title": "No royalty data yet",
+    "description": "Import a royalty report above to see your revenue per book and per platform."
+  },
+  "loading": "Loading royalties...",
+  "error": "Could not load royalties."
+}

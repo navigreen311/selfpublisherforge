@@ -21,10 +21,12 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.core.dependencies import get_current_user
 from app.database import Base, get_db
 from app.main import create_app
-from app.modules.agent_system import task_runner
+from app.modules.agent_system import executor as executor_module
+from app.modules.agent_system import knowledge_context
 from app.modules.agent_system.models import (
     Agent,
     AgentTask,
@@ -32,6 +34,10 @@ from app.modules.agent_system.models import (
     PermissionLevel,
     TaskStatus,
 )
+from app.modules.llm_orchestration.cost_tracker import CostTracker
+from app.modules.llm_orchestration.providers.base import BaseLLMProvider, LLMRequest, LLMResponse
+from app.modules.llm_orchestration.router_config import ProviderName
+from app.tasks import agent_system as agent_tasks
 from tests.conftest import TestingSessionLocal
 from tests.conftest import engine as test_engine
 
@@ -145,9 +151,47 @@ async def db() -> AsyncSession:
         await conn.run_sync(Base.metadata.drop_all)
 
 
+class _FakeProvider(BaseLLMProvider):
+    """Answers every request locally -- no network, no API key."""
+
+    @property
+    def provider_name(self) -> str:
+        return "anthropic"
+
+    async def generate(self, request: LLMRequest) -> LLMResponse:
+        return LLMResponse(
+            model_id=request.model_id,
+            content="A short, real-shaped answer from the fake provider.",
+            input_tokens=10,
+            output_tokens=20,
+            total_tokens=30,
+            finish_reason="end_turn",
+        )
+
+    async def generate_stream(self, request: LLMRequest):  # pragma: no cover
+        raise NotImplementedError
+
+    async def health_check(self) -> bool:  # pragma: no cover
+        return True
+
+
 @pytest.fixture(autouse=True)
-def instant_runner(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(task_runner.AGENT_STEPS, "research", [{"name": "only step", "duration": 0.0}])
+def real_executor(monkeypatch: pytest.MonkeyPatch, celery_eager) -> None:
+    """P-02: run routes enqueue to the real executor. Run it eagerly, on the
+    test database, with a fake LLM provider and an empty knowledge vault."""
+    monkeypatch.setattr(agent_tasks, "async_session", TestingSessionLocal)
+    monkeypatch.setattr(
+        executor_module, "build_default_providers", lambda *a, **k: {ProviderName.ANTHROPIC: _FakeProvider()}
+    )
+
+    async def _no_hits(*_a, **_k):
+        return []
+
+    async def _no_redis(self, **_k):
+        return None
+
+    monkeypatch.setattr(knowledge_context, "search_vault", _no_hits)
+    monkeypatch.setattr(CostTracker, "_persist_to_redis", _no_redis)
 
 
 def _client_factory(db: AsyncSession):
@@ -234,6 +278,8 @@ class TestRoles:
             assert (await c.post(f"/api/v1/agents/tasks/{task.id}/approve")).status_code == 200
             assert (await c.post(f"/api/v1/agents/tasks/{task.id}/regenerate")).status_code == 200
             assert (await c.post(f"/api/v1/agents/tasks/{task.id}/stop")).status_code == 200
+        # Creating, configuring and deleting agents is owner/admin only (D-7, P-02).
+        async with _client_factory(db)("admin") as c:
             created = await c.post(
                 "/api/v1/agents",
                 json={"name": "Custom", "description": "d", "system_prompt": "s", "task_types": []},
@@ -243,7 +289,7 @@ class TestRoles:
             renamed = await c.patch(f"/api/v1/agents/{new_id}", json={"name": "Renamed"})
             assert renamed.status_code == 200, renamed.text
             # A partial PATCH must not null out fields it did not send...
-            assert renamed.json()["model_id"] == "claude-sonnet-4-5-20250929"
+            assert renamed.json()["model_id"] == get_settings().DEFAULT_LLM_MODEL
             # ...and a settings change must not drop is_custom (else delete would refuse).
             tuned = await c.patch(f"/api/v1/agents/{new_id}", json={"monthly_budget": 50.0})
             assert tuned.status_code == 200, tuned.text
