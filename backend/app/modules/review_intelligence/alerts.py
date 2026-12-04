@@ -10,7 +10,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.review_intelligence.models import BookReview, ReviewAlert
+from app.modules.review_intelligence.models import BookReview, ReviewAlert, ReviewAlertRule
 from app.modules.review_intelligence.schemas import (
     AlertSeverity,
     AlertType,
@@ -374,23 +374,62 @@ async def check_competitor_surge(
     return None
 
 
+_CHECKS = {
+    AlertType.NEGATIVE_SPIKE: "check_negative_spike",
+    AlertType.VELOCITY_DROP: "check_velocity_drop",
+    AlertType.RATING_DECLINE: "check_rating_decline",
+    AlertType.COMPETITOR_SURGE: "check_competitor_surge",
+}
+
+
+async def active_rule_plan(db: AsyncSession, org_id: UUID, book_id: UUID) -> dict[AlertType, dict] | None:
+    """Which checks to run for *book_id*, with which thresholds, per the org's rules.
+
+    Returns None when the org has configured no rules at all (then every check
+    runs with ``DEFAULT_THRESHOLDS``, the behaviour before rules existed).
+    Otherwise only alert types with an ACTIVE rule for this book (or for all
+    books) run; a book-specific rule's config wins over an org-wide one.
+    """
+    stmt = select(ReviewAlertRule).where(and_(ReviewAlertRule.org_id == org_id, ReviewAlertRule.deleted_at.is_(None)))
+    rules = list((await db.execute(stmt)).scalars().all())
+    if not rules:
+        return None
+    plan: dict[AlertType, dict] = {}
+    # Org-wide first, so book-specific rules overwrite them.
+    for rule in sorted(rules, key=lambda r: r.book_id is not None):
+        if not rule.active or (rule.book_id is not None and rule.book_id != book_id):
+            continue
+        try:
+            alert_type = AlertType(rule.alert_type)
+        except ValueError:
+            continue
+        plan[alert_type] = {**DEFAULT_THRESHOLDS, **(rule.config or {})}
+    return plan
+
+
 async def run_all_checks(
     db: AsyncSession,
     org_id: UUID,
     book_id: UUID,
     thresholds: dict | None = None,
 ) -> list[ReviewAlert]:
-    """Run all alert checks for a book. Returns list of newly created alerts."""
-    alerts = []
+    """Run the alert checks for a book. Returns list of newly created alerts.
 
-    for check_fn in [
-        check_negative_spike,
-        check_velocity_drop,
-        check_rating_decline,
-        check_competitor_surge,
-    ]:
+    With explicit *thresholds* every check runs with them. Otherwise the
+    org's alert rules decide (see :func:`active_rule_plan`).
+    """
+    alerts = []
+    plan: dict[AlertType, dict | None]
+    if thresholds is not None:
+        plan = dict.fromkeys(_CHECKS, thresholds)
+    else:
+        rule_plan = await active_rule_plan(db, org_id, book_id)
+        plan = dict.fromkeys(_CHECKS) if rule_plan is None else dict(rule_plan)
+
+    for alert_type, check_thresholds in plan.items():
+        check_fn = globals()[_CHECKS[alert_type]]
         try:
-            alert = await check_fn(db, org_id, book_id, thresholds=thresholds)
+            alert = await check_fn(db, org_id, book_id, thresholds=check_thresholds)
             if alert:
                 alerts.append(alert)
         except (SQLAlchemyError, ValueError, TypeError) as e:

@@ -29,8 +29,10 @@
 # HOW TO DEPLOY:
 #   1. Complete all TODO items below (replace every placeholder).
 #   2. Export the four required environment variables (see "Secrets" section).
-#   3. Run:  terraform plan  -var-file=environments/production.tfvars
-#   4. Run:  terraform apply -var-file=environments/production.tfvars
+#   3. Run:  terraform init -reconfigure -backend-config=backends/production.s3.tfbackend
+#            (this environment's own state; never the other environment's)
+#   4. Run:  terraform plan  -var-file=environments/production.tfvars
+#   5. Run:  terraform apply -var-file=environments/production.tfvars
 # =============================================================================
 
 environment = "production"
@@ -233,3 +235,24 @@ certificate_arn = "arn:aws:acm:us-east-1:YOUR_AWS_ACCOUNT_ID:certificate/REPLACE
 # >>> TODO: Replace with your real SNS topic ARN <<<
 # Deployment will FAIL if this still contains "YOUR_AWS_ACCOUNT_ID".
 alarm_sns_topic_arn = "arn:aws:sns:us-east-1:YOUR_AWS_ACCOUNT_ID:selfpublisherforge-alarms"
+
+# =============================================================================
+# ECR and application settings (main.tf, app_secrets.tf)
+# =============================================================================
+# Production reads the repositories staging creates (same account, one registry
+# for both workflows). Set true if production moves to its own AWS account.
+create_ecr_repositories = false
+
+# Optional integration credentials to inject (names from
+# optional_app_secret_catalog in app_secrets.tf). Put each value with
+# `aws secretsmanager put-secret-value` BEFORE adding it here and deploying:
+# a referenced secret without a value stops the task from starting.
+# The required ones (Stripe, Anthropic, OpenAI, SendGrid, storage keys) are
+# always injected; see docs/deploy.md "Secrets".
+optional_app_secrets = []
+
+# Non-secret settings only (client ids, Stripe price ids). Never a secret.
+app_environment = {
+  # GOOGLE_CLIENT_ID      = ""
+  # STRIPE_PRICE_STARTER  = ""
+}

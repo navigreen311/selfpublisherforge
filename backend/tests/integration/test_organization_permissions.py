@@ -135,7 +135,7 @@ class TestUnauthenticatedAccess:
         """Unauthenticated user cannot remove members."""
         org = await _create_org(db)
         user_id = uuid.uuid4()
-        resp = await client.delete(f"{PREFIX}/{org.id}/members/{user_id}")
+        resp = await client.delete(f"/api/v1/team/members/{user_id}")
         assert resp.status_code == 401
 
 
@@ -233,7 +233,7 @@ class TestRoleBasedAccess:
         token = _make_token(viewer)
 
         resp = await client.delete(
-            f"{PREFIX}/{org.id}/members/{member.id}",
+            f"/api/v1/team/members/{member.id}",
             headers=_auth_headers(token),
         )
         assert resp.status_code == 403
@@ -279,7 +279,7 @@ class TestRoleBasedAccess:
         token = _make_token(owner)
 
         resp = await client.delete(
-            f"{PREFIX}/{org.id}/members/{member.id}",
+            f"/api/v1/team/members/{member.id}",
             headers=_auth_headers(token),
         )
         assert resp.status_code == 200

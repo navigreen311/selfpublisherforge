@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.events import emit_event
 from app.core.exceptions import AppException, NotFoundError
 from app.models.content import (
     Chapter,
@@ -585,8 +586,14 @@ async def get_chapter(db: AsyncSession, book_id: _uuid.UUID, chapter_id: _uuid.U
     return _chapter_to_schema(ch, book_id)
 
 
-async def create_chapter(db: AsyncSession, book_id: _uuid.UUID, data: ChapterCreate) -> ChapterContent:
-    """Create a new chapter for a book."""
+async def create_chapter(
+    db: AsyncSession, book_id: _uuid.UUID, data: ChapterCreate, *, org_id: _uuid.UUID | None = None
+) -> ChapterContent:
+    """Create a new chapter for a book.
+
+    With ``org_id`` (the router always passes it) a ``chapter.saved`` webhook
+    event is recorded in the same transaction.
+    """
     manuscript = await _get_or_create_manuscript(db, book_id)
     word_count = count_words(data.content)
 
@@ -602,7 +609,10 @@ async def create_chapter(db: AsyncSession, book_id: _uuid.UUID, data: ChapterCre
     await db.flush()
     await db.refresh(chapter)
 
-    return _chapter_to_schema(chapter, book_id)
+    saved = _chapter_to_schema(chapter, book_id)
+    if org_id is not None:
+        await emit_chapter_saved(db, org_id, saved, created=True)
+    return saved
 
 
 async def update_chapter(
@@ -611,8 +621,14 @@ async def update_chapter(
     chapter_id: _uuid.UUID,
     data: ChapterUpdate,
     user_id: _uuid.UUID | None = None,
+    *,
+    org_id: _uuid.UUID | None = None,
 ) -> ChapterContent:
-    """Update an existing chapter."""
+    """Update an existing chapter.
+
+    With ``org_id`` (the router always passes it) a ``chapter.saved`` webhook
+    event is recorded in the same transaction.
+    """
     manuscript = await _get_or_create_manuscript(db, book_id)
     result = await db.execute(
         select(Chapter).where(
@@ -659,7 +675,10 @@ async def update_chapter(
     await db.flush()
     await db.refresh(chapter)
 
-    return _chapter_to_schema(chapter, book_id)
+    saved = _chapter_to_schema(chapter, book_id)
+    if org_id is not None:
+        await emit_chapter_saved(db, org_id, saved, created=False)
+    return saved
 
 
 async def reorder_chapters(
@@ -1695,6 +1714,13 @@ async def create_book(db: AsyncSession, org_id: _uuid.UUID, data) -> dict:
         )
     )
     await db.flush()
+    # Webhook outbox (P-06): committed with the book, delivered by the worker.
+    await emit_event(
+        db,
+        org_id,
+        "book.created",
+        {"book_id": book.id, "project_id": project.id, "title": book.title, "format": data.format},
+    )
     return await get_book_entry(db, org_id, book.id)
 
 
@@ -2092,3 +2118,23 @@ async def writing_analytics(db: AsyncSession, org_id: _uuid.UUID, period: str = 
         "by_manuscript": by_manuscript,
         "session_log": sessions[:20],
     }
+
+
+async def emit_chapter_saved(db: AsyncSession, org_id: _uuid.UUID, chapter: ChapterContent, *, created: bool) -> None:
+    """Record a ``chapter.saved`` event in the webhook outbox (P-06).
+
+    Ids, title and word count only -- never the chapter text: the payload is
+    sent to customer endpoints.
+    """
+    await emit_event(
+        db,
+        org_id,
+        "chapter.saved",
+        {
+            "book_id": chapter.book_id,
+            "chapter_id": chapter.id,
+            "title": chapter.title,
+            "word_count": chapter.word_count,
+            "created": created,
+        },
+    )

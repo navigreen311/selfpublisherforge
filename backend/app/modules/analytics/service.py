@@ -32,7 +32,7 @@ from app.modules.analytics.models import (
     RoyaltyRecord,
 )
 from app.modules.analytics.report_builder import generate_report
-from app.modules.analytics.royalty_importer import import_royalties
+from app.modules.analytics.royalty_importer import RoyaltyImportError, import_royalties
 from app.modules.analytics.schemas import (
     AggregationPeriod,
     AnalyticsEventCreate,
@@ -201,8 +201,9 @@ async def import_royalty_data(
     db: AsyncSession,
     org_id: uuid.UUID,
     request: RoyaltyImportRequest,
+    actor_user_id: uuid.UUID | str | None = None,
 ) -> RoyaltyImportResponse:
-    """Import royalty data from a CSV file."""
+    """Import royalty data from a CSV file (the same path as /royalties/import)."""
     if not request.file_content:
         return RoyaltyImportResponse(
             import_batch_id=uuid.uuid4(),
@@ -212,7 +213,23 @@ async def import_royalty_data(
             platform=request.platform.value,
         )
 
-    return await import_royalties(db, org_id, request.platform, request.file_content)
+    try:
+        return await import_royalties(
+            db,
+            org_id,
+            request.platform,
+            request.file_content,
+            actor_user_id=actor_user_id,
+            file_name=request.file_name,
+        )
+    except RoyaltyImportError as exc:
+        return RoyaltyImportResponse(
+            import_batch_id=uuid.uuid4(),
+            records_imported=0,
+            records_skipped=0,
+            errors=[str(exc)],
+            platform=request.platform.value,
+        )
 
 
 # ---------- Portfolio ----------

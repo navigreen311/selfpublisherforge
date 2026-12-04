@@ -11,13 +11,21 @@ import {
   useReviews,
   useReviewInsights,
   useRefreshInsights,
-  useAlerts,
+  useInsightSummary,
   useAlertNotifications,
+  useAlertRules,
+  useCreateAlertRule,
+  useUpdateAlertRule,
+  useDeleteAlertRule,
+  useAcknowledgeAlert,
   useMarkReviewRead,
   useFlagReview,
-  useDeleteReviewAlert,
+  usePublishReviewToWidget,
 } from "@/modules/reviews/hooks";
-import type { ReviewListParams, SentimentLabel } from "@/modules/reviews/hooks";
+import type { ReviewListParams, SentimentLabel, TrendPeriod } from "@/modules/reviews/hooks";
+import { reviewApiErrorMessage } from "@/modules/reviews/errors";
+import { useBooks } from "@/modules/writing/hooks";
+import { ImportReviews } from "@/components/review-intelligence/ImportReviews";
 import { SentimentTrendChart } from "@/components/review-intelligence/SentimentTrendChart";
 import { RatingDistribution } from "@/components/review-intelligence/RatingDistribution";
 import { BookReviewCards } from "@/components/review-intelligence/BookReviewCards";
@@ -25,13 +33,7 @@ import { ReviewFeed } from "@/components/review-intelligence/ReviewFeed";
 import { ReviewInsights } from "@/components/review-intelligence/ReviewInsights";
 import { ReviewAcquisition } from "@/components/review-intelligence/ReviewAcquisition";
 import { ReviewAlertsTab } from "@/components/review-intelligence/ReviewAlertsTab";
-import {
-  Star,
-  TrendingUp,
-  TrendingDown,
-  ArrowUp,
-  ArrowDown,
-} from "lucide-react";
+import { Star, ArrowUp, ArrowDown } from "lucide-react";
 
 // ---------------------------------------------------------------------------
 // Tab definitions
@@ -119,8 +121,11 @@ export default function ReviewsPage() {
   const [feedCursor, setFeedCursor] = useState<string | undefined>(undefined);
 
   // Chart state
-  const [trendPeriod, setTrendPeriod] = useState("6m");
+  const [trendPeriod, setTrendPeriod] = useState<TrendPeriod>("6m");
   const [trendBookFilter, setTrendBookFilter] = useState("all");
+
+  // Acquisition tab: the book the tools act on
+  const [acquisitionBook, setAcquisitionBook] = useState<string | undefined>(undefined);
 
   // Build review list params from feed state
   const reviewListParams: ReviewListParams = {
@@ -143,41 +148,66 @@ export default function ReviewsPage() {
   const { data: reviewsData, isLoading: reviewsLoading } = useReviews(reviewListParams);
   const { data: insightsData, isLoading: insightsLoading } = useReviewInsights();
   const refreshInsights = useRefreshInsights();
-  const { data: alertsData, isLoading: alertsLoading } = useAlerts();
+  const insightSummary = useInsightSummary();
+  const { data: alertRules, isLoading: rulesLoading } = useAlertRules();
   const { data: alertNotifications } = useAlertNotifications();
+  const createRule = useCreateAlertRule();
+  const updateRule = useUpdateAlertRule();
+  const deleteRule = useDeleteAlertRule();
+  const acknowledgeAlert = useAcknowledgeAlert();
   const markReadMutation = useMarkReviewRead();
   const flagMutation = useFlagReview();
-  const deleteAlertMutation = useDeleteReviewAlert();
+  const publishMutation = usePublishReviewToWidget();
+  const { data: allBooks } = useBooks();
 
-  // ---- Stat values (safe defaults) ----
+  // Every book of the org (for import, filters, widgets, alert scope).
+  const books = (allBooks ?? []).map((b) => ({ book_id: b.id, title: b.title }));
+
+  // ---- Stat values. Null means "no data" and is shown as a dash, not 0. ----
   const total = stats?.total ?? 0;
-  const avgRating = stats?.avg_rating ?? 0;
+  const avgRating = stats?.avg_rating ?? null;
   const thisMonth = stats?.this_month ?? 0;
-  const thisMonthChangePct = stats?.this_month_change_pct ?? 0;
-  const sentimentScore = stats?.sentiment_score ?? 0;
+  const thisMonthChangePct = stats?.this_month_change_pct ?? null;
+  const sentimentScore = stats?.sentiment_score ?? null;
   const velocity = stats?.velocity ?? 0;
-  const genreAvgVelocity = stats?.genre_avg_velocity ?? 0;
   const needsAttention = stats?.needs_attention ?? 0;
   const bookCount = stats?.book_count ?? 0;
   const ratingDistribution = stats?.rating_distribution ?? {};
+  const ruleError =
+    createRule.error ?? updateRule.error ?? deleteRule.error ?? acknowledgeAlert.error;
+
+  function exportInsights() {
+    if (!insightsData) return;
+    const blob = new Blob([JSON.stringify(insightsData, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `review-insights-${insightsData.computed_at.slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   // ---- Render active tab content ----
   function renderTabContent() {
     switch (activeTab) {
       case "books":
         return (
-          <BookReviewCards
-            books={bookSummaries ?? []}
-            isLoading={booksLoading}
-            onViewReviews={(bookId) => {
-              setFeedBookFilter(bookId);
-              setActiveTab("feed");
-            }}
-            onRunAnalysis={() => {}}
-            onAcquisition={() => {
-              setActiveTab("acquisition");
-            }}
-          />
+          <div className="space-y-6">
+            <ImportReviews books={(allBooks ?? []).map((b) => ({ id: b.id, title: b.title }))} />
+            <BookReviewCards
+              books={bookSummaries ?? []}
+              isLoading={booksLoading}
+              onViewReviews={(bookId) => {
+                setFeedBookFilter(bookId);
+                setActiveTab("feed");
+              }}
+              onRunAnalysis={(bookId) => refreshInsights.mutate({ book_id: bookId })}
+              onAcquisition={(bookId) => {
+                setAcquisitionBook(bookId);
+                setActiveTab("acquisition");
+              }}
+            />
+          </div>
         );
 
       case "feed":
@@ -193,6 +223,8 @@ export default function ReviewsPage() {
             }}
             onMarkRead={(reviewId, read) => markReadMutation.mutate({ reviewId, read })}
             onFlag={(reviewId, flagged) => flagMutation.mutate({ reviewId, flagged })}
+            onToggleWidget={(reviewId, published) => publishMutation.mutate({ reviewId, published })}
+            books={books}
             bookFilter={feedBookFilter}
             onBookFilterChange={setFeedBookFilter}
             ratingFilter={feedRatingFilter}
@@ -211,24 +243,42 @@ export default function ReviewsPage() {
             insights={insightsData}
             isLoading={insightsLoading}
             onRefresh={() => refreshInsights.mutate({})}
-            onExport={() => {}}
+            onExport={exportInsights}
+            onSummarize={() => insightSummary.mutate({})}
+            summary={insightSummary.data?.summary ?? null}
+            summaryError={
+              insightSummary.isError
+                ? reviewApiErrorMessage(insightSummary.error, t("insights.summaryUnavailable"))
+                : null
+            }
+            isSummarizing={insightSummary.isPending}
             isRefreshing={refreshInsights.isPending}
           />
         );
 
       case "acquisition":
-        return <ReviewAcquisition />;
+        return (
+          <ReviewAcquisition
+            books={books}
+            bookId={acquisitionBook}
+            onBookChange={setAcquisitionBook}
+          />
+        );
 
       case "alerts":
         return (
           <ReviewAlertsTab
-            alerts={alertsData?.items ?? []}
+            rules={alertRules ?? []}
             notifications={alertNotifications ?? []}
-            onCreateAlert={() => {}}
-            onEditAlert={() => {}}
-            onDeleteAlert={(alertId) => deleteAlertMutation.mutate(alertId)}
-            onAcknowledge={() => {}}
-            isLoading={alertsLoading}
+            books={books}
+            onCreateRule={(alertType, bookId) =>
+              createRule.mutate({ alert_type: alertType, book_id: bookId })
+            }
+            onToggleRule={(id, active) => updateRule.mutate({ id, updates: { active } })}
+            onDeleteRule={(id) => deleteRule.mutate(id)}
+            onAcknowledge={(alertId) => acknowledgeAlert.mutate({ alertId })}
+            error={ruleError ? reviewApiErrorMessage(ruleError, t("alerts.error")) : null}
+            isLoading={rulesLoading}
           />
         );
 
@@ -274,9 +324,9 @@ export default function ReviewsPage() {
             {t("stats.avgRating")}
           </p>
           <p className="mt-1 text-2xl font-bold text-foreground">
-            {avgRating.toFixed(1)}
+            {avgRating === null ? "—" : avgRating.toFixed(1)}
           </p>
-          <div className="mt-0.5">{renderStars(avgRating)}</div>
+          {avgRating !== null && <div className="mt-0.5">{renderStars(avgRating)}</div>}
         </StatCard>
 
         {/* This Month */}
@@ -287,59 +337,58 @@ export default function ReviewsPage() {
           <p className="mt-1 text-2xl font-bold text-foreground">
             {thisMonth.toLocaleString()}
           </p>
-          <div className="mt-0.5 flex items-center gap-1 text-xs">
-            {thisMonthChangePct >= 0 ? (
-              <ArrowUp className="h-3 w-3 text-green-600" />
-            ) : (
-              <ArrowDown className="h-3 w-3 text-red-600" />
-            )}
-            <span
-              className={
-                thisMonthChangePct >= 0 ? "text-green-600" : "text-red-600"
-              }
-            >
-              {Math.abs(thisMonthChangePct).toFixed(1)}%
-            </span>
-            <span className="text-muted-foreground">
-              {t("stats.vsLastMonth", { pct: Math.abs(thisMonthChangePct).toFixed(1) })}
-            </span>
-          </div>
+          {thisMonthChangePct === null ? (
+            <p className="mt-0.5 text-xs text-muted-foreground">{t("stats.noLastMonth")}</p>
+          ) : (
+            <div className="mt-0.5 flex items-center gap-1 text-xs">
+              {thisMonthChangePct >= 0 ? (
+                <ArrowUp className="h-3 w-3 text-green-600" />
+              ) : (
+                <ArrowDown className="h-3 w-3 text-red-600" />
+              )}
+              <span className={thisMonthChangePct >= 0 ? "text-green-600" : "text-red-600"}>
+                {t("stats.vsLastMonth", { pct: Math.abs(thisMonthChangePct).toFixed(1) })}
+              </span>
+            </div>
+          )}
         </StatCard>
 
-        {/* Sentiment Score */}
+        {/* Sentiment Score (analysed reviews only) */}
         <StatCard isLoading={statsLoading}>
           <p className="text-sm font-medium text-muted-foreground">
             {t("stats.sentimentScore")}
           </p>
-          <p
-            className={cn(
-              "mt-1 text-2xl font-bold",
-              getSentimentColor(sentimentScore),
-            )}
-          >
-            {sentimentScore}
-          </p>
-          <div className="mt-0.5 flex items-center gap-1">
-            <div
-              className={cn(
-                "h-2 w-2 rounded-full",
-                sentimentScore >= 70
-                  ? "bg-green-500"
-                  : sentimentScore >= 40
-                    ? "bg-yellow-500"
-                    : "bg-red-500",
-              )}
-            />
-            <span
-              className={cn("text-xs font-medium", getSentimentColor(sentimentScore))}
-            >
-              {sentimentScore >= 70
-                ? t("stats.good")
-                : sentimentScore >= 40
-                  ? t("stats.fair")
-                  : t("stats.poor")}
-            </span>
-          </div>
+          {sentimentScore === null ? (
+            <>
+              <p className="mt-1 text-2xl font-bold text-muted-foreground">{"—"}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">{t("stats.notAnalysed")}</p>
+            </>
+          ) : (
+            <>
+              <p className={cn("mt-1 text-2xl font-bold", getSentimentColor(sentimentScore))}>
+                {sentimentScore}
+              </p>
+              <div className="mt-0.5 flex items-center gap-1">
+                <div
+                  className={cn(
+                    "h-2 w-2 rounded-full",
+                    sentimentScore >= 70
+                      ? "bg-green-500"
+                      : sentimentScore >= 40
+                        ? "bg-yellow-500"
+                        : "bg-red-500",
+                  )}
+                />
+                <span className={cn("text-xs font-medium", getSentimentColor(sentimentScore))}>
+                  {sentimentScore >= 70
+                    ? t("stats.good")
+                    : sentimentScore >= 40
+                      ? t("stats.fair")
+                      : t("stats.poor")}
+                </span>
+              </div>
+            </>
+          )}
         </StatCard>
 
         {/* Review Velocity */}
@@ -350,17 +399,9 @@ export default function ReviewsPage() {
           <p className="mt-1 text-2xl font-bold text-foreground">
             {velocity.toFixed(1)}
           </p>
-          <div className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
-            {velocity >= genreAvgVelocity ? (
-              <TrendingUp className="h-3 w-3 text-green-600" />
-            ) : (
-              <TrendingDown className="h-3 w-3 text-red-600" />
-            )}
-            <span>
-              {t("stats.perWeek")} &middot;{" "}
-              {t("stats.vsGenreAvg", { value: genreAvgVelocity.toFixed(1) })}
-            </span>
-          </div>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t("stats.perWeekLast4")}
+          </p>
         </StatCard>
 
         {/* Needs Attention */}
@@ -396,6 +437,7 @@ export default function ReviewsPage() {
           ) : (
             <SentimentTrendChart
               data={sentimentTrend?.data}
+              books={books}
               bookFilter={trendBookFilter}
               onBookFilterChange={setTrendBookFilter}
               period={trendPeriod}

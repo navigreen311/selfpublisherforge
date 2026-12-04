@@ -1,0 +1,14 @@
+{
+  "_fixture": "CONTRACT FIXTURE, NOT A RECORDING. The response shape app/modules/analytics/d2d_client.py assumes for GET {DEFAULT_BASE_URL}/books. Anonymised.",
+  "books": [
+    {
+      "id": "d2d-0001",
+      "title": "Keto Cookbook Secrets",
+      "isbn13": "9781234567891",
+      "authorName": "A. N. Author",
+      "format": "Ebook",
+      "status": "published",
+      "retailers": ["Apple Books", "Kobo", "Barnes & Noble"]
+    }
+  ]
+}

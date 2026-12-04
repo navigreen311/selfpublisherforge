@@ -1,28 +1,43 @@
-# FX-06 escalations
+# Escalation from P-06 (webhooks)
 
-FX-06 added one shared provider factory:
-`backend/app/modules/llm_orchestration/factory.py` (`build_default_providers`,
-`get_llm_service`, `generate_text`, and the 503 errors
-`LLMProviderNotConfiguredError` / `LLMGenerationFailedError` /
-`ImageGenerationNotConfiguredError`). These callers still build providers
-themselves. Each file is outside FX-06's allowed list, so none was changed.
+## `frontend/src/components/providers.tsx` does not load the new i18n namespaces
 
-## 1. Dictation refiner (named in the card, outside the allowed paths)
+**What:** The client-side `NextIntlClientProvider` in `src/components/providers.tsx`
+imports a fixed list of `messages/en/<namespace>.json` files. The namespaces P-00
+created for the platform-sprint pages (`webhooks`, `team`, `royalties`, `tax`,
+`forecast`, `pen-names`, `series`, `favorites`, `preferences`, `dictation`,
+`proof-orders`, `privacy`, `bulk-ops`) are listed in `src/i18n/config.ts` but not
+imported there, so `useTranslations("<namespace>")` in a client component finds no
+messages (`npm run build` logs `MISSING_MESSAGE: webhooks (en)` while prerendering,
+and the page would show raw key paths).
 
-- File: `backend/app/services/voiceforge/dictation_refiner.py` (lines ~122 and ~213).
-  The card's allowed path was `backend/app/modules/dictation/**`, but the refiner
-  is not in that module. `modules/dictation/service.py` only imports it.
-- Pattern: `LLMOrchestrator()` with no providers, so the Claude cleanup always
-  returns empty. The refiner then falls back to regex cleanup, so the user gets
-  regex-cleaned text, never an empty string. That is degraded, not silent-empty,
-  which makes it lower priority than the specialty services.
-- Fix to apply: replace `LLMOrchestrator()` with
-  `get_llm_service()` / `generate_text(..., task_type=TaskTypeEnum.QUICK_EDITS_GRAMMAR)`.
-  Decide whether "no key configured" should keep the regex fallback (probably yes
-  for dictation) and log it once.
-- Owner needed: whoever owns `app/services/voiceforge/**`.
+**Why it matters to every new-page package:** each of them hits the same gap.
+`providers.tsx` is a shared file none of us owns.
 
-## 2. `DEFAULT_LLM_MODEL` in config (FX-03 owns `app/config.py`)
+**Status:** resolved by coordinator PR #40, which registers all 14 new en
+namespaces in `providers.tsx`. P-06's page-local provider workaround has been
+removed; `/settings/webhooks` uses the global provider.
+
+**Suggested fix (owner: coordinator / P-24):** import every namespace in
+`supportedNamespaces` into `providers.tsx` (or build the map from `config.ts`).
+# P-01 escalation
+
+## `backend/app/models/user.py` — edited (needs coordinator acknowledgement)
+
+**What:** two columns added to `User`: `failed_login_count` (int, default 0)
+and `last_failed_login_at` (timestamptz, nullable). Nothing else in the file
+changed.
+
+**Why:** T-045 asks for failed logins to be recorded "on the user or a
+login_attempts table", and slot 027 is P-01's. The `users` table's model lives
+in `app/models/user.py`, not under `app/modules/users/**`. The alternative, a
+`login_attempts` model inside `app/modules/auth/`, would not be imported by the
+model barrel (`app/models/__init__.py`, which P-01 must not touch), so CI's
+`alembic check` would see a table the metadata does not know and fail.
+
+No other package's card lists `app/models/user.py`. P-08 (D-8) may later drop
+`users.preferences` from the same file; that is a different hunk and merges
+cleanly.
 
 - `app/config.py:48` `DEFAULT_LLM_MODEL = "claude-sonnet-4-5-20250929"` is a dated,
   previous-generation ID. Nothing in the orchestration router reads it. FX-06
@@ -85,3 +100,146 @@ are never missing entries). The beat entry only matters for an org that neither 
 after an outage — its ES index would stay behind until its next activity. Nothing is lost without it.
 
 **Not done here:** tasks/config.py is owned by P-00 / P-23.
+---
+
+# P-12 escalation — a beat entry for the `privacy.erase` sweep
+
+**File:** `backend/app/tasks/config.py` (P-00 created it; P-23 owns it in wave 3). Not on P-12's list.
+
+**What:** add to `PLATFORM_BEAT_ENTRIES`:
+
+```python
+"privacy-erase-sweep": (
+    "app.tasks.privacy",
+    {"task": "privacy.erase", "schedule": 60 * 60.0, "options": {"queue": "default"}},
+),
+```
+
+**Why:** an erasure request is queued with `eta` = the end of its 7-day grace
+period. A delayed Redis message can be lost: a broker restart without
+persistence, or a broker outage when the request was made (the route logs
+and keeps the request `scheduled`). `privacy.erase` called with **no
+arguments** already sweeps every due, still-scheduled request
+(`app/tasks/privacy.py`), and is idempotent, so an hourly beat entry
+guarantees a due erasure runs within an hour even if its own message never
+arrives. Without it, a lost message leaves the request `scheduled`
+indefinitely (visible on /settings/privacy, but not executed).
+
+**What P-12 did without it:** the per-request `eta` message, a re-queue when
+a message is delivered early, and the no-argument sweep, ready for the entry.
+
+---
+
+# P-08 escalation — Celery worker `include` for the deferred-delivery task
+
+**What:** add `"app.modules.notifications.tasks"` to the Celery worker's
+`include` list in `backend/app/tasks/__init__.py` (or import it from
+`app/tasks/notifications.py`), and optionally a route in
+`backend/app/tasks/config.py`:
+
+```python
+"notifications.deliver_deferred": {"queue": "email_queue", "routing_key": "email"},
+```
+
+**Why:** quiet hours (T-026) defer a non-urgent notification's live push and
+email with `deliver_deferred_task.apply_async(eta=<end of quiet hours>)`.
+The task is defined in `app/modules/notifications/tasks.py` (P-08's files) as
+`name="notifications.deliver_deferred"`. A worker registers a task only when it
+imports the defining module. Today that happens indirectly:
+`app.modules.notifications.service` imports the task module at import time, and
+`app.tasks.advertising` (in `include`) imports that service at module level.
+It works, but it hangs on an import in another package's file. An explicit
+`include` entry makes it independent of that. `tasks/__init__.py`,
+`tasks/config.py` and `tasks/notifications.py` are outside P-08's card, so this
+is left to the coordinator / P-23.
+
+Without a route the task goes to the default queue, which works.
+# P-20 escalations (infrastructure & provisioning)
+
+## 1. Makefile `tf-*` targets do not select a backend (Makefile is outside P-20's files)
+
+- File: `Makefile` lines ~164-174 (`tf-init`, `tf-plan`, `tf-apply`, `tf-destroy`).
+- Why: P-20 made the Terraform S3 backend partial (`backend "s3" {}` in
+  `infra/terraform/main.tf`); each environment's bucket/key/table is in
+  `infra/terraform/backends/<env>.s3.tfbackend`. `make tf-init` runs a bare
+  `terraform init`, which now prompts for the bucket (or fails
+  non-interactively), and `make tf-plan ENV=production` after
+  `make tf-init` for staging would plan production variables against
+  staging state.
+- Fix to apply:
+  ```make
+  tf-init: ## Initialize Terraform for one environment (usage: make tf-init ENV=staging)
+  	cd infra/terraform && terraform init -reconfigure -backend-config="backends/$(ENV).s3.tfbackend"
+  tf-plan: tf-init
+  tf-apply: tf-init
+  tf-destroy: tf-init
+  ```
+  (keep the existing plan/apply/destroy recipes; making them depend on
+  `tf-init` re-selects the right state every time).
+- docs/deploy.md tells operators to use the explicit commands until then.
+
+## 2. App changes the infrastructure would like (backend/app is outside P-20's files)
+
+- **Database URL from components.** ECS injects `DATABASE_URL` from the
+  `database-url` secret, which embeds the RDS password at apply time.
+  `infra/terraform/secrets.tf` schedules 30-day rotation of `db-password`;
+  if that rotation ever succeeds, `DATABASE_URL` keeps the old password and
+  every new task fails to connect. (Today the rotation cannot succeed: the
+  AWS single-user rotation Lambda needs a JSON secret and `db-password` is a
+  plain string.) The durable fix is app-side: build the URL from
+  `DB_HOST/DB_PORT/DB_NAME/DB_USERNAME/DB_PASSWORD` (the `db_secret_arns`
+  local already exists), URL-encoding the password. Owner: whoever owns
+  `app/config.py` / `app/database.py` and `migrations/env.py`.
+- **Storage credentials from the task role.** `config.py` refuses to start in
+  production unless `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` are real
+  values, and `storage/service.py`, `knowledge_vault/router.py` and
+  `tasks/publishing_ops.py` pass them to boto3 explicitly, which overrides
+  the ECS task role (`ecs_task` already grants S3 on the assets bucket).
+  P-20 therefore injects them as secrets (an IAM user's keys). Making the
+  keys optional and letting boto3 use the task role would remove a
+  long-lived credential.
+---
+
+# P-04 escalations
+
+## E-1 — users_router shadows the organization router (P-01's files)
+
+`main.py` mounts `users_router` (prefix `/api/v1`) before `organization_router`
+(prefix `/api/v1/orgs`). users_router declares `GET /orgs/{org_id}`,
+`GET /orgs/{org_id}/members` and `DELETE /orgs/{org_id}/members/{user_id}`
+(plus `POST /orgs/{org_id}/invite` and `PATCH /orgs/{org_id}/members/{user_id}/role`),
+so the organization router's copies of the first three were unreachable.
+
+What P-04 did within its own files: removed the three dead handlers from
+`organization/router.py`, and put the real member/role/invitation API at
+`/api/v1/team/*` (the team router, already mounted, no org id in the path).
+The `/orgs/{org_id}/invitations` family is not shadowed and is now real.
+
+What is left, in `users/**` (P-01, must not touch): the users_router member
+routes still run `UserService`, which has different semantics from the team API:
+
+* `DELETE /orgs/{org_id}/members/{user_id}` soft-deletes the user's account
+  (`deleted_at`), which ends their access but also destroys the account (the
+  email stays taken by the unique constraint), and leaves their sessions
+  unrevoked and API keys active. The team API detaches them into a personal
+  workspace and revokes sessions and keys.
+* `POST /orgs/{org_id}/invite` writes the legacy `invitations` table, which
+  has no token column (nothing can accept it) and sends no email.
+* no last-owner protection on role change.
+
+Ask: P-01 (or a follow-up) either deletes those users_router routes or makes
+them delegate to `app.modules.organization.service` (`remove_member`,
+`create_invitation`, `change_member_role`, `list_members`), and the frontend
+`src/modules/users/hooks.ts` member/invite hooks move to `/api/v1/team/*`.
+Then the legacy `invitations` table and `app.models.organization.Invitation`
+can be dropped.
+
+## E-2 — session revocation call writes a slightly misleading audit row
+
+`remove_member` and the accept-as-existing-user flow call
+`UserService.revoke_other_sessions(db, user_id, None)` as the card asks. That
+function records `session.revoked_others` with `actor_user_id = <the removed
+member>` and `org_id = get_current_org()`. P-04 additionally records its own
+`member.removed` / `member.left` row with the real actor, so nothing is lost,
+but P-01 may want an `actor_user_id` parameter on that function.
+No other file outside the card's list was touched.

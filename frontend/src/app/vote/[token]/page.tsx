@@ -1,126 +1,210 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { useAuthStore } from "@/lib/store";
+import { useEffect, useState } from "react";
+import { useParams } from "next/navigation";
+import { Loader2, CheckCircle2, ImageIcon } from "lucide-react";
+import { api } from "@/lib/api";
+import { useTranslations } from "@/hooks/use-translations";
+import type { CastVoteResponse, PublicABTest } from "@/modules/cover-design/types";
 
-export default function LoginPage() {
-  const router = useRouter();
-  const { setUser, setTokens } = useAuthStore();
-  const [email, setEmail] = useState("admin@selfpublisherforge.com");
-  const [password, setPassword] = useState("Admin123!");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [debug, setDebug] = useState("");
+/**
+ * Public cover A/B vote page (no login). The author shares /vote/{share_token};
+ * the page reads GET /api/v1/covers/vote/{token} and votes with
+ * POST /api/v1/covers/vote/{token}.
+ *
+ * One vote per browser: the backend counts one vote per voter fingerprint per
+ * test, and the page sends a random per-browser fingerprint kept in
+ * localStorage. It also remembers locally that this browser voted, so a
+ * returning visitor sees the thank-you state instead of the ballot.
+ */
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError("");
-    setDebug("Submitting...");
-    setLoading(true);
+const FINGERPRINT_KEY = "spf-vote-fingerprint";
+const votedKey = (token: string) => `spf-voted-${token}`;
 
-    try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-      setDebug(`Fetching ${apiUrl}/api/v1/auth/login ...`);
+function readStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
 
-      const res = await fetch(`${apiUrl}/api/v1/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+function writeStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Private mode / blocked storage: the backend's fingerprint rule still applies.
+  }
+}
+
+function browserFingerprint(): string {
+  const existing = readStorage(FINGERPRINT_KEY);
+  if (existing) return existing;
+  const fresh =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  writeStorage(FINGERPRINT_KEY, fresh);
+  return fresh;
+}
+
+type LoadState =
+  | { kind: "loading" }
+  | { kind: "not-found" }
+  | { kind: "error" }
+  | { kind: "ready"; test: PublicABTest };
+
+function errorStatus(err: unknown): number | undefined {
+  return (err as { response?: { status?: number } })?.response?.status;
+}
+
+export default function PublicVotePage() {
+  const params = useParams();
+  const token = (params?.token as string) ?? "";
+  const t = useTranslations("cover-design");
+
+  const [load, setLoad] = useState<LoadState>({ kind: "loading" });
+  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [voted, setVoted] = useState(false);
+  const [closed, setClosed] = useState(false);
+  const [results, setResults] = useState<Record<string, number> | null>(null);
+  const [voteError, setVoteError] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setVoted(readStorage(votedKey(token)) === "1");
+    api
+      .get<{ data: PublicABTest }>(`/api/v1/covers/vote/${encodeURIComponent(token)}`)
+      .then(({ data }) => {
+        if (cancelled) return;
+        setLoad({ kind: "ready", test: data.data });
+        if (data.data.status !== "active") setClosed(true);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLoad({ kind: errorStatus(err) === 404 ? "not-found" : "error" });
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
 
-      const data = await res.json();
-      setDebug(`Response: ${res.status} - keys: ${Object.keys(data).join(", ")}`);
-
-      if (!res.ok) {
-        setError(data?.error?.message || data?.detail || `Login failed (${res.status})`);
-        setLoading(false);
-        return;
-      }
-
-      const { tokens, user } = data;
-      setDebug(`Login OK! User: ${user?.email}, Token: ${tokens?.access_token?.slice(0, 20)}...`);
-      setTokens(tokens.access_token, tokens.refresh_token);
-      setUser(user);
-
-      // Small delay to let state persist before navigating
-      setTimeout(() => {
-        window.location.href = "/dashboard";
-      }, 500);
+  const vote = async (coverId: string) => {
+    setSubmitting(coverId);
+    setVoteError(false);
+    try {
+      const { data } = await api.post<{ data: CastVoteResponse }>(
+        `/api/v1/covers/vote/${encodeURIComponent(token)}`,
+        { cover_id: coverId, voter_fingerprint: browserFingerprint() }
+      );
+      writeStorage(votedKey(token), "1");
+      setVoted(true);
+      setResults(data.data.votes_by_cover);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(`Network error: ${msg}`);
-      setDebug(`Catch: ${msg}`);
-      setLoading(false);
+      const status = errorStatus(err);
+      if (status === 410) setClosed(true);
+      else if (status === 404) setLoad({ kind: "not-found" });
+      else setVoteError(true);
+    } finally {
+      setSubmitting(null);
     }
   };
 
+  if (load.kind === "loading") {
+    return (
+      <main className="min-h-screen flex items-center justify-center" aria-busy="true">
+        <Loader2 className="h-8 w-8 animate-spin" aria-label={t("vote.loading")} />
+      </main>
+    );
+  }
+
+  if (load.kind === "not-found" || load.kind === "error") {
+    return (
+      <main className="min-h-screen flex items-center justify-center px-4">
+        <div role="alert" className="text-center max-w-md">
+          <h1 className="text-xl font-semibold mb-2">
+            {load.kind === "not-found" ? t("vote.notFoundTitle") : t("vote.errorTitle")}
+          </h1>
+          <p className="text-muted-foreground">
+            {load.kind === "not-found" ? t("vote.notFoundBody") : t("vote.errorBody")}
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  const { test } = load;
+  const total = results ? Object.values(results).reduce((a, b) => a + b, 0) : 0;
+
   return (
-    <div style={{ maxWidth: 400, margin: "0 auto", padding: 24 }}>
-      <h1 style={{ fontSize: 24, fontWeight: "bold", marginBottom: 8 }}>Sign In</h1>
-      <p style={{ color: "#666", marginBottom: 24 }}>Sign in to your SelfPublisherForge account</p>
+    <main className="min-h-screen px-4 py-10">
+      <div className="max-w-4xl mx-auto space-y-6">
+        <header className="text-center space-y-2">
+          <h1 className="text-2xl font-bold">{test.name}</h1>
+          {!voted && !closed && <p className="text-muted-foreground">{t("vote.prompt")}</p>}
+        </header>
 
-      {error && (
-        <div style={{ background: "#fee", border: "1px solid #c00", padding: 12, borderRadius: 6, marginBottom: 16, color: "#c00" }}>
-          {error}
-        </div>
-      )}
+        {closed && (
+          <p role="status" className="text-center font-medium">
+            {t("vote.closed")}
+          </p>
+        )}
+        {voted && !closed && (
+          <p role="status" className="text-center font-medium flex items-center justify-center gap-2">
+            <CheckCircle2 className="h-5 w-5 text-green-600" aria-hidden="true" /> {t("vote.thanks")}
+          </p>
+        )}
+        {voteError && (
+          <p role="alert" className="text-center text-destructive">
+            {t("vote.voteFailed")}
+          </p>
+        )}
 
-      {debug && (
-        <div style={{ background: "#eef", border: "1px solid #00c", padding: 8, borderRadius: 6, marginBottom: 16, fontSize: 12, color: "#006" }}>
-          {debug}
-        </div>
-      )}
-
-      <form onSubmit={handleSubmit}>
-        <div style={{ marginBottom: 16 }}>
-          <label style={{ display: "block", marginBottom: 4, fontWeight: 500 }}>Email</label>
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-            style={{ width: "100%", padding: 8, border: "1px solid #ccc", borderRadius: 6, fontSize: 14 }}
-          />
-        </div>
-
-        <div style={{ marginBottom: 16 }}>
-          <label style={{ display: "block", marginBottom: 4, fontWeight: 500 }}>Password</label>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-            style={{ width: "100%", padding: 8, border: "1px solid #ccc", borderRadius: 6, fontSize: 14 }}
-          />
-        </div>
-
-        <button
-          type="submit"
-          disabled={loading}
-          style={{
-            width: "100%",
-            padding: 12,
-            background: loading ? "#999" : "#2563eb",
-            color: "white",
-            border: "none",
-            borderRadius: 6,
-            fontSize: 16,
-            fontWeight: 600,
-            cursor: loading ? "not-allowed" : "pointer",
-          }}
-        >
-          {loading ? "Signing in..." : "Sign In"}
-        </button>
-      </form>
-
-      <p style={{ marginTop: 16, textAlign: "center", color: "#666" }}>
-        Don&apos;t have an account?{" "}
-        <Link href="/register" style={{ color: "#2563eb" }}>
-          Create one
-        </Link>
-      </p>
-    </div>
+        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+          {test.covers.map((cover, index) => {
+            const count = results?.[cover.id];
+            return (
+              <li key={cover.id} className="border rounded-lg overflow-hidden">
+                <div className="aspect-[2/3] bg-muted flex items-center justify-center">
+                  {cover.image_url || cover.thumbnail_url ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={(cover.thumbnail_url || cover.image_url) as string}
+                      alt={t("vote.coverAlt", { index: index + 1, title: cover.title })}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImageIcon className="h-10 w-10 text-muted-foreground" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="p-4 space-y-2">
+                  <p className="font-medium">{t("vote.option", { index: index + 1 })}</p>
+                  {!voted && !closed && (
+                    <button
+                      type="button"
+                      onClick={() => vote(cover.id)}
+                      disabled={submitting !== null}
+                      className="w-full px-4 py-2 text-sm bg-primary text-primary-foreground rounded-lg disabled:opacity-50"
+                    >
+                      {submitting === cover.id ? t("vote.sending") : t("vote.voteFor", { index: index + 1 })}
+                    </button>
+                  )}
+                  {results && count !== undefined && (
+                    <p className="text-sm text-muted-foreground">
+                      {[
+                        t(count === 1 ? "vote.voteOne" : "vote.voteMany", { count }),
+                        total > 0 ? t("vote.percent", { percent: Math.round((count / total) * 100) }) : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                    </p>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </main>
   );
 }
