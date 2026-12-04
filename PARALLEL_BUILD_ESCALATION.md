@@ -82,6 +82,33 @@ the files are outside FX-07's list or the alert is real.
 | #6 | py/full-ssrf, **critical** | `backend/app/modules/knowledge_vault/importer.py:27` | `extract_from_url(url)` fetches any user-supplied URL with redirects on. | A package that owns `knowledge_vault/`. |
 | #12 | py/stack-trace-exposure, medium | `backend/app/modules/ai_writing/router.py:80` | Below the high bar; listed for completeness. | Owner of `ai_writing/`. |
 
+---
+
+# P-12 escalation — a beat entry for the `privacy.erase` sweep
+
+**File:** `backend/app/tasks/config.py` (P-00 created it; P-23 owns it in wave 3). Not on P-12's list.
+
+**What:** add to `PLATFORM_BEAT_ENTRIES`:
+
+```python
+"privacy-erase-sweep": (
+    "app.tasks.privacy",
+    {"task": "privacy.erase", "schedule": 60 * 60.0, "options": {"queue": "default"}},
+),
+```
+
+**Why:** an erasure request is queued with `eta` = the end of its 7-day grace
+period. A delayed Redis message can be lost: a broker restart without
+persistence, or a broker outage when the request was made (the route logs
+and keeps the request `scheduled`). `privacy.erase` called with **no
+arguments** already sweeps every due, still-scheduled request
+(`app/tasks/privacy.py`), and is idempotent, so an hourly beat entry
+guarantees a due erasure runs within an hour even if its own message never
+arrives. Without it, a lost message leaves the request `scheduled`
+indefinitely (visible on /settings/privacy, but not executed).
+
+**What P-12 did without it:** the per-request `eta` message, a re-queue when
+a message is delivered early, and the no-argument sweep, ready for the entry.
 
 ---
 
