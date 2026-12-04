@@ -3,6 +3,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { unwrapData } from "@/modules/specialty/api-envelope";
 import { extractApiError } from "@/hooks/use-api";
 import type {
   Comic,
@@ -72,7 +73,7 @@ export function useComics(
           ...filters,
         },
       });
-      return data;
+      return unwrapData(data);
     },
   });
 }
@@ -82,7 +83,7 @@ export function useComicStats() {
     queryKey: comicKeys.stats(),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/stats`);
-      return data;
+      return unwrapData(data);
     },
   });
 }
@@ -96,7 +97,7 @@ export function useComic(id: string) {
     queryKey: comicKeys.detail(id),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${id}`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!id,
   });
@@ -107,7 +108,7 @@ export function useCreateComic() {
   return useMutation<Comic, Error, CreateComicRequest>({
     mutationFn: async (payload) => {
       const { data } = await api.post(API_BASE, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: comicKeys.all });
@@ -124,7 +125,7 @@ export function useUpdateComic(id: string) {
   return useMutation<Comic, Error, UpdateComicRequest>({
     mutationFn: async (payload) => {
       const { data } = await api.patch(`${API_BASE}/${id}`, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: comicKeys.detail(id) });
@@ -161,7 +162,7 @@ export function useComicPages(comicId: string) {
     queryKey: comicKeys.pages(comicId),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${comicId}/pages`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!comicId,
   });
@@ -179,7 +180,7 @@ export function useCreatePage(comicId: string) {
         `${API_BASE}/${comicId}/pages`,
         payload,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: comicKeys.pages(comicId) });
@@ -203,7 +204,7 @@ export function useUpdatePage(comicId: string) {
         `${API_BASE}/${comicId}/pages/${pageId}`,
         payload,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: comicKeys.pages(comicId) });
@@ -235,30 +236,52 @@ export function useDeletePage(comicId: string) {
 // Panels
 // ---------------------------------------------------------------------------
 
-export function useComicPanels(pageId: string) {
+// Panels live under their page: `/comic-books/{comic_id}/pages/{page_id}/panels`
+// (the hooks used to call `/comic-books/panels/{page_id}`, which never existed).
+function panelsPath(comicId: string, pageId: string): string {
+  return `${API_BASE}/${comicId}/pages/${pageId}/panels`;
+}
+
+export function useComicPanels(comicId: string, pageId: string) {
   return useQuery<ComicPanel[]>({
     queryKey: comicKeys.panels(pageId),
     queryFn: async () => {
-      const { data } = await api.get(`${API_BASE}/panels/${pageId}`);
-      return data;
+      const { data } = await api.get(panelsPath(comicId, pageId));
+      return unwrapData(data);
     },
-    enabled: !!pageId,
+    enabled: !!comicId && !!pageId,
   });
 }
 
-export function useCreatePanel(pageId: string) {
+export function useCreatePanel(comicId: string, pageId: string) {
   const queryClient = useQueryClient();
   return useMutation<ComicPanel, Error, Partial<ComicPanel>>({
     mutationFn: async (payload) => {
-      const { data } = await api.post(
-        `${API_BASE}/panels/${pageId}`,
-        payload,
-      );
-      return data;
+      const { data } = await api.post(panelsPath(comicId, pageId), payload);
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: comicKeys.panels(pageId) });
       toast.success("Panel created");
+    },
+    onError: (error) => {
+      toast.error(extractApiError(error));
+    },
+  });
+}
+
+export function useGeneratePanelArt(comicId: string, pageId: string) {
+  const queryClient = useQueryClient();
+  return useMutation<ComicPanel, Error, { panelId: string; art_prompt?: string }>({
+    mutationFn: async ({ panelId, art_prompt }) => {
+      const { data } = await api.post(`${panelsPath(comicId, pageId)}/${panelId}/generate-art`, {
+        art_prompt,
+      });
+      return unwrapData(data);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: comicKeys.panels(pageId) });
+      toast.success("Panel art generated");
     },
     onError: (error) => {
       toast.error(extractApiError(error));
@@ -275,7 +298,7 @@ export function useComicCharacters(comicId: string) {
     queryKey: comicKeys.characters(comicId),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${comicId}/characters`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!comicId,
   });
@@ -302,7 +325,7 @@ export function useCreateCharacter(comicId: string) {
         `${API_BASE}/${comicId}/characters`,
         payload,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -328,7 +351,7 @@ export function useUpdateCharacter(comicId: string) {
         `${API_BASE}/${comicId}/characters/${characterId}`,
         payload,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -374,7 +397,7 @@ export function useComicScript(comicId: string) {
     queryKey: comicKeys.script(comicId),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${comicId}/script`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!comicId,
   });
@@ -388,7 +411,7 @@ export function useGenerateScript(comicId: string) {
         `${API_BASE}/${comicId}/generate-script`,
         payload,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: comicKeys.script(comicId) });
@@ -410,7 +433,7 @@ export function useLayoutTemplates() {
     queryKey: comicKeys.layouts(),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/layout-templates`);
-      return data;
+      return unwrapData(data);
     },
   });
 }
@@ -427,7 +450,7 @@ export function useApplyLayout(comicId: string) {
         `${API_BASE}/${comicId}/pages/${pageId}/apply-layout`,
         { template_id: templateId },
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: comicKeys.pages(comicId) });
@@ -456,7 +479,7 @@ export function useExportComic(comicId: string) {
         payload,
         { responseType: "blob" },
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: (blob) => {
       const url = window.URL.createObjectURL(blob);
@@ -478,7 +501,7 @@ export function usePreflight(comicId: string) {
   return useMutation<PreflightResult, Error>({
     mutationFn: async () => {
       const { data } = await api.post(`${API_BASE}/${comicId}/preflight`);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: comicKeys.detail(comicId) });

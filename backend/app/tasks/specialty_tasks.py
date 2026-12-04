@@ -47,6 +47,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.tenant import tenant_context
 from app.database import async_session
 from app.tasks import celery_app
 
@@ -86,6 +87,30 @@ def _publish_event(book_type: str, book_id: str, event_type: str, data: dict):
     r.close()
 
 
+async def _book_in_org(db, book_type: str, book_id: str, org_id: str) -> bool:
+    """True if *book_id* is a live *book_type* book of *org_id*."""
+    from app.modules.specialty.models.childrens import ChildrensBook
+    from app.modules.specialty.models.coloring import ColoringBook
+    from app.modules.specialty.models.comic import Comic
+    from app.modules.specialty.models.cookbook import Cookbook
+    from app.modules.specialty.models.puzzles import PuzzleBook
+
+    models: dict[str, Any] = {
+        "childrens": ChildrensBook,
+        "coloring": ColoringBook,
+        "puzzle": PuzzleBook,
+        "comic": Comic,
+        "cookbook": Cookbook,
+    }
+    model = models.get(book_type)
+    if model is None:
+        return False
+    row = (
+        await db.execute(select(model.id).where(model.id == UUID(str(book_id)), model.org_id == UUID(str(org_id))))
+    ).scalar_one_or_none()
+    return row is not None
+
+
 # ---------------------------------------------------------------------------
 # Task 1: Batch coloring page generation
 # ---------------------------------------------------------------------------
@@ -102,15 +127,14 @@ def generate_coloring_pages_batch(
     descriptions: list[str],
     variation_mode: bool = True,
     job_id: str | None = None,
+    *,
+    org_id: str,
 ):
     """Async batch generation for coloring books.
 
-    Steps per page:
-    1. Build coloring-specific prompt with variation injection
-    2. Generate line art via image generation service
-    3. Run full quality pipeline (7-step)
-    4. Update page record with QA results
-    5. Emit per-page progress event
+    Delegates to ``coloring.service.batch_generate`` -- the same code path as
+    the HTTP endpoint -- so pages get real stored art, a ``batch_jobs`` row
+    records the run, and nothing is written for a book outside *org_id*.
 
     Parameters
     ----------
@@ -121,7 +145,10 @@ def generate_coloring_pages_batch(
     variation_mode : bool
         When True, inject variation prompts to prevent composition repetition.
     job_id : str | None
-        Optional caller-supplied job ID; auto-generated if omitted.
+        Caller correlation id for progress events (the persisted job id is
+        returned by the service).
+    org_id : str
+        Organisation that owns the book; the task acts only within it.
     """
     effective_job_id = job_id or f"batch-{secrets.token_urlsafe(16)}"
     logger.info(
@@ -130,12 +157,15 @@ def generate_coloring_pages_batch(
         book_id,
         len(descriptions),
     )
-    _run_async(_generate_coloring_pages_async(self, book_id, descriptions, variation_mode, effective_job_id))
+    result = _run_async(
+        _generate_coloring_pages_async(self, book_id, descriptions, variation_mode, effective_job_id, org_id)
+    )
     logger.info(
         "Coloring batch generation completed (job=%s, book=%s)",
         effective_job_id,
         book_id,
     )
+    return result
 
 
 async def _generate_coloring_pages_async(
@@ -144,175 +174,61 @@ async def _generate_coloring_pages_async(
     descriptions: list[str],
     variation_mode: bool,
     job_id: str,
-):
+    org_id: str,
+) -> dict[str, Any]:
     """Async implementation of batch coloring page generation."""
-    from app.modules.specialty.coloring.quality_pipeline import run_full_pipeline, step_1_generate
-    from app.modules.specialty.models.coloring import ColoringBook, ColoringBookPage
+    from app.modules.specialty.coloring import service as coloring_service
 
-    async with async_session() as db:
-        try:
-            # Load book
-            book = (await db.execute(select(ColoringBook).where(ColoringBook.id == book_id))).scalar_one()
-
-            book_type = "coloring"
-            total_pages = len(descriptions)
-            completed = 0
-            failed = 0
-
-            _publish_event(
-                book_type,
-                book_id,
-                "batch_generation_started",
-                {"job_id": job_id, "total_pages": total_pages},
-            )
-
-            # Determine style parameters from book
-            line_style = book.line_style if hasattr(book, "line_style") else "clean_outlines"
-            complexity = book.complexity if hasattr(book, "complexity") else 50
-
-            complexity_desc = "simple, minimal detail"
-            if complexity > 70:
-                complexity_desc = "highly detailed, intricate patterns"
-            elif complexity > 40:
-                complexity_desc = "moderate detail, balanced complexity"
-
-            for idx, description in enumerate(descriptions):
-                page_index = idx + 1
-                try:
-                    _publish_event(
-                        book_type,
-                        book_id,
-                        "page_generation_progress",
-                        {
-                            "job_id": job_id,
-                            "page_index": page_index,
-                            "percent": 10,
-                            "stage": "generating",
-                        },
-                    )
-
-                    # Variation injection to prevent repetitive compositions
-                    enriched_prompt = f"{description}. Complexity: {complexity_desc}."
-                    if variation_mode and idx > 0:
-                        variation_suffix = f" Unique composition variant {idx + 1}, avoid duplicating previous layouts."
-                        enriched_prompt += variation_suffix
-
-                    # Step 1: Generate raw line art
-                    style_str = line_style.value if hasattr(line_style, "value") else str(line_style)
-                    raw_image = await step_1_generate(enriched_prompt, style_str)
-
-                    _publish_event(
-                        book_type,
-                        book_id,
-                        "page_generation_progress",
-                        {
-                            "job_id": job_id,
-                            "page_index": page_index,
-                            "percent": 50,
-                            "stage": "quality_pipeline",
-                        },
-                    )
-
-                    # Steps 2-7: Quality pipeline
-                    pipeline_result = await run_full_pipeline(raw_image)
-
-                    # Create or update page record
-                    page = ColoringBookPage(
-                        book_id=book_id,
-                        page_number=page_index,
-                        illustration_prompt=description,
-                        illustration_url=f"/generated/{book_id}/{page_index}.png",
-                        cleaned_url=f"/cleaned/{book_id}/{page_index}.png",
-                        illustration_model="line-art-v1",
-                        illustration_seed=str(secrets.randbelow(2**32)),
-                        quality_score=pipeline_result.report.score,
-                        closed_shapes_ok=pipeline_result.report.score >= 70,
-                        speck_free=pipeline_result.report.score >= 60,
-                        stroke_uniform=pipeline_result.report.score >= 65,
-                        ink_density_ok=pipeline_result.report.score >= 50,
-                        bg_pure_white=True,
-                    )
-                    db.add(page)
-                    await db.flush()
-
-                    completed += 1
-
-                    _publish_event(
-                        book_type,
-                        book_id,
-                        "page_generation_complete",
-                        {
-                            "job_id": job_id,
-                            "page_index": page_index,
-                            "qa_score": pipeline_result.report.score,
-                        },
-                    )
-
-                except Exception as page_err:
-                    failed += 1
-                    logger.error(
-                        "Failed to generate coloring page %d for book %s: %s",
-                        page_index,
-                        book_id,
-                        page_err,
-                        exc_info=True,
-                    )
-                    _publish_event(
-                        book_type,
-                        book_id,
-                        "page_generation_failed",
-                        {
-                            "job_id": job_id,
-                            "page_index": page_index,
-                            "error": str(page_err),
-                        },
-                    )
-
-            # Compute overall QA score from completed pages
-            pages_result = await db.execute(select(ColoringBookPage).where(ColoringBookPage.book_id == book_id))
-            all_pages = pages_result.scalars().all()
-            scores = [p.quality_score for p in all_pages if p.quality_score is not None]
-            overall_qa = sum(scores) / len(scores) if scores else 0.0
-
-            book.qa_score = overall_qa
-            await db.commit()
-
-            _publish_event(
-                book_type,
-                book_id,
-                "batch_generation_complete",
-                {
-                    "job_id": job_id,
-                    "completed": completed,
-                    "failed": failed,
-                    "overall_qa_score": round(overall_qa, 1),
-                },
-            )
-
-        except SoftTimeLimitExceeded:
-            await db.rollback()
-            logger.warning(
-                "generate_coloring_pages_batch hit soft time limit (job=%s, book=%s)",
-                job_id,
-                book_id,
-            )
-            raise
-        except Exception as e:
-            await db.rollback()
-            logger.error(
-                "Coloring batch generation failed (job=%s, book=%s): %s",
-                job_id,
-                book_id,
-                e,
-                exc_info=True,
-            )
-            _publish_event(
-                "coloring",
-                book_id,
-                "batch_generation_failed",
-                {"job_id": job_id, "error": str(e)},
-            )
-            raise task.retry(exc=e) from e
+    org = UUID(str(org_id))
+    with tenant_context(org):
+        async with async_session() as db:
+            try:
+                _publish_event(
+                    "coloring",
+                    book_id,
+                    "batch_generation_started",
+                    {"job_id": job_id, "total_pages": len(descriptions)},
+                )
+                result = await coloring_service.batch_generate(
+                    db, org, UUID(str(book_id)), descriptions, variation_mode=variation_mode
+                )
+                await db.commit()
+                _publish_event(
+                    "coloring",
+                    book_id,
+                    "batch_generation_complete",
+                    {
+                        "job_id": job_id,
+                        "batch_job_id": result["job_id"],
+                        "completed": result["completed_pages"],
+                        "failed": result["failed_pages"],
+                    },
+                )
+                return result
+            except SoftTimeLimitExceeded:
+                await db.rollback()
+                logger.warning(
+                    "generate_coloring_pages_batch hit soft time limit (job=%s, book=%s)",
+                    job_id,
+                    book_id,
+                )
+                raise
+            except Exception as e:
+                await db.rollback()
+                logger.error(
+                    "Coloring batch generation failed (job=%s, book=%s): %s",
+                    job_id,
+                    book_id,
+                    e,
+                    exc_info=True,
+                )
+                _publish_event(
+                    "coloring",
+                    book_id,
+                    "batch_generation_failed",
+                    {"job_id": job_id, "error": str(e)},
+                )
+                raise task.retry(exc=e) from e
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +273,8 @@ def export_book_task(
         book_id,
         format,
     )
-    result = _run_async(_export_book_async(self, book_type, book_id, format, org_id))
+    with tenant_context(UUID(str(org_id))):
+        result = _run_async(_export_book_async(self, book_type, book_id, format, org_id))
     logger.info(
         "Book export completed (type=%s, book=%s, format=%s)",
         book_type,
@@ -392,8 +309,8 @@ async def _export_book_async(
                 book = (
                     await db.execute(
                         select(ColoringBook).where(
-                            ColoringBook.id == book_id,
-                            ColoringBook.org_id == org_id,
+                            ColoringBook.id == UUID(str(book_id)),
+                            ColoringBook.org_id == UUID(str(org_id)),
                         )
                     )
                 ).scalar_one()
@@ -402,7 +319,7 @@ async def _export_book_async(
                     (
                         await db.execute(
                             select(ColoringBookPage)
-                            .where(ColoringBookPage.book_id == book_id)
+                            .where(ColoringBookPage.book_id == UUID(str(book_id)))
                             .order_by(ColoringBookPage.page_number.asc())
                         )
                     )
@@ -417,8 +334,8 @@ async def _export_book_async(
                 book = (
                     await db.execute(
                         select(PuzzleBook).where(
-                            PuzzleBook.id == book_id,
-                            PuzzleBook.org_id == org_id,
+                            PuzzleBook.id == UUID(str(book_id)),
+                            PuzzleBook.org_id == UUID(str(org_id)),
                         )
                     )
                 ).scalar_one()
@@ -426,7 +343,9 @@ async def _export_book_async(
                 puzzles = (
                     (
                         await db.execute(
-                            select(Puzzle).where(Puzzle.book_id == book_id).order_by(Puzzle.puzzle_number.asc())
+                            select(Puzzle)
+                            .where(Puzzle.book_id == UUID(str(book_id)))
+                            .order_by(Puzzle.puzzle_number.asc())
                         )
                     )
                     .scalars()
@@ -440,8 +359,8 @@ async def _export_book_async(
                 book = (
                     await db.execute(
                         select(ChildrensBook).where(
-                            ChildrensBook.id == book_id,
-                            ChildrensBook.org_id == org_id,
+                            ChildrensBook.id == UUID(str(book_id)),
+                            ChildrensBook.org_id == UUID(str(org_id)),
                         )
                     )
                 ).scalar_one()
@@ -537,7 +456,7 @@ async def _export_book_async(
     soft_time_limit=900,
     time_limit=1200,
 )
-def run_batch_quality_check(self, book_type: str, book_id: str):
+def run_batch_quality_check(self, book_type: str, book_id: str, *, org_id: str):
     """Async quality check across all pages of a specialty book.
 
     Runs the full quality pipeline on every page, aggregates scores,
@@ -549,13 +468,17 @@ def run_batch_quality_check(self, book_type: str, book_id: str):
         ``"coloring"`` | ``"puzzle"`` | ``"childrens"``.
     book_id : str
         Book UUID.
+    org_id : str
+        Organisation that owns the book; lookups are filtered by it and the
+        task runs inside ``tenant_context(org_id)``.
     """
     logger.info(
         "Starting batch quality check (type=%s, book=%s)",
         book_type,
         book_id,
     )
-    _run_async(_run_batch_quality_check_async(self, book_type, book_id))
+    with tenant_context(UUID(str(org_id))):
+        _run_async(_run_batch_quality_check_async(self, book_type, book_id, org_id))
     logger.info(
         "Batch quality check completed (type=%s, book=%s)",
         book_type,
@@ -563,7 +486,7 @@ def run_batch_quality_check(self, book_type: str, book_id: str):
     )
 
 
-async def _run_batch_quality_check_async(task, book_type: str, book_id: str):
+async def _run_batch_quality_check_async(task, book_type: str, book_id: str, org_id: str):
     """Async implementation of batch quality check."""
     from app.modules.specialty.coloring.quality_pipeline import run_full_pipeline
 
@@ -576,13 +499,19 @@ async def _run_batch_quality_check_async(task, book_type: str, book_id: str):
             if book_type == "coloring":
                 from app.modules.specialty.models.coloring import ColoringBook, ColoringBookPage
 
-                book = (await db.execute(select(ColoringBook).where(ColoringBook.id == book_id))).scalar_one()
+                book = (
+                    await db.execute(
+                        select(ColoringBook).where(
+                            ColoringBook.id == UUID(str(book_id)), ColoringBook.org_id == UUID(str(org_id))
+                        )
+                    )
+                ).scalar_one()
 
                 pages = (
                     (
                         await db.execute(
                             select(ColoringBookPage)
-                            .where(ColoringBookPage.book_id == book_id)
+                            .where(ColoringBookPage.book_id == UUID(str(book_id)))
                             .order_by(ColoringBookPage.page_number.asc())
                         )
                     )
@@ -597,7 +526,7 @@ async def _run_batch_quality_check_async(task, book_type: str, book_id: str):
 
                         image_url = page.cleaned_url or page.illustration_url or ""
                         image_data = (
-                            await _fetch_specialty_asset(book.org_id, "coloring", UUID(book_id), page.id)
+                            await _fetch_specialty_asset(db, book.org_id, "coloring", UUID(book_id), page.id)
                             if image_url
                             else b""
                         )
@@ -629,12 +558,20 @@ async def _run_batch_quality_check_async(task, book_type: str, book_id: str):
             elif book_type == "puzzle":
                 from app.modules.specialty.models.puzzles import Puzzle, PuzzleBook
 
-                book = (await db.execute(select(PuzzleBook).where(PuzzleBook.id == book_id))).scalar_one()
+                book = (
+                    await db.execute(
+                        select(PuzzleBook).where(
+                            PuzzleBook.id == UUID(str(book_id)), PuzzleBook.org_id == UUID(str(org_id))
+                        )
+                    )
+                ).scalar_one()
 
                 puzzles = (
                     (
                         await db.execute(
-                            select(Puzzle).where(Puzzle.book_id == book_id).order_by(Puzzle.puzzle_number.asc())
+                            select(Puzzle)
+                            .where(Puzzle.book_id == UUID(str(book_id)))
+                            .order_by(Puzzle.puzzle_number.asc())
                         )
                     )
                     .scalars()
@@ -723,6 +660,8 @@ def generate_puzzle_batch(
     self,
     book_id: str,
     puzzle_configs: list[dict[str, Any]],
+    *,
+    org_id: str,
 ):
     """Batch puzzle generation with solution verification.
 
@@ -749,7 +688,8 @@ def generate_puzzle_batch(
         book_id,
         len(puzzle_configs),
     )
-    _run_async(_generate_puzzle_batch_async(self, book_id, puzzle_configs))
+    with tenant_context(UUID(str(org_id))):
+        _run_async(_generate_puzzle_batch_async(self, book_id, puzzle_configs, org_id))
     logger.info(
         "Puzzle batch generation completed (book=%s)",
         book_id,
@@ -760,13 +700,20 @@ async def _generate_puzzle_batch_async(
     task,
     book_id: str,
     puzzle_configs: list[dict[str, Any]],
+    org_id: str,
 ):
     """Async implementation of batch puzzle generation."""
     from app.modules.specialty.models.puzzles import Puzzle, PuzzleBook
 
     async with async_session() as db:
         try:
-            (await db.execute(select(PuzzleBook).where(PuzzleBook.id == book_id))).scalar_one()
+            (
+                await db.execute(
+                    select(PuzzleBook).where(
+                        PuzzleBook.id == UUID(str(book_id)), PuzzleBook.org_id == UUID(str(org_id))
+                    )
+                )
+            ).scalar_one()
 
             total = len(puzzle_configs)
             completed = 0
@@ -915,7 +862,7 @@ async def _generate_puzzle_batch_async(
     soft_time_limit=3300,
     time_limit=3600,
 )
-def process_batch_factory_job(self, job_id: str):
+def process_batch_factory_job(self, job_id: str, *, org_id: str):
     """Multi-volume batch factory processing with budget guardrails.
 
     Orchestrates the ``batch_factory.process_batch`` workflow asynchronously,
@@ -925,13 +872,16 @@ def process_batch_factory_job(self, job_id: str):
     ----------
     job_id : str
         Batch job UUID (from ``batch_jobs`` table).
+    org_id : str
+        Organisation that owns the job; every lookup is filtered by it.
     """
     logger.info("Starting batch factory processing (job=%s)", job_id)
-    _run_async(_process_batch_factory_async(self, job_id))
+    with tenant_context(UUID(str(org_id))):
+        _run_async(_process_batch_factory_async(self, job_id, org_id))
     logger.info("Batch factory processing completed (job=%s)", job_id)
 
 
-async def _process_batch_factory_async(task, job_id: str):
+async def _process_batch_factory_async(task, job_id: str, org_id: str):
     """Async implementation of batch factory processing."""
     from app.modules.specialty.models.enums import BatchStatus
     from app.modules.specialty.models.shared import BatchJob
@@ -939,7 +889,11 @@ async def _process_batch_factory_async(task, job_id: str):
     async with async_session() as db:
         try:
             # Load job
-            job = (await db.execute(select(BatchJob).where(BatchJob.id == job_id))).scalar_one()
+            job = (
+                await db.execute(
+                    select(BatchJob).where(BatchJob.id == UUID(str(job_id)), BatchJob.org_id == UUID(str(org_id)))
+                )
+            ).scalar_one()
 
             if job.status in (BatchStatus.completed, BatchStatus.cancelled):
                 logger.info(
@@ -985,7 +939,11 @@ async def _process_batch_factory_async(task, job_id: str):
                     return
 
                 # Check for cancellation (re-read from DB)
-                refreshed = (await db.execute(select(BatchJob).where(BatchJob.id == job_id))).scalar_one_or_none()
+                refreshed = (
+                    await db.execute(
+                        select(BatchJob).where(BatchJob.id == UUID(str(job_id)), BatchJob.org_id == UUID(str(org_id)))
+                    )
+                ).scalar_one_or_none()
                 if refreshed and refreshed.status == BatchStatus.cancelled:
                     logger.info("Batch job %s was cancelled.", job_id)
                     return
@@ -1053,7 +1011,13 @@ async def _process_batch_factory_async(task, job_id: str):
             # Mark job as failed in a fresh transaction
             try:
                 async with async_session() as db2:
-                    fail_job = (await db2.execute(select(BatchJob).where(BatchJob.id == job_id))).scalar_one_or_none()
+                    fail_job = (
+                        await db2.execute(
+                            select(BatchJob).where(
+                                BatchJob.id == UUID(str(job_id)), BatchJob.org_id == UUID(str(org_id))
+                            )
+                        )
+                    ).scalar_one_or_none()
                     if fail_job:
                         fail_job.status = BatchStatus.failed
                         await db2.commit()
@@ -1082,6 +1046,8 @@ def generate_accessibility_variant(
     book_type: str,
     book_id: str,
     variant_type: str,
+    *,
+    org_id: str,
 ):
     """Async accessible edition creation.
 
@@ -1105,7 +1071,8 @@ def generate_accessibility_variant(
         book_id,
         variant_type,
     )
-    _run_async(_generate_accessibility_variant_async(self, book_type, book_id, variant_type))
+    with tenant_context(UUID(str(org_id))):
+        _run_async(_generate_accessibility_variant_async(self, book_type, book_id, variant_type, org_id))
     logger.info(
         "Accessibility variant completed (type=%s, book=%s, variant=%s)",
         book_type,
@@ -1119,12 +1086,18 @@ async def _generate_accessibility_variant_async(
     book_type: str,
     book_id: str,
     variant_type: str,
+    org_id: str,
 ):
     """Async implementation of accessible edition creation."""
     from app.modules.specialty.models.shared import AccessibilityVariant
 
     async with async_session() as db:
         try:
+            # accessibility_variants has no org column: the source book must
+            # belong to the org, or no variant is recorded.
+            if not await _book_in_org(db, book_type, book_id, org_id):
+                raise LookupError(f"{book_type} book {book_id} not found in org {org_id}")
+
             # Variant settings per type
             variant_settings = {
                 "dyslexia_friendly": {

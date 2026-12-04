@@ -123,13 +123,26 @@ export interface CookbookInstructionStep {
 }
 
 export interface CookbookNutritionInfo {
-  calories: number;
-  fat: number;
-  protein: number;
-  carbs: number;
+  calories?: number | null;
+  // Hand-entered values use the short keys; the server's estimate uses the
+  // unit-suffixed ones (protein_g, sodium_mg, ...).
+  fat?: number;
+  protein?: number;
+  carbs?: number;
   fiber?: number;
   sodium?: number;
   sugar?: number;
+  fat_g?: number | null;
+  protein_g?: number | null;
+  carbs_g?: number | null;
+  fiber_g?: number | null;
+  sodium_mg?: number | null;
+  sugar_g?: number | null;
+  /** True when the figures are the server's estimate from its reference table. */
+  estimate?: boolean;
+  disclaimer?: string;
+  unmatched_ingredients?: string[];
+  coverage?: number;
 }
 
 export interface CookbookRecipe {

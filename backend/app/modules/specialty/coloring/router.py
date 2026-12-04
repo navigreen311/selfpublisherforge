@@ -320,32 +320,7 @@ async def detect_page_regions(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    from app.modules.specialty.coloring.simulation import detect_regions
-
-    # Verify ownership and page existence
-    await service.get_coloring_book(db, current_user["org_id"], book_id)
-    from sqlalchemy import select as sa_select
-
-    from app.modules.specialty.models.coloring import ColoringBookPage
-
-    stmt = sa_select(ColoringBookPage).where(
-        ColoringBookPage.id == page_id,
-        ColoringBookPage.book_id == book_id,
-    )
-    result = await db.execute(stmt)
-    page = result.scalar_one_or_none()
-    if page is None:
-        from app.core.exceptions import AppException
-
-        raise AppException(
-            status_code=404,
-            code="PAGE_NOT_FOUND",
-            message=f"Page {page_id} not found in book {book_id}",
-        )
-
-    # Fetch image data for region detection
-    image_data = b""  # In production: fetch from storage
-    regions = detect_regions(image_data)
+    regions = await service.detect_page_regions(db, current_user["org_id"], book_id, page_id)
     return SuccessResponse(data=regions)
 
 
@@ -389,9 +364,10 @@ async def batch_generate(
 async def get_batch_status(
     book_id: UUID,
     job_id: str,
+    db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    result = await service.get_batch_status(current_user["org_id"], book_id, job_id)
+    result = await service.get_batch_status(db, current_user["org_id"], book_id, job_id)
     return SuccessResponse(data=result)
 
 

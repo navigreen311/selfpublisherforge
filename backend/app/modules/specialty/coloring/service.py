@@ -6,12 +6,14 @@ quality dashboard, series planning, volume generation, export, and preflight.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import secrets
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
+from uuid import uuid4 as _uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,15 +26,10 @@ from app.modules.specialty.coloring.quality_pipeline import (
 from app.modules.specialty.coloring.simulation import (
     simulate_coloring,
 )
+from app.modules.specialty.coloring.vectorize import trace_to_svg
+from app.modules.specialty.shared import asset_store
 
 logger = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------------------
-# In-memory job tracking (replace with Redis/DB in production)
-# ---------------------------------------------------------------------------
-
-_batch_jobs: dict[str, dict[str, Any]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -44,22 +41,18 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _build_specialty_storage_path(
-    org_id: UUID,
-    book_type: str,
-    book_id: UUID,
-    page_id: UUID,
-    ext: str = "png",
-) -> str:
-    """Build a deterministic API-routable storage path for specialty assets.
+MAX_BATCH_PAGES = 50
 
-    Pattern: ``/api/v1/storage/specialty/<book_type>/<book_id>/<page_id>.<ext>``
-    The org_id is kept in the path for future multi-tenant storage partitioning.
-    """
-    return f"/api/v1/storage/specialty/{book_type}/{book_id}/{page_id}.{ext}"
+_CONTENT_TYPES = {"png": "image/png", "svg": "image/svg+xml"}
+
+
+def _asset_path(book_type: str, book_id: UUID, page_id: UUID, ext: str) -> str:
+    """Logical storage path of a page asset: ``<book_type>/<book_id>/<page_id>.<ext>``."""
+    return f"{book_type}/{book_id}/{page_id}.{ext}"
 
 
 async def _store_specialty_asset(
+    db: AsyncSession,
     org_id: UUID,
     book_type: str,
     book_id: UUID,
@@ -67,106 +60,67 @@ async def _store_specialty_asset(
     data: bytes,
     ext: str = "png",
 ) -> str:
-    """Store a specialty asset and return its URL path.
+    """Store a page asset through the storage layer and return its durable URL.
 
-    In production this would upload ``data`` to S3 under a key derived from
-    the org/book/page hierarchy.  For now it persists the bytes via the
-    storage service pattern and returns the canonical API URL.
-
-    Parameters
-    ----------
-    org_id:
-        Organisation that owns the asset.
-    book_type:
-        Specialty book type identifier (e.g. ``"coloring"``).
-    book_id:
-        Parent book UUID.
-    page_id:
-        Page UUID within the book.
-    data:
-        Raw file bytes (PNG, SVG, etc.).
-    ext:
-        File extension without the dot (default ``"png"``).
-
-    Returns
-    -------
-    str
-        The canonical URL path for the stored asset.
+    ``ext`` may carry a variant (``"cleaned.png"``, ``"svg"``); the content
+    type follows the final extension. Raises 503 when storage is not
+    configured or the write fails -- no URL is returned for unsaved bytes.
     """
-    url_path = _build_specialty_storage_path(org_id, book_type, book_id, page_id, ext)
-
-    # In production: upload to S3 using the StorageService pattern, e.g.
-    #   s3_key = f"orgs/{org_id}/specialty/{book_type}/{book_id}/{page_id}.{ext}"
-    #   s3_client.put_object(Bucket=bucket, Key=s3_key, Body=data)
-    # For now we log the storage operation so callers get a proper URL back.
-    logger.info(
-        "Stored specialty asset: org=%s book_type=%s book=%s page=%s ext=%s size=%d -> %s",
+    content_type = _CONTENT_TYPES.get(ext.rsplit(".", 1)[-1], "application/octet-stream")
+    stored = await asset_store.store_bytes(
+        db,
         org_id,
-        book_type,
-        book_id,
-        page_id,
-        ext,
-        len(data),
-        url_path,
+        _asset_path(book_type, book_id, page_id, ext),
+        data,
+        content_type=content_type,
+        metadata={"book_type": book_type, "book_id": str(book_id), "page_id": str(page_id), "variant": ext},
     )
-
-    return url_path
+    return stored.url
 
 
 async def _fetch_specialty_asset(
+    db: AsyncSession,
     org_id: UUID,
     book_type: str,
     book_id: UUID,
     page_id: UUID,
     ext: str = "png",
 ) -> bytes:
-    """Fetch specialty asset bytes from storage.
-
-    In production this would download from S3.  Returns empty bytes when the
-    asset does not exist yet (callers should handle gracefully).
-    """
-    url_path = _build_specialty_storage_path(org_id, book_type, book_id, page_id, ext)
-
-    # In production: download from S3
-    #   s3_key = f"orgs/{org_id}/specialty/{book_type}/{book_id}/{page_id}.{ext}"
-    #   response = s3_client.get_object(Bucket=bucket, Key=s3_key)
-    #   return response["Body"].read()
-    logger.info("Fetching specialty asset: %s", url_path)
-    return b""
+    """Read a page asset back from storage; ``b""`` when none has been stored."""
+    data = await asset_store.fetch_bytes(db, org_id, _asset_path(book_type, book_id, page_id, ext))
+    return data or b""
 
 
 async def _raster_to_svg(image_data: bytes, page_id: UUID) -> bytes:
-    """Convert raster image bytes to SVG via tracing.
+    """Trace raster line art into an SVG of filled boundary paths.
 
-    In production this would invoke a raster-to-vector service such as
-    ``potrace`` or ``vtracer``.  The stub returns a minimal valid SVG
-    placeholder so downstream code always receives well-formed SVG bytes.
-
-    Parameters
-    ----------
-    image_data:
-        PNG image bytes to vectorize.
-    page_id:
-        Page identifier (used in SVG metadata).
-
-    Returns
-    -------
-    bytes
-        SVG document bytes.
+    See ``coloring/vectorize.py``. Raises a 422 when the bytes are not an
+    image or hold no line art, instead of returning an empty SVG.
     """
-    # In production: call potrace/vtracer, e.g.:
-    #   result = subprocess.run(["potrace", "--svg", ...], input=image_data, capture_output=True)
-    #   return result.stdout
-    logger.info("Vectorizing page %s (%d bytes of raster input)", page_id, len(image_data))
-    svg_placeholder = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2550 3300">\n'
-        f"  <!-- Vectorized from page {page_id} -->\n"
-        "  <!-- In production: potrace/vtracer traced paths go here -->\n"
-        '  <rect width="100%" height="100%" fill="white"/>\n'
-        "</svg>\n"
+    try:
+        result = await asyncio.to_thread(trace_to_svg, image_data, title=f"Coloring page {page_id}")
+    except ValueError as exc:
+        raise AppException(status_code=422, code="VECTORIZE_FAILED", message=f"Cannot vectorize page: {exc}.") from exc
+    logger.info(
+        "Vectorized page %s: %d paths traced at %dx%d",
+        page_id,
+        result.path_count,
+        result.traced_width,
+        result.traced_height,
     )
-    return svg_placeholder.encode("utf-8")
+    return result.svg
+
+
+def _to_png(image_data: bytes) -> bytes:
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(image_data)) as img:
+        converted = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+        buf = io.BytesIO()
+        converted.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def _book_to_dict(row: Any) -> dict[str, Any]:
@@ -452,6 +406,7 @@ async def generate_line_art(
 
     # Store the raw generated image and the cleaned pipeline output
     illustration_url = await _store_specialty_asset(
+        db,
         org_id,
         "coloring",
         book_id,
@@ -460,6 +415,7 @@ async def generate_line_art(
         ext="png",
     )
     cleaned_url = await _store_specialty_asset(
+        db,
         org_id,
         "coloring",
         book_id,
@@ -522,11 +478,17 @@ async def upload_page_art(
             message=f"Page {page_id} not found",
         )
 
+    # The bytes decide what the upload is, not its name; store everything as PNG.
+    content_type, _w, _h = asset_store.validate_image(image_data)
+    if content_type != "image/png":
+        image_data = _to_png(image_data)
+
     # Run quality pipeline on uploaded art
     pipeline_result = await run_full_pipeline(image_data)
 
     # Store the uploaded image and cleaned pipeline output
     illustration_url = await _store_specialty_asset(
+        db,
         org_id,
         "coloring",
         book_id,
@@ -535,6 +497,7 @@ async def upload_page_art(
         ext="png",
     )
     cleaned_url = await _store_specialty_asset(
+        db,
         org_id,
         "coloring",
         book_id,
@@ -591,7 +554,7 @@ async def clean_lines(
         )
 
     # Fetch the existing illustration from storage
-    image_data = await _fetch_specialty_asset(org_id, "coloring", book_id, page_id, ext="png")
+    image_data = await _fetch_specialty_asset(db, org_id, "coloring", book_id, page_id, ext="png")
     if not image_data:
         raise AppException(
             status_code=400,
@@ -603,6 +566,7 @@ async def clean_lines(
 
     # Store cleaned output
     cleaned_url = await _store_specialty_asset(
+        db,
         org_id,
         "coloring",
         book_id,
@@ -661,16 +625,23 @@ async def vectorize_page(
         )
 
     # Fetch the cleaned raster image for vectorization
-    image_data = await _fetch_specialty_asset(org_id, "coloring", book_id, page_id, ext="cleaned.png")
+    image_data = await _fetch_specialty_asset(db, org_id, "coloring", book_id, page_id, ext="cleaned.png")
     if not image_data:
         # Fall back to the raw illustration
-        image_data = await _fetch_specialty_asset(org_id, "coloring", book_id, page_id, ext="png")
+        image_data = await _fetch_specialty_asset(db, org_id, "coloring", book_id, page_id, ext="png")
+    if not image_data:
+        raise AppException(
+            status_code=400,
+            code="NO_IMAGE_DATA",
+            message=f"No illustration found for page {page_id}. Generate or upload art first.",
+        )
 
-    # Convert raster to SVG via tracing stub
+    # Trace the raster line art into SVG paths
     svg_data = await _raster_to_svg(image_data, page_id)
 
     # Store the SVG output
     vectorized_url = await _store_specialty_asset(
+        db,
         org_id,
         "coloring",
         book_id,
@@ -715,9 +686,9 @@ async def quality_check_page(
         )
 
     # Fetch the page image from storage (prefer cleaned, fall back to raw)
-    image_data = await _fetch_specialty_asset(org_id, "coloring", book_id, page_id, ext="cleaned.png")
+    image_data = await _fetch_specialty_asset(db, org_id, "coloring", book_id, page_id, ext="cleaned.png")
     if not image_data:
-        image_data = await _fetch_specialty_asset(org_id, "coloring", book_id, page_id, ext="png")
+        image_data = await _fetch_specialty_asset(db, org_id, "coloring", book_id, page_id, ext="png")
     if not image_data:
         raise AppException(
             status_code=400,
@@ -788,6 +759,7 @@ async def coloring_simulation(
 
     # Fetch the page image from storage for region detection
     image_data = await _fetch_specialty_asset(
+        db,
         org_id,
         "coloring",
         book_id,
@@ -804,14 +776,10 @@ async def coloring_simulation(
         palette=palette_id,
     )
 
-    # Build a simulation URL for backwards compatibility / caching
-    simulation_url = _build_specialty_storage_path(
-        org_id,
-        "coloring",
-        book_id,
-        page_id,
-        ext=f"sim-{medium}.png",
-    )
+    # No rendered preview image is produced or stored -- the simulation is the
+    # region/colour/rendering data below -- so there is no URL to hand out
+    # (it used to point at a storage path that never existed).
+    simulation_url = None
 
     return {
         "page_id": str(page_id),
@@ -833,136 +801,208 @@ async def batch_generate(
     descriptions: list[str],
     variation_mode: bool = True,
 ) -> dict[str, Any]:
-    """Queue pages for batch generation with auto-QA per page.
+    """Generate one new page per description, with auto-QA per page.
 
-    Creates an async batch job that generates all pages, runs the quality
-    pipeline on each, and tracks progress.  Variation mode prevents
-    similar compositions by injecting variation prompts.
+    The job is a ``batch_jobs`` row (tenant-scoped), so its status survives
+    the request, a restart and other workers. Each successful page becomes a
+    real ``ColoringBookPage`` whose art is in storage. Variation mode injects
+    composition variants to avoid near-duplicate pages.
     """
+    from app.modules.specialty.models.coloring import ColoringBookPage
+    from app.modules.specialty.models.enums import BatchStatus, BookType
+    from app.modules.specialty.models.shared import BatchJob
+
     await get_coloring_book(db, org_id, book_id)
+    descriptions = [str(d).strip() for d in descriptions if str(d).strip()]
+    if not descriptions:
+        raise AppException(status_code=422, code="NO_DESCRIPTIONS", message="Provide at least one page description.")
+    if len(descriptions) > MAX_BATCH_PAGES:
+        raise AppException(
+            status_code=422,
+            code="BATCH_TOO_LARGE",
+            message=f"A batch may generate at most {MAX_BATCH_PAGES} pages.",
+        )
 
-    job_id = f"batch-{secrets.token_urlsafe(16)}"
+    job = BatchJob(
+        org_id=org_id,
+        book_type=BookType.coloring,
+        status=BatchStatus.running,
+        volumes_total=1,
+        volumes_completed=0,
+        pages_total=len(descriptions),
+        pages_completed=0,
+        batch_config={
+            "kind": "coloring_pages",
+            "book_id": str(book_id),
+            "descriptions": descriptions,
+            "variation_mode": variation_mode,
+            "results": [],
+            "errors": [],
+            "failed_pages": 0,
+            "started_at": _now().isoformat(),
+            "completed_at": None,
+        },
+    )
+    db.add(job)
+    await db.flush()
 
-    _batch_jobs[job_id] = {
-        "job_id": job_id,
-        "book_id": str(book_id),
-        "org_id": str(org_id),
-        "status": "queued",
-        "total_pages": len(descriptions),
-        "completed_pages": 0,
-        "failed_pages": 0,
-        "descriptions": descriptions,
-        "variation_mode": variation_mode,
-        "results": [],
-        "errors": [],
-        "created_at": _now().isoformat(),
-        "started_at": None,
-        "completed_at": None,
-    }
+    next_number = (
+        await db.execute(
+            select(func.coalesce(func.max(ColoringBookPage.page_number), 0)).where(ColoringBookPage.book_id == book_id)
+        )
+    ).scalar() or 0
 
-    # Transition to processing
-    _batch_jobs[job_id]["status"] = "processing"
-    _batch_jobs[job_id]["started_at"] = _now().isoformat()
-
-    # In production: dispatch to background task queue (Celery, etc.)
-    # For now, process inline and track per-page status
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
     for idx, description in enumerate(descriptions):
         variation_suffix = ""
         if variation_mode and idx > 0:
             variation_suffix = f" Variation {idx + 1}: use a different composition and angle."
-
+        enriched = f"{description}.{variation_suffix}" if variation_suffix else description
         try:
-            enriched = f"{description}.{variation_suffix}" if variation_suffix else description
             raw_image = await step_1_generate(enriched, "clean_outlines")
             pipeline_result = await run_full_pipeline(raw_image)
 
-            # Store the generated page
-            page_label_id = UUID(int=idx)  # deterministic placeholder page ID for batch
-            asset_url = await _store_specialty_asset(
-                org_id,
-                "coloring",
-                book_id,
-                page_label_id,
-                pipeline_result.image_data,
-                ext="png",
+            # Store first, then create the page, so a storage failure leaves no artless page.
+            new_page_id = _uuid4()
+            illustration_url = await _store_specialty_asset(
+                db, org_id, "coloring", book_id, new_page_id, raw_image, ext="png"
             )
-
-            _batch_jobs[job_id]["results"].append(
+            cleaned_url = await _store_specialty_asset(
+                db, org_id, "coloring", book_id, new_page_id, pipeline_result.image_data, ext="cleaned.png"
+            )
+            page = ColoringBookPage(
+                id=new_page_id,
+                book_id=book_id,
+                page_number=next_number + len(results) + 1,
+                illustration_prompt=description,
+                illustration_url=illustration_url,
+                cleaned_url=cleaned_url,
+                illustration_model="line-art-v1",
+                quality_score=pipeline_result.report.score,
+            )
+            db.add(page)
+            await db.flush()
+            results.append(
                 {
                     "index": idx,
                     "description": description,
                     "status": "completed",
-                    "url": asset_url,
+                    "page_id": str(page.id),
+                    "url": page.cleaned_url,
                     "quality_score": pipeline_result.report.score,
                     "quality_passed": pipeline_result.report.passed,
                 }
             )
-            _batch_jobs[job_id]["completed_pages"] += 1
-
+        except AppException as exc:
+            # A configuration 503 (no image provider / no storage) fails every
+            # page the same way; stop instead of repeating it N times.
+            errors.append({"index": idx, "description": description, "error": exc.message})
+            logger.warning("Batch page %d failed: %s", idx, exc.code)
+            if exc.status_code == 503:
+                break
         except Exception as exc:
             logger.error("Batch page %d failed: %s", idx, exc)
-            _batch_jobs[job_id]["errors"].append(
-                {
-                    "index": idx,
-                    "description": description,
-                    "error": str(exc),
-                }
-            )
-            _batch_jobs[job_id]["failed_pages"] += 1
+            errors.append({"index": idx, "description": description, "error": str(exc)})
 
-    # Mark batch as completed
-    all_failed = _batch_jobs[job_id]["failed_pages"] == len(descriptions)
-    _batch_jobs[job_id]["status"] = "failed" if all_failed else "completed"
-    _batch_jobs[job_id]["completed_at"] = _now().isoformat()
+    failed = len(descriptions) - len(results)
+    config = dict(job.batch_config or {})
+    config.update(
+        results=results,
+        errors=errors,
+        failed_pages=failed,
+        completed_at=_now().isoformat(),
+    )
+    job.batch_config = config
+    job.pages_completed = len(results)
+    job.volumes_completed = 1 if results else 0
+    job.status = BatchStatus.completed if results else BatchStatus.failed
+    await db.flush()
 
+    status_value = job.status.value if isinstance(job.status, BatchStatus) else str(job.status)
     return {
-        "job_id": job_id,
-        "status": _batch_jobs[job_id]["status"],
+        "job_id": str(job.id),
+        "status": status_value,
         "total_pages": len(descriptions),
-        "completed_pages": _batch_jobs[job_id]["completed_pages"],
-        "failed_pages": _batch_jobs[job_id]["failed_pages"],
+        "completed_pages": len(results),
+        "failed_pages": failed,
         "message": f"Batch generation finished for {len(descriptions)} pages",
     }
 
 
 async def get_batch_status(
+    db: AsyncSession,
     org_id: UUID,
     book_id: UUID,
     job_id: str,
 ) -> dict[str, Any]:
-    """Poll batch generation progress."""
-    if job_id not in _batch_jobs:
-        raise AppException(
-            status_code=404,
-            code="JOB_NOT_FOUND",
-            message=f"Batch job {job_id} not found",
-        )
+    """Return a batch job's progress from the ``batch_jobs`` table (404 outside the org/book)."""
+    from app.modules.specialty.models.enums import BatchStatus
+    from app.modules.specialty.models.shared import BatchJob
 
-    job = _batch_jobs[job_id]
-    if job["book_id"] != str(book_id):
-        raise AppException(
-            status_code=404,
-            code="JOB_NOT_FOUND",
-            message=f"Batch job {job_id} not found for book {book_id}",
-        )
+    not_found = AppException(status_code=404, code="JOB_NOT_FOUND", message=f"Batch job {job_id} not found")
+    try:
+        job_uuid = UUID(str(job_id))
+    except ValueError:
+        raise not_found from None
 
-    progress = 0
-    if job["total_pages"] > 0:
-        progress = ((job["completed_pages"] + job["failed_pages"]) / job["total_pages"]) * 100
+    job = (
+        await db.execute(select(BatchJob).where(BatchJob.id == job_uuid, BatchJob.org_id == org_id))
+    ).scalar_one_or_none()
+    config = (job.batch_config or {}) if job is not None else {}
+    if job is None or config.get("kind") != "coloring_pages" or config.get("book_id") != str(book_id):
+        raise not_found
+
+    failed = int(config.get("failed_pages", 0))
+    total = job.pages_total or 0
+    progress = ((job.pages_completed + failed) / total) * 100 if total else 0
 
     return {
-        "job_id": job_id,
-        "status": job["status"],
-        "total_pages": job["total_pages"],
-        "completed_pages": job["completed_pages"],
-        "failed_pages": job["failed_pages"],
+        "job_id": str(job.id),
+        "status": job.status.value if isinstance(job.status, BatchStatus) else str(job.status),
+        "total_pages": total,
+        "completed_pages": job.pages_completed,
+        "failed_pages": failed,
         "progress_percent": round(progress, 1),
-        "results": job["results"],
-        "errors": job.get("errors", []),
-        "created_at": job["created_at"],
-        "started_at": job["started_at"],
-        "completed_at": job["completed_at"],
+        "results": config.get("results", []),
+        "errors": config.get("errors", []),
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "started_at": config.get("started_at"),
+        "completed_at": config.get("completed_at"),
     }
+
+
+async def detect_page_regions(db: AsyncSession, org_id: UUID, book_id: UUID, page_id: UUID) -> list[dict[str, Any]]:
+    """Detect colourable regions in a page's stored art (prefers the cleaned image)."""
+    from app.modules.specialty.coloring.simulation import detect_regions
+
+    await _get_page(db, org_id, book_id, page_id)
+    image_data = await _fetch_specialty_asset(db, org_id, "coloring", book_id, page_id, ext="cleaned.png")
+    if not image_data:
+        image_data = await _fetch_specialty_asset(db, org_id, "coloring", book_id, page_id, ext="png")
+    if not image_data:
+        raise AppException(
+            status_code=400,
+            code="NO_IMAGE_DATA",
+            message=f"No illustration found for page {page_id}. Generate or upload art first.",
+        )
+    return detect_regions(image_data)
+
+
+async def _get_page(db: AsyncSession, org_id: UUID, book_id: UUID, page_id: UUID) -> Any:
+    from app.modules.specialty.models.coloring import ColoringBookPage
+
+    await get_coloring_book(db, org_id, book_id)
+    page = (
+        await db.execute(
+            select(ColoringBookPage).where(ColoringBookPage.id == page_id, ColoringBookPage.book_id == book_id)
+        )
+    ).scalar_one_or_none()
+    if page is None:
+        raise AppException(
+            status_code=404, code="PAGE_NOT_FOUND", message=f"Page {page_id} not found in book {book_id}"
+        )
+    return page
 
 
 # ---------------------------------------------------------------------------
