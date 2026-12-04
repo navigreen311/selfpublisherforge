@@ -4,8 +4,17 @@ Cost Tracker
 Tracks token consumption and USD cost per model per request.
 Manages per-org budgets with configurable alert thresholds (50/75/90/100%).
 
-Persistence is Redis-backed using atomic INCRBYFLOAT for cost accumulation.
-Falls back to in-memory tracking if Redis is unavailable.
+Cost *reporting* is Redis-backed using atomic INCRBYFLOAT for cost
+accumulation, with an in-memory fallback if Redis is unavailable.
+
+Budgets (P-02): a tracker built with a ``budget_store`` reads and writes
+budgets through it -- the agent executor passes the database-backed store in
+``app.modules.agent_system.budgets``, so a budget and the month's spend
+survive restarts and are shared by every worker. The tracker then only caches
+what the store last returned (``refresh_budget``) so the synchronous
+``check_budget`` the orchestrator calls sees persisted numbers. A tracker
+built without a store keeps the old per-instance, in-memory budgets; those
+are not authoritative and enforce nothing across instances.
 """
 
 from __future__ import annotations
@@ -15,6 +24,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum
+from typing import Protocol, runtime_checkable
 
 import redis.exceptions
 from redis.asyncio import Redis
@@ -117,6 +127,11 @@ class OrgBudget:
         default_factory=lambda: datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     )
     alert_level: BudgetAlertLevel = BudgetAlertLevel.NONE
+    # Largest cost a single request may have (None = no per-request limit).
+    per_task_budget_usd: float | None = None
+    # False when the store holds no monthly limit for the org: spend is still
+    # tracked, but check_budget does not refuse on the monthly total.
+    has_monthly_limit: bool = True
 
     @property
     def remaining_usd(self) -> float:
@@ -127,6 +142,28 @@ class OrgBudget:
         if self.monthly_budget_usd <= 0:
             return 1.0
         return self.spent_usd / self.monthly_budget_usd
+
+
+@runtime_checkable
+class BudgetStore(Protocol):
+    """Where persisted org budgets live (see ``app.modules.agent_system.budgets``).
+
+    ``load`` returns the org's budget, or None when it has none. ``add_spend``
+    accumulates ``cost_usd`` into the current month atomically and returns the
+    updated budget. ``save`` sets the limits (``None`` = no limit).
+    """
+
+    async def load(self, org_id: str) -> OrgBudget | None: ...
+
+    async def add_spend(self, org_id: str, cost_usd: float) -> OrgBudget: ...
+
+    async def save(
+        self,
+        org_id: str,
+        *,
+        monthly_budget_usd: float | None,
+        per_task_budget_usd: float | None,
+    ) -> OrgBudget: ...
 
 
 # -----------------------------------------------------------------------
@@ -165,12 +202,14 @@ class CostTracker:
     Falls back to in-memory tracking if Redis is unavailable.
     """
 
-    def __init__(self, redis_client: Redis | None = None) -> None:
+    def __init__(self, redis_client: Redis | None = None, budget_store: BudgetStore | None = None) -> None:
         self._pricing = dict(MODEL_PRICING)
         self._redis: Redis | None = redis_client
         self._redis_available: bool = True
+        self._budget_store: BudgetStore | None = budget_store
 
-        # In-memory fallbacks (always maintained as secondary store)
+        # With a budget store: a cache of what the store last returned.
+        # Without one: the (non-authoritative) per-instance budgets.
         self._budgets: dict[str, OrgBudget] = {}
         self._usage_log: list[UsageRecord] = []
 
@@ -237,9 +276,7 @@ class CostTracker:
 
         # Always update in-memory
         self._usage_log.append(record)
-        budget = self._get_or_create_budget(org_id)
-        budget.spent_usd = round(budget.spent_usd + cost, 6)
-        budget.alert_level = self._evaluate_alert_level(budget)
+        budget = await self.record_spend(org_id, cost)
 
         # Persist to Redis atomically
         today = datetime.now(UTC).date()
@@ -468,6 +505,91 @@ class CostTracker:
         }
 
     # ------------------------------------------------------------------
+    # Persisted budgets (budget store)
+    # ------------------------------------------------------------------
+
+    @property
+    def is_persistent(self) -> bool:
+        """True when budgets are read from and written to a ``BudgetStore``."""
+        return self._budget_store is not None
+
+    async def refresh_budget(self, org_id: str) -> OrgBudget | None:
+        """Reload ``org_id``'s budget from the store into the cache.
+
+        Returns the budget, or None when the org has no persisted budget (or
+        the tracker has no store). Call this before ``check_budget`` so the
+        synchronous check sees the persisted spend, not a stale cache.
+        """
+        if self._budget_store is None:
+            return self._budgets.get(org_id)
+        budget = await self._budget_store.load(org_id)
+        if budget is None:
+            self._budgets.pop(org_id, None)
+            return None
+        budget.alert_level = self._evaluate_alert_level(budget)
+        self._budgets[org_id] = budget
+        return budget
+
+    async def record_spend(self, org_id: str, cost_usd: float) -> OrgBudget:
+        """Add ``cost_usd`` to the org's spend (persisted when there is a store)."""
+        if self._budget_store is not None:
+            budget = await self._budget_store.add_spend(org_id, cost_usd)
+            budget.alert_level = self._evaluate_alert_level(budget)
+            self._budgets[org_id] = budget
+            return budget
+        budget = self._get_or_create_budget(org_id)
+        budget.spent_usd = round(budget.spent_usd + cost_usd, 6)
+        budget.alert_level = self._evaluate_alert_level(budget)
+        return budget
+
+    async def save_budget(
+        self,
+        org_id: str,
+        *,
+        monthly_budget_usd: float | None,
+        per_task_budget_usd: float | None = None,
+    ) -> OrgBudget:
+        """Set the org's limits through the store (``None`` = no limit)."""
+        if self._budget_store is None:
+            budget = self._get_or_create_budget(org_id)
+            if monthly_budget_usd is not None:
+                budget.monthly_budget_usd = monthly_budget_usd
+            budget.has_monthly_limit = monthly_budget_usd is not None
+            budget.per_task_budget_usd = per_task_budget_usd
+        else:
+            budget = await self._budget_store.save(
+                org_id,
+                monthly_budget_usd=monthly_budget_usd,
+                per_task_budget_usd=per_task_budget_usd,
+            )
+        budget.alert_level = self._evaluate_alert_level(budget)
+        self._budgets[org_id] = budget
+        return budget
+
+    def budget_refusal(self, org_id: str, estimated_cost: float = 0.0) -> str | None:
+        """Why a request costing ``estimated_cost`` would be refused, or None.
+
+        Checks the per-task limit and the monthly limit of the cached budget.
+        With a store and no persisted budget for the org, nothing is refused.
+        """
+        budget = self._budgets.get(org_id)
+        if budget is None:
+            if self._budget_store is not None:
+                return None
+            budget = self._get_or_create_budget(org_id)
+        if budget.per_task_budget_usd is not None and estimated_cost > budget.per_task_budget_usd:
+            return (
+                f"Per-task budget exceeded: estimated ${estimated_cost:.6f} is over the "
+                f"${budget.per_task_budget_usd:.6f} limit per task"
+            )
+        if budget.has_monthly_limit and (budget.spent_usd + estimated_cost) > budget.monthly_budget_usd:
+            return (
+                f"Monthly budget exceeded: ${budget.spent_usd:.6f} spent of "
+                f"${budget.monthly_budget_usd:.6f}, estimated ${estimated_cost:.6f}"
+            )
+        return None
+
+    # ------------------------------------------------------------------
     # Budget management
     # ------------------------------------------------------------------
 
@@ -483,9 +605,11 @@ class CostTracker:
         return self._get_or_create_budget(org_id)
 
     def check_budget(self, org_id: str, estimated_cost: float = 0.0) -> bool:
-        """Return True if the org can afford the estimated cost."""
-        budget = self._get_or_create_budget(org_id)
-        return (budget.spent_usd + estimated_cost) <= budget.monthly_budget_usd
+        """Return True if the org can afford the estimated cost.
+
+        With a budget store this reads the cache ``refresh_budget`` filled.
+        """
+        return self.budget_refusal(org_id, estimated_cost) is None
 
     def get_alert_level(self, org_id: str) -> BudgetAlertLevel:
         """Return the current alert level for an org."""
@@ -529,6 +653,8 @@ class CostTracker:
     @staticmethod
     def _evaluate_alert_level(budget: OrgBudget) -> BudgetAlertLevel:
         """Determine the alert level from current usage ratio."""
+        if not budget.has_monthly_limit:
+            return BudgetAlertLevel.NONE
         ratio = budget.usage_ratio
         for threshold, level in ALERT_THRESHOLDS:
             if ratio >= threshold:

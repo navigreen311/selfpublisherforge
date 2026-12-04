@@ -72,9 +72,23 @@ def _mock_project_orm(row: dict) -> SimpleNamespace:
     return SimpleNamespace(**defaults)
 
 
+def _empty_result() -> MagicMock:
+    """A result with no rows, whichever accessor the service uses."""
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    result.scalars.return_value.all.return_value = []
+    result.all.return_value = []
+    return result
+
+
 def _mock_db_for_create() -> AsyncMock:
-    """Return a mock db session for project creation."""
+    """Return a mock db session for project creation.
+
+    P-09: create_project looks up the org's default pen name first (one
+    execute); the mock org has none.
+    """
     mock_db = AsyncMock()
+    mock_db.execute = AsyncMock(return_value=_empty_result())
     mock_db.add = MagicMock()
     mock_db.commit = AsyncMock()
     mock_db.refresh = AsyncMock(side_effect=populate_server_defaults)
@@ -110,9 +124,11 @@ def _mock_db_with_projects(project_rows: list[dict]) -> AsyncMock:
     project_result = MagicMock()
     project_result.scalars.return_value = project_scalars
 
-    # list_projects takes its total from db.scalar(count_query) and only ever
-    # calls execute() for the rows, so execute must not hand back the count.
-    mock_db.execute = AsyncMock(return_value=project_result)
+    # list_projects takes its total from db.scalar(count_query), so execute
+    # must not hand back the count. P-09: execute runs three times -- the
+    # orphan-project cleanup (no candidates here), the rows, and the rows'
+    # tags (none here).
+    mock_db.execute = AsyncMock(side_effect=[_empty_result(), project_result, _empty_result()])
     mock_db.scalar = AsyncMock(return_value=len(project_rows))
 
     return mock_db

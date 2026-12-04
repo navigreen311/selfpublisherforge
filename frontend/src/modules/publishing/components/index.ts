@@ -16,3 +16,5 @@ export { ExportsTab } from './ExportsTab';
 export { ListingsTab } from './ListingsTab';
 export { ISBNsTab } from './ISBNsTab';
 export { PricingTab } from './PricingTab';
+export { PreflightReport } from './PreflightReport';
+export { ExportJobStatus } from './ExportJobStatus';

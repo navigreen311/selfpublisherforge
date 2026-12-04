@@ -85,6 +85,9 @@ async def list_reviews(
     if params.is_competitor is not None:
         stmt = stmt.where(BookReview.is_competitor == params.is_competitor)
         count_stmt = count_stmt.where(BookReview.is_competitor == params.is_competitor)
+    if params.book_id is not None:
+        stmt = stmt.where(BookReview.book_id == params.book_id)
+        count_stmt = count_stmt.where(BookReview.book_id == params.book_id)
 
     # Cursor pagination
     if params.cursor:

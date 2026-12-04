@@ -1,0 +1,16 @@
+# Terraform backend for the production environment (partial backend, main.tf).
+#
+#   cd infra/terraform
+#   terraform init -reconfigure -backend-config=backends/production.s3.tfbackend
+#   terraform plan -var-file=environments/production.tfvars
+#
+# The bucket and lock table are created once per environment by
+# infra/bootstrap/bootstrap-state.sh production. Each environment has its own
+# bucket so access to production state (which holds the RDS master password
+# and the app signing keys) can be granted separately from staging, and so
+# an environment can move to its own AWS account by editing this file only.
+bucket         = "selfpublisherforge-production-terraform-state"
+key            = "production/terraform.tfstate"
+region         = "us-east-1"
+dynamodb_table = "selfpublisherforge-production-terraform-locks"
+encrypt        = true
