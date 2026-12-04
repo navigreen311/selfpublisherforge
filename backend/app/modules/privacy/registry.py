@@ -73,6 +73,9 @@ from app.modules.notifications.models import Notification, NotificationPreferenc
 from app.modules.privacy.models import PrivacyRequest
 from app.modules.production_pipeline.models import PipelineActivity
 from app.modules.review_intelligence.models import ReviewAlert
+from app.modules.tax.models import TaxExpense
+from app.modules.team.models import TeamInvitation
+from app.modules.webhooks.models import WebhookEndpoint
 
 ErasureAction = Literal["pseudonymise", "delete", "revoke", "anonymise", "detach", "keep"]
 
@@ -348,6 +351,12 @@ INVENTORY: tuple[InventoryEntry, ...] = (
     ),
     InventoryEntry("emergency_stops", AgentOrgControl, "stopped_by", ("org_id", "stopped_at"), "keep"),
     InventoryEntry("emergency_resumes", AgentOrgControl, "resumed_by", ("org_id", "resumed_at"), "keep"),
+    # Org records that name the user as the actor: the org keeps them, the link goes.
+    InventoryEntry("team_invitations_sent", TeamInvitation, "invited_by", (*_T, "email", "role", "status"), "detach"),
+    InventoryEntry("team_invitations_accepted", TeamInvitation, "accepted_by", (*_T, "accepted_at"), "detach"),
+    InventoryEntry("team_invitations_revoked", TeamInvitation, "revoked_by", (*_T, "status"), "detach"),
+    InventoryEntry("webhook_endpoints", WebhookEndpoint, "created_by", (*_T, "url", "description"), "detach"),
+    InventoryEntry("tax_expenses", TaxExpense, "created_by", (*_T, "category", "amount", "expense_date"), "detach"),
 )
 
 # Profile fields cleared on erasure (in addition to the tombstone name/e-mail).

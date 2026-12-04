@@ -491,9 +491,13 @@ async def test_erasure_pseudonymises_me_preserves_audit_and_spares_everyone_else
     # --- the audit log is untouched and still verifies --------------------
     after = await _audit_snapshot(db_session)
     assert after[: len(before)] == before
-    appended = [row[3] for row in after[len(before) :]]
-    assert appended == ["privacy.erasure_completed"]
-    assert after[-1][4] == me.id  # the tombstone id, not removed
+    appended = after[len(before) :]
+    # The erasure itself, then P-01's record of the refused post-erasure login.
+    assert [row[3] for row in appended] == ["privacy.erasure_completed", "auth.login_failed"]
+    assert appended[0][4] == me.id  # the tombstone id, not removed
+    # The refused login no longer resolves to the user and stores no plain email.
+    assert appended[1][4] is None
+    assert "ada@example.com" not in appended[1][6]
     chain = await verify_chain(db_session)
     assert chain.ok, chain
 
