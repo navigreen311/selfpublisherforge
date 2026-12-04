@@ -64,6 +64,13 @@ def org_id():
 def mock_db():
     """Return an AsyncMock simulating an AsyncSession."""
     db = AsyncMock()
+    # P-15: the service now reads the durable index outbox, so an unconfigured
+    # execute() must return an empty result rather than an AsyncMock.
+    empty = MagicMock()
+    empty.scalar_one_or_none.return_value = None
+    empty.scalar.return_value = None
+    empty.scalars.return_value.all.return_value = []
+    db.execute = AsyncMock(return_value=empty)
     db.add = MagicMock()
     db.flush = AsyncMock()
     db.refresh = AsyncMock(side_effect=populate_server_defaults)
@@ -118,7 +125,13 @@ async def test_create_entry_es_failure_does_not_raise(service, mock_db, mock_sea
 
     # Should not raise
     entry = await service.create_entry(org_id, payload)
-    mock_db.add.assert_called_once()
+    # P-15: the deferred index is now written to the durable outbox (a second
+    # add) instead of a class-level in-memory set that a restart emptied.
+    added = [c.args[0] for c in mock_db.add.call_args_list]
+    assert added[0] is entry
+    assert type(added[1]).__name__ == "KnowledgeIndexOutbox"
+    assert added[1].entry_id == entry.id
+    assert entry.search_index_status == "pending_index"
 
 
 # ── Tests: get_entry ─────────────────────────────────────────────
