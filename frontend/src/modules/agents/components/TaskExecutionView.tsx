@@ -1,11 +1,13 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  agentKeys,
   useTaskDetail,
   useApproveTaskMutation,
   useRegenerateTask,
@@ -26,6 +28,7 @@ export function TaskExecutionView({ taskId, onClose }: TaskExecutionViewProps) {
   const [editedOutput, setEditedOutput] = useState("");
   const outputRef = useRef<HTMLDivElement>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+  const queryClient = useQueryClient();
 
   const approveMutation = useApproveTaskMutation();
   const regenerateMutation = useRegenerateTask();
@@ -61,6 +64,17 @@ export function TaskExecutionView({ taskId, onClose }: TaskExecutionViewProps) {
       if (data.chunk) {
         setStreamOutput((prev) => prev + data.chunk);
       }
+      // The stream follows the task row: a status change or the final
+      // completed/failed/cancelled event means the stored task has changed.
+      if (typeof data.output === "string") {
+        setStreamOutput(data.output);
+      }
+      if (data.event && data.event !== "started") {
+        queryClient.invalidateQueries({ queryKey: agentKeys.task(taskId) });
+      }
+      if (["completed", "failed", "cancelled", "timeout"].includes(data.event)) {
+        eventSource.close();
+      }
     };
 
     eventSource.onerror = () => {
@@ -70,7 +84,7 @@ export function TaskExecutionView({ taskId, onClose }: TaskExecutionViewProps) {
     return () => {
       eventSource.close();
     };
-  }, [taskId, isRunning]);
+  }, [taskId, isRunning, queryClient]);
 
   // Auto-scroll output to bottom
   useEffect(() => {

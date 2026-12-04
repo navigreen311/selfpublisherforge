@@ -1,1 +1,78 @@
-{}
+{
+  "title": "Webhooks",
+  "subtitle": "Send signed HTTP notifications to your own systems when things happen in your organization.",
+  "docsHint": "Each request carries an X-SPF-Signature header (HMAC-SHA256 of the timestamp and body). Verify it with your endpoint's secret.",
+  "loading": "Loading webhooks…",
+  "loadError": "Could not load webhooks. You need the owner or admin role.",
+  "empty": "No endpoints yet. Add one to start receiving events.",
+  "create": {
+    "heading": "Add endpoint",
+    "url": "Endpoint URL",
+    "urlPlaceholder": "https://example.com/webhooks/spf",
+    "description": "Description (optional)",
+    "events": "Events",
+    "allEvents": "All events (*)",
+    "submit": "Add endpoint",
+    "submitting": "Adding…",
+    "urlRequired": "Enter the URL to send events to.",
+    "eventsRequired": "Choose at least one event.",
+    "failed": "Could not add the endpoint: {error}"
+  },
+  "secret": {
+    "createdTitle": "Endpoint added — copy its signing secret now",
+    "rotatedTitle": "New signing secret — copy it now",
+    "warning": "This is the only time the secret is shown. Store it in your secret manager.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "dismiss": "I've saved it"
+  },
+  "table": {
+    "url": "URL",
+    "events": "Events",
+    "status": "Status",
+    "lastDelivery": "Last delivery",
+    "actions": "Actions",
+    "never": "Never"
+  },
+  "status": {
+    "active": "Active",
+    "inactive": "Off",
+    "disabled": "Disabled"
+  },
+  "disabledReason": "Turned off automatically: {reason}. Switch it back on to resume.",
+  "actions": {
+    "toggle": "Enabled",
+    "sendTest": "Send test event",
+    "testQueued": "Test event queued — see the delivery log for the result.",
+    "rotate": "Rotate secret",
+    "rotateConfirm": "Issue a new secret? The old one keeps signing alongside the new one for 24 hours.",
+    "deliveries": "Deliveries",
+    "hideDeliveries": "Hide deliveries",
+    "delete": "Delete",
+    "deleteConfirm": "Delete this endpoint and its delivery log?"
+  },
+  "deliveries": {
+    "heading": "Delivery log",
+    "empty": "No deliveries yet.",
+    "event": "Event",
+    "status": "Status",
+    "attempts": "Attempts",
+    "code": "HTTP",
+    "created": "Created",
+    "view": "Details",
+    "test": "test",
+    "nextAttempt": "Next attempt {time}",
+    "filterAll": "All",
+    "attemptHeading": "Attempts",
+    "latency": "{ms} ms",
+    "noResponse": "No response",
+    "payload": "Payload",
+    "close": "Close"
+  },
+  "deliveryStatus": {
+    "pending": "Pending",
+    "succeeded": "Delivered",
+    "failed": "Failed",
+    "cancelled": "Cancelled"
+  }
+}

@@ -5,7 +5,7 @@ mocking only the database session and authentication dependencies.
 """
 
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -252,49 +252,53 @@ class TestSessionEndpoints:
 
 
 class TestApiKeyEndpoints:
-    def test_list_api_keys(self):
-        app, mock_db = _create_app()
-        now = datetime.now(UTC)
-        mock_db.execute.return_value = _make_mapping_result(
-            [
-                {
-                    "id": uuid4(),
-                    "name": "Test Key",
-                    "prefix": "abc12345",
-                    "scopes": ["read"],
-                    "created_at": now,
-                    "expires_at": None,
-                    "last_used_at": None,
-                    "is_active": True,
-                }
-            ]
-        )
+    # P-01: the routes delegate to app.modules.users.api_keys (one ORM
+    # implementation, audited); the raw-SQL rows these tests used to mock are
+    # gone, so the implementation is patched at that boundary instead. Real-DB
+    # coverage lives in tests/integration/test_p01_api_keys.py.
 
-        client = TestClient(app)
-        resp = client.get(f"/api/v1/orgs/{_ORG_ID}/api-keys")
+    @staticmethod
+    def _key(**extra):
+        now = datetime.now(UTC)
+        return {
+            "id": uuid4(),
+            "name": "Test Key",
+            "prefix": "spf_abc12345",
+            "scopes": ["read"],
+            "created_by": uuid4(),
+            "created_at": now,
+            "expires_at": None,
+            "last_used_at": None,
+            "is_active": True,
+            **extra,
+        }
+
+    def test_list_api_keys(self):
+        app, _mock_db = _create_app()
+        with patch("app.modules.users.api_keys.list_api_keys", AsyncMock(return_value=[self._key()])):
+            client = TestClient(app)
+            resp = client.get(f"/api/v1/orgs/{_ORG_ID}/api-keys")
         assert resp.status_code == 200
         assert len(resp.json()) == 1
 
     def test_create_api_key(self):
-        app, mock_db = _create_app()
-        mock_db.execute.return_value = MagicMock(rowcount=1)
-
-        client = TestClient(app)
-        resp = client.post(
-            f"/api/v1/orgs/{_ORG_ID}/api-keys",
-            json={"name": "CI Key", "scopes": ["read", "write"]},
-        )
+        app, _mock_db = _create_app()
+        created = self._key(name="CI Key", scopes=["read", "write"], key="spf_secret")
+        with patch("app.modules.users.api_keys.create_api_key", AsyncMock(return_value=created)):
+            client = TestClient(app)
+            resp = client.post(
+                f"/api/v1/orgs/{_ORG_ID}/api-keys",
+                json={"name": "CI Key", "scopes": ["read", "write"]},
+            )
         assert resp.status_code == 201
         data = resp.json()
         assert "key" in data
         assert data["name"] == "CI Key"
 
     def test_revoke_api_key_not_found(self):
-        app, mock_db = _create_app()
-        result_mock = MagicMock()
-        result_mock.rowcount = 0
-        mock_db.execute.return_value = result_mock
-
-        client = TestClient(app)
-        resp = client.delete(f"/api/v1/orgs/{_ORG_ID}/api-keys/{uuid4()}")
+        app, _mock_db = _create_app()
+        missing = AsyncMock(side_effect=AppException(status_code=404, code="API_KEY_NOT_FOUND", message="nope"))
+        with patch("app.modules.users.api_keys.revoke_api_key", missing):
+            client = TestClient(app)
+            resp = client.delete(f"/api/v1/orgs/{_ORG_ID}/api-keys/{uuid4()}")
         assert resp.status_code == 404

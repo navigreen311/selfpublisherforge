@@ -326,7 +326,10 @@ resource "aws_security_group" "redis" {
 # Application Load Balancer
 # -----------------------------------------------------------------------------
 resource "aws_lb" "main" {
-  name               = "${var.project_name}-${var.environment}-alb"
+  # local.short_name, not project_name: ALB and target group names are
+  # limited to 32 characters, and "selfpublisherforge-production-alb" is 33,
+  # so the first apply of either environment failed here.
+  name               = "${local.short_name}-alb"
   internal           = false
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
@@ -373,19 +376,24 @@ resource "aws_lb_listener" "https" {
 
 # Target Group — API
 resource "aws_lb_target_group" "api" {
-  name        = "${var.project_name}-${var.environment}-api-tg"
+  name        = "${local.short_name}-api-tg"
   port        = 8000
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id
   target_type = "ip"
 
+  # Readiness, not liveness: a task joins (and stays in) the target group only
+  # while its database, Redis and Celery broker answer (/health/ready, each
+  # check bounded at 2 s, well under the 10 s timeout). During a rolling
+  # deploy, new tasks that never become ready trip the ECS deployment circuit
+  # breaker, which rolls the service back (ecs.tf).
   health_check {
     enabled             = true
     healthy_threshold   = 3
     unhealthy_threshold = 3
     timeout             = 10
     interval            = 30
-    path                = "/health"
+    path                = "/health/ready"
     protocol            = "HTTP"
     matcher             = "200"
   }
@@ -399,7 +407,7 @@ resource "aws_lb_target_group" "api" {
 
 # Target Group — Frontend
 resource "aws_lb_target_group" "frontend" {
-  name        = "${var.project_name}-${var.environment}-fe-tg"
+  name        = "${local.short_name}-fe-tg"
   port        = 3000
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id

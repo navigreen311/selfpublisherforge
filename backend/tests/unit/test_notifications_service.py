@@ -10,6 +10,18 @@ from app.modules.notifications.models import NotificationChannel, NotificationTy
 from app.modules.notifications.schemas import CreateNotification, PreferenceItem
 
 
+@pytest.fixture(autouse=True)
+def _default_delivery_policy():
+    """These tests mock the DB session wholesale. Delivery now reads the
+    user's whole preference set through ``load_policy`` (P-08, D-8), so give
+    it the default policy (everything enabled, no quiet hours) unless a test
+    patches it itself."""
+    from app.modules.notifications.delivery import DeliveryPolicy
+
+    with patch("app.modules.notifications.service.load_policy", new=AsyncMock(return_value=DeliveryPolicy())):
+        yield
+
+
 @pytest.mark.asyncio
 async def test_create_notification_basic():
     """Test creating a basic in-app notification."""

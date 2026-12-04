@@ -50,6 +50,7 @@ class AggregationPeriod(str, Enum):
 
 class FormatType(str, Enum):
     EBOOK = "ebook"
+    KENP = "kenp"  # Kindle Unlimited / KENP pages-read payouts
     PAPERBACK = "paperback"
     HARDCOVER = "hardcover"
     AUDIOBOOK = "audiobook"
@@ -126,10 +127,18 @@ class RoyaltyImportRequest(BaseModel):
 
 class RoyaltyImportResponse(BaseModel):
     import_batch_id: UUID
+    # created + updated: rows this import actually wrote.
     records_imported: int
+    # source rows that could not be imported (no title, no period, bad value).
     records_skipped: int
     errors: list[str] = []
     platform: str
+    rows_read: int = 0
+    records_created: int = 0
+    records_updated: int = 0
+    # rows whose natural key already existed with identical figures: a
+    # re-import of the same report reports everything here and writes nothing.
+    records_unchanged: int = 0
 
 
 # ---------- Revenue ----------
@@ -298,6 +307,8 @@ class BSRDataPoint(BaseModel):
 
 class BookPerformanceResponse(BaseModel):
     book_id: str
+    # "ok" when bsr_tracking or sales_data had rows; "no_data" otherwise.
+    data_state: str = "ok"
     stats: dict[str, Any]
     bsr_history: list[BSRDataPoint]
     revenue_breakdown: list[dict[str, Any]]

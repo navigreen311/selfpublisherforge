@@ -93,7 +93,9 @@ resource "aws_cloudwatch_log_resource_policy" "opensearch" {
 # OpenSearch Domain
 # -----------------------------------------------------------------------------
 resource "aws_opensearch_domain" "main" {
-  domain_name    = "${var.project_name}-${var.environment}"
+  # OpenSearch domain names are limited to 28 characters;
+  # "selfpublisherforge-production" is 29.
+  domain_name    = local.short_name
   engine_version = "OpenSearch_2.11"
 
   cluster_config {
@@ -141,7 +143,7 @@ resource "aws_opensearch_domain" "main" {
         Effect    = "Allow"
         Principal = { AWS = aws_iam_role.ecs_task.arn }
         Action    = "es:*"
-        Resource  = "arn:aws:es:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:domain/${var.project_name}-${var.environment}/*"
+        Resource  = "arn:aws:es:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:domain/${local.short_name}/*"
       }
     ]
   })

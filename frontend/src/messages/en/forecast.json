@@ -1,1 +1,37 @@
-{}
+{
+  "title": "Revenue forecast",
+  "subtitle": "Projected net royalties from your imported royalty history.",
+  "controls": {
+    "currency": "Currency",
+    "window": "History window (months)",
+    "horizon": "Months ahead"
+  },
+  "basis": {
+    "title": "Basis",
+    "method": "Method: {method}",
+    "window": "Input window: {start} to {end} ({months} months)",
+    "noWindow": "Input window: none (no royalty history)",
+    "trend": "Fitted trend: {amount} per month"
+  },
+  "portfolio": {
+    "title": "Portfolio",
+    "projectedTotal": "Projected total, next {months} months"
+  },
+  "books": {
+    "title": "Per book",
+    "book": "Book",
+    "status": "Projection",
+    "window": "Window",
+    "windowEnd": "Every book's window ends at {month}, the latest month with imported royalties."
+  },
+  "columns": {
+    "month": "Month",
+    "history": "Actual",
+    "projected": "Projected"
+  },
+  "notEnoughData": "Not enough data",
+  "notEnoughDataShort": "Not enough data ({months} of {needed} months)",
+  "otherCurrencies": "You also have royalties in: {currencies}.",
+  "loading": "Loading forecast...",
+  "error": "Could not load the forecast."
+}

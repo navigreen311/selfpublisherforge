@@ -98,6 +98,11 @@ class RoyaltyRecord(TenantModel):
     period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     import_batch_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
     raw_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # SHA-256 of the row's natural key (platform | book reference | marketplace
+    # | format | period start | currency) -- see royalty_importer.py. Unique per
+    # org, so re-importing a report updates rows instead of duplicating them.
+    # NULL only on rows written before migration 032 that could not be keyed.
+    natural_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     # Relationships
     book = relationship(
@@ -118,6 +123,7 @@ class RoyaltyRecord(TenantModel):
         Index("ix_royalty_records_period_end", "period_end"),
         Index("ix_royalty_records_org_period", "org_id", "period_start"),
         Index("ix_royalty_records_platform_period", "platform", "period_start"),
+        UniqueConstraint("org_id", "natural_key", name="uq_royalty_records_org_natural_key"),
         {"extend_existing": True},
     )
 

@@ -24,6 +24,44 @@ from app.modules.kdp_validation.schemas import (
 )
 
 
+def _is_word_char(ch: str) -> bool:
+    r"""What ``\w`` matches in a ``str`` pattern: alphanumerics plus underscore."""
+    return ch == "_" or ch.isalnum()
+
+
+def find_html_tag_names(text: str) -> list[str]:
+    r"""Tag names of ``<name ...>`` / ``</name ...>`` constructs, in order.
+
+    Same result as ``re.findall(r"</?(\w+)[^>]*>", text)``, in linear time.
+    That pattern is polynomial on input with many ``<`` and no ``>`` (each
+    ``<`` re-scans to the end of the string; CodeQL alert #9). Here every
+    character is looked at a bounded number of times: a ``<`` followed by a
+    name matches up to the first ``>`` after the name, and if no ``>`` is left
+    in the string nothing further can match, so the scan stops.
+    """
+    names: list[str] = []
+    n = len(text)
+    pos = 0
+    while True:
+        lt = text.find("<", pos)
+        if lt == -1:
+            return names
+        start = lt + 1
+        if start < n and text[start] == "/":
+            start += 1
+        end = start
+        while end < n and _is_word_char(text[end]):
+            end += 1
+        if end == start:  # "<" not followed by a name: try the next "<"
+            pos = lt + 1
+            continue
+        gt = text.find(">", end)
+        if gt == -1:
+            return names
+        names.append(text[start:end])
+        pos = gt + 1
+
+
 class ComplianceScanner:
     """Scans content for KDP policy compliance issues."""
 
@@ -149,8 +187,7 @@ class ComplianceScanner:
                 )
 
         # Check for HTML tags not in the allowed set
-        tag_pattern = re.compile(r"</?(\w+)[^>]*>")
-        found_tags = set(tag_pattern.findall(req.description.lower()))
+        found_tags = set(find_html_tag_names(req.description.lower()))
         disallowed_tags = found_tags - DESCRIPTION_ALLOWED_HTML_TAGS
         for tag in sorted(disallowed_tags):
             issues.append(

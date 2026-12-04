@@ -255,7 +255,7 @@ async def create_chapter(
     current_user: dict = Depends(_writer),
 ):
     await service.require_book(db, current_user["org_id"], book_id)
-    return await service.create_chapter(db, book_id, data)
+    return await service.create_chapter(db, book_id, data, org_id=current_user["org_id"])
 
 
 @router.patch(
@@ -303,7 +303,9 @@ async def update_chapter(
     """Update title, content or order. Overwritten content is kept as a
     version snapshot (first save, then every 5 minutes or 100 words)."""
     await service.require_book(db, current_user["org_id"], book_id)
-    return await service.update_chapter(db, book_id, chapter_id, data, user_id=current_user["user_id"])
+    return await service.update_chapter(
+        db, book_id, chapter_id, data, user_id=current_user["user_id"], org_id=current_user["org_id"]
+    )
 
 
 @router.delete("/books/{book_id}/manuscript/chapters/{chapter_id}", summary="Delete chapter")

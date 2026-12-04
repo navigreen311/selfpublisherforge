@@ -310,23 +310,29 @@ export interface BSRDataPoint {
   category_name?: string;
 }
 
+/**
+ * GET /api/v1/analytics/books/{id}/performance, as the backend returns it.
+ * Figures are null when there are no rows; nothing is filled in (P-05 T-021).
+ */
 export interface BookPerformanceData {
   book_id: string;
+  data_state: "ok" | "no_data";
   stats: {
-    bsr: number;
-    bsr_change: number;
-    monthly_revenue: number;
-    avg_daily_sales: number;
-    reviews: number;
-    avg_rating: number;
-    new_reviews_month: number;
+    current_bsr: number | null;
+    monthly_revenue: number | null;
+    avg_daily_sales: number | null;
+    total_revenue: number | null;
+    total_units: number | null;
+    period_days: number;
+    note?: string;
   };
   bsr_history: BSRDataPoint[];
   revenue_breakdown: Array<{
     format: string;
     revenue: number;
-    percentage: number;
+    units: number;
   }>;
+  review_trend: Array<Record<string, unknown>>;
 }
 
 export interface EnhancedDashboardData {
