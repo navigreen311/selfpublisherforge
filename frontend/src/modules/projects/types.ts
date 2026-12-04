@@ -27,6 +27,8 @@ export interface Project {
   has_ai_content?: boolean;
   is_public_domain?: boolean;
   books: BookSummary[];
+  /** Organising labels (bulk operations); not the marketplace keywords. */
+  tags?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -37,6 +39,8 @@ export interface CreateProjectData {
   genre?: string;
   subgenre?: string;
   pen_name?: string;
+  /** One of the org's pen names; omitted -> the org's default pen name. */
+  pen_name_id?: string;
   description?: string;
   target_audience?: string;
   keywords?: string[];
