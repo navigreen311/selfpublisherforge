@@ -82,6 +82,50 @@ the files are outside FX-07's list or the alert is real.
 | #6 | py/full-ssrf, **critical** | `backend/app/modules/knowledge_vault/importer.py:27` | `extract_from_url(url)` fetches any user-supplied URL with redirects on. | A package that owns `knowledge_vault/`. |
 | #12 | py/stack-trace-exposure, medium | `backend/app/modules/ai_writing/router.py:80` | Below the high bar; listed for completeness. | Owner of `ai_writing/`. |
 
+# P-20 escalations (infrastructure & provisioning)
+
+## 1. Makefile `tf-*` targets do not select a backend (Makefile is outside P-20's files)
+
+- File: `Makefile` lines ~164-174 (`tf-init`, `tf-plan`, `tf-apply`, `tf-destroy`).
+- Why: P-20 made the Terraform S3 backend partial (`backend "s3" {}` in
+  `infra/terraform/main.tf`); each environment's bucket/key/table is in
+  `infra/terraform/backends/<env>.s3.tfbackend`. `make tf-init` runs a bare
+  `terraform init`, which now prompts for the bucket (or fails
+  non-interactively), and `make tf-plan ENV=production` after
+  `make tf-init` for staging would plan production variables against
+  staging state.
+- Fix to apply:
+  ```make
+  tf-init: ## Initialize Terraform for one environment (usage: make tf-init ENV=staging)
+  	cd infra/terraform && terraform init -reconfigure -backend-config="backends/$(ENV).s3.tfbackend"
+  tf-plan: tf-init
+  tf-apply: tf-init
+  tf-destroy: tf-init
+  ```
+  (keep the existing plan/apply/destroy recipes; making them depend on
+  `tf-init` re-selects the right state every time).
+- docs/deploy.md tells operators to use the explicit commands until then.
+
+## 2. App changes the infrastructure would like (backend/app is outside P-20's files)
+
+- **Database URL from components.** ECS injects `DATABASE_URL` from the
+  `database-url` secret, which embeds the RDS password at apply time.
+  `infra/terraform/secrets.tf` schedules 30-day rotation of `db-password`;
+  if that rotation ever succeeds, `DATABASE_URL` keeps the old password and
+  every new task fails to connect. (Today the rotation cannot succeed: the
+  AWS single-user rotation Lambda needs a JSON secret and `db-password` is a
+  plain string.) The durable fix is app-side: build the URL from
+  `DB_HOST/DB_PORT/DB_NAME/DB_USERNAME/DB_PASSWORD` (the `db_secret_arns`
+  local already exists), URL-encoding the password. Owner: whoever owns
+  `app/config.py` / `app/database.py` and `migrations/env.py`.
+- **Storage credentials from the task role.** `config.py` refuses to start in
+  production unless `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` are real
+  values, and `storage/service.py`, `knowledge_vault/router.py` and
+  `tasks/publishing_ops.py` pass them to boto3 explicitly, which overrides
+  the ECS task role (`ecs_task` already grants S3 on the assets bucket).
+  P-20 therefore injects them as secrets (an IAM user's keys). Making the
+  keys optional and letting boto3 use the task role would remove a
+  long-lived credential.
 ---
 
 # P-04 escalations
