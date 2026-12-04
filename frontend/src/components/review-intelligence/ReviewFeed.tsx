@@ -26,6 +26,9 @@ interface ReviewFeedProps {
   onLoadMore: () => void;
   onMarkRead: (reviewId: string, read: boolean) => void;
   onFlag: (reviewId: string, flagged: boolean) => void;
+  /** Publish/unpublish a review on its book's public widget. */
+  onToggleWidget?: (reviewId: string, published: boolean) => void;
+  books?: { book_id: string; title: string | null }[];
   bookFilter: string;
   onBookFilterChange: (id: string) => void;
   ratingFilter: number | null;
@@ -151,14 +154,18 @@ function ReviewCardSkeleton() {
 
 function ReviewFeedCard({
   review,
+  bookTitle,
   t,
   onMarkRead,
   onFlag,
+  onToggleWidget,
 }: {
   review: Review;
+  bookTitle?: string | null;
   t: any;
   onMarkRead: (reviewId: string, read: boolean) => void;
   onFlag: (reviewId: string, flagged: boolean) => void;
+  onToggleWidget?: (reviewId: string, published: boolean) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -169,13 +176,17 @@ function ReviewFeedCard({
       ? `${Math.round(Math.abs(review.sentiment_score) * 100)}%`
       : null;
 
+  const themes = Array.isArray(review.themes?.themes)
+    ? (review.themes?.themes as unknown[]).map(String)
+    : [];
+
   const bodyIsTruncatable =
     review.body != null && review.body.length > 200;
 
   return (
     <Card
       className={
-        review.read === false
+        review.is_read === false
           ? "border-l-4 border-l-blue-400"
           : undefined
       }
@@ -203,10 +214,8 @@ function ReviewFeedCard({
 
         {/* Row 2: Book name + reviewer + verified badge */}
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-          {review.book_title && (
-            <span className="font-medium text-foreground">
-              {review.book_title}
-            </span>
+          {bookTitle && (
+            <span className="font-medium text-foreground">{bookTitle}</span>
           )}
           {review.reviewer_name && (
             <>
@@ -261,10 +270,10 @@ function ReviewFeedCard({
           </div>
         )}
 
-        {/* Row 5: Extracted themes */}
-        {review.extracted_themes && review.extracted_themes.length > 0 && (
+        {/* Row 5: Themes from the stored analysis */}
+        {themes.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
-            {review.extracted_themes.map((theme, idx) => (
+            {themes.map((theme, idx) => (
               <span
                 key={theme}
                 className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${
@@ -277,41 +286,39 @@ function ReviewFeedCard({
           </div>
         )}
 
-        {/* Row 6: Actionable suggestion for negative reviews */}
-        {review.actionable_suggestion &&
-          (review.sentiment === "negative" || review.sentiment === "mixed") && (
-            <div className="rounded-md bg-yellow-50 border border-yellow-200 px-3 py-2">
-              <p className="text-xs font-medium text-yellow-800">
-                {t("feed.actionable")}
-              </p>
-              <p className="text-xs text-yellow-700 mt-0.5">
-                {review.actionable_suggestion}
-              </p>
-            </div>
-          )}
-
         {/* Row 7: Action buttons */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <Button
             variant="ghost"
             size="sm"
             className="h-7 text-xs"
-            onClick={() => onMarkRead(review.id, !review.read)}
+            onClick={() => onMarkRead(review.id, !review.is_read)}
           >
-            {review.read ? t("feed.markUnread") : t("feed.markRead")}
+            {review.is_read ? t("feed.markUnread") : t("feed.markRead")}
           </Button>
           <Button
             variant="ghost"
             size="sm"
             className={`h-7 text-xs ${
-              review.flagged
+              review.is_flagged
                 ? "text-orange-600 hover:text-orange-700"
                 : ""
             }`}
-            onClick={() => onFlag(review.id, !review.flagged)}
+            onClick={() => onFlag(review.id, !review.is_flagged)}
           >
-            {review.flagged ? t("feed.unflag") : t("feed.flag")}
+            {review.is_flagged ? t("feed.unflag") : t("feed.flag")}
           </Button>
+          {onToggleWidget && !review.is_competitor && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className={`h-7 text-xs ${review.widget_published ? "text-primary" : ""}`}
+              aria-pressed={!!review.widget_published}
+              onClick={() => onToggleWidget(review.id, !review.widget_published)}
+            >
+              {review.widget_published ? t("feed.removeFromWidget") : t("feed.showOnWidget")}
+            </Button>
+          )}
           {review.reviewer_profile_url && (
             <Button
               variant="ghost"
@@ -348,6 +355,8 @@ export function ReviewFeed({
   onLoadMore,
   onMarkRead,
   onFlag,
+  onToggleWidget,
+  books = [],
   bookFilter,
   onBookFilterChange,
   ratingFilter,
@@ -389,6 +398,7 @@ export function ReviewFeed({
       <div className="space-y-4">
         <FilterBar
           t={t}
+          books={books}
           bookFilter={bookFilter}
           onBookFilterChange={onBookFilterChange}
           ratingFilter={ratingFilter}
@@ -415,6 +425,7 @@ export function ReviewFeed({
       {/* Filter bar */}
       <FilterBar
         t={t}
+        books={books}
         bookFilter={bookFilter}
         onBookFilterChange={onBookFilterChange}
         ratingFilter={ratingFilter}
@@ -440,9 +451,11 @@ export function ReviewFeed({
           <ReviewFeedCard
             key={review.id}
             review={review}
+            bookTitle={books.find((b) => b.book_id === review.book_id)?.title}
             t={t}
             onMarkRead={onMarkRead}
             onFlag={onFlag}
+            onToggleWidget={onToggleWidget}
           />
         ))}
       </div>
@@ -477,6 +490,7 @@ export function ReviewFeed({
 
 function FilterBar({
   t,
+  books,
   bookFilter,
   onBookFilterChange,
   ratingFilter,
@@ -487,6 +501,7 @@ function FilterBar({
   onSortChange,
 }: {
   t: any;
+  books: { book_id: string; title: string | null }[];
   bookFilter: string;
   onBookFilterChange: (id: string) => void;
   ratingFilter: number | null;
@@ -505,6 +520,11 @@ function FilterBar({
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="all">{t("feed.filterBook")}</SelectItem>
+          {books.map((b) => (
+            <SelectItem key={b.book_id} value={b.book_id}>
+              {b.title ?? t("books.untitled")}
+            </SelectItem>
+          ))}
         </SelectContent>
       </Select>
 
