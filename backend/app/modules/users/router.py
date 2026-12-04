@@ -8,15 +8,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_user, require_role
+from app.core.dependencies import get_current_user, require_role, require_session_role, require_session_user
 from app.database import get_db
 from app.modules.users.schemas import (
     ApiKeyCreate,
     ApiKeyCreatedResponse,
     ApiKeyResponse,
-    ChangeRoleRequest,
-    InviteRequest,
-    InviteResponse,
     OrgDetails,
     OrgMember,
     SessionResponse,
@@ -103,7 +100,7 @@ async def list_active_sessions(
 )
 async def revoke_session(
     session_id: UUID,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_session_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Revoke a specific session."""
@@ -163,59 +160,11 @@ async def list_org_members(
     return await UserService.list_members(db, org_id)
 
 
-@router.post(
-    "/orgs/{org_id}/invite",
-    response_model=InviteResponse,
-    status_code=201,
-    summary="Invite member",
-    description="Invite a new user to the organization. Requires owner or admin role.",
-)
-async def invite_member(
-    org_id: UUID,
-    body: InviteRequest,
-    current_user: dict = Depends(require_role("owner", "admin")),
-    db: AsyncSession = Depends(get_db),
-):
-    """Invite a new user to the organization."""
-    _assert_org_access(current_user, org_id)
-    return await UserService.invite_member(db, org_id, body.email, body.role.value, current_user)
-
-
-@router.patch(
-    "/orgs/{org_id}/members/{user_id}/role",
-    response_model=MessageResponse,
-    summary="Change member role",
-    description="Change a member's role within the organization. Requires owner role.",
-)
-async def change_member_role(
-    org_id: UUID,
-    user_id: UUID,
-    body: ChangeRoleRequest,
-    current_user: dict = Depends(require_role("owner")),
-    db: AsyncSession = Depends(get_db),
-):
-    """Change a member's role (owner only)."""
-    _assert_org_access(current_user, org_id)
-    await UserService.change_member_role(db, org_id, user_id, body.role.value, current_user)
-    return MessageResponse(message="Role updated successfully")
-
-
-@router.delete(
-    "/orgs/{org_id}/members/{user_id}",
-    response_model=MessageResponse,
-    summary="Remove member",
-    description="Remove a member from the organization. Requires owner or admin role.",
-)
-async def remove_member(
-    org_id: UUID,
-    user_id: UUID,
-    current_user: dict = Depends(require_role("owner", "admin")),
-    db: AsyncSession = Depends(get_db),
-):
-    """Remove a member from the organization."""
-    _assert_org_access(current_user, org_id)
-    await UserService.remove_member(db, org_id, user_id, current_user)
-    return MessageResponse(message="Member removed successfully")
+# Member invite / role change / removal live at /api/v1/team/* (P-04). The
+# /orgs/{org_id}/invite and /orgs/{org_id}/members/{user_id}[/role] routes that
+# used to be here were removed (E-1): removal soft-deleted the whole account
+# and left its sessions and keys working, invitations could not be accepted,
+# and role changes had no last-owner check.
 
 
 # ─── API Keys ────────────────────────────────────────────────────────────────
@@ -231,7 +180,7 @@ async def remove_member(
 async def create_api_key(
     org_id: UUID,
     body: ApiKeyCreate,
-    current_user: dict = Depends(require_role("owner", "admin")),
+    current_user: dict = Depends(require_session_role("owner", "admin")),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new API key for the organization."""
@@ -264,7 +213,7 @@ async def list_api_keys(
 async def revoke_api_key(
     org_id: UUID,
     key_id: UUID,
-    current_user: dict = Depends(require_role("owner", "admin")),
+    current_user: dict = Depends(require_session_role("owner", "admin")),
     db: AsyncSession = Depends(get_db),
 ):
     """Revoke an API key."""

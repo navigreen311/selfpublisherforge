@@ -1,5 +1,6 @@
 "use client";
 
+import { useCallback, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
@@ -25,13 +26,16 @@ import type {
   FullValidationRequest,
   ISBN,
   CreateISBNPayload,
-  BarcodeResponse,
+  UpdateISBNPayload,
+  ExportDetail,
+  ExportDownload,
   BookPricing,
   UpdatePricingPayload,
   RoyaltyCalculation,
   CalculateRoyaltyPayload,
   ExportHistoryEntry,
 } from "./types";
+import { buildPreflightRequest, type PreflightContext } from "./preflight";
 
 export type * from "./types";
 
@@ -49,6 +53,7 @@ export const publishingKeys = {
   isbns: () => [...publishingKeys.all, "isbns"] as const,
   pricing: (bookId: string) => [...publishingKeys.all, "pricing", bookId] as const,
   exports: () => [...publishingKeys.all, "exports"] as const,
+  export: (exportId: string) => [...publishingKeys.all, "exports", exportId] as const,
 };
 
 // ---------------------------------------------------------------------------
@@ -272,10 +277,10 @@ export function useCreateISBN() {
   });
 }
 
-export function useUpdateISBN(id: string) {
+export function useUpdateISBN() {
   const queryClient = useQueryClient();
-  return useMutation<ISBN, Error, Partial<CreateISBNPayload>>({
-    mutationFn: async (payload) => {
+  return useMutation<ISBN, Error, { id: string } & UpdateISBNPayload>({
+    mutationFn: async ({ id, ...payload }) => {
       const { data } = await api.patch(`/api/v1/publishing/isbns/${id}`, payload);
       return data;
     },
@@ -303,20 +308,22 @@ export function useDeleteISBN() {
   });
 }
 
-export function useGenerateBarcode(id: string) {
-  const queryClient = useQueryClient();
-  return useMutation<BarcodeResponse, Error, void>({
-    mutationFn: async () => {
-      const { data } = await api.post(`/api/v1/publishing/isbns/${id}/generate-barcode`);
-      return data;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: publishingKeys.isbns() });
-    },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+/** Fetch an ISBN's EAN-13 barcode (PNG) and save it as a file. */
+export async function downloadISBNBarcode(isbn: Pick<ISBN, "id" | "isbn">): Promise<void> {
+  const { data } = await api.get(`/api/v1/publishing/isbns/${isbn.id}/barcode`, {
+    responseType: "blob",
   });
+  const url = URL.createObjectURL(data as Blob);
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `isbn-${isbn.isbn}.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -374,4 +381,86 @@ export function useExportHistory() {
       return data;
     },
   });
+}
+
+const EXPORT_IN_FLIGHT = new Set(["pending", "processing"]);
+
+/** One export job, polled every few seconds while it is pending or processing. */
+export function useExportStatus(exportId: string | null | undefined) {
+  return useQuery<ExportDetail>({
+    queryKey: publishingKeys.export(exportId ?? ""),
+    queryFn: async () => {
+      const { data } = await api.get(`/api/v1/publishing/exports/${exportId}`);
+      return data;
+    },
+    enabled: !!exportId,
+    refetchInterval: (query) => {
+      const status = (query.state.data as ExportDetail | undefined)?.status;
+      return status && !EXPORT_IN_FLIGHT.has(status) ? false : 3000;
+    },
+  });
+}
+
+/** Ask for a short-lived signed link to a completed export and open it. */
+export function useDownloadExport() {
+  return useMutation<ExportDownload, Error, string>({
+    mutationFn: async (exportId) => {
+      const { data } = await api.get(`/api/v1/publishing/exports/${exportId}/download`);
+      return data;
+    },
+    onSuccess: (download) => {
+      window.open(download.download_url, "_blank", "noopener");
+    },
+    onError: (error) => {
+      toast.error(extractApiError(error));
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Export with KDP pre-flight
+// ---------------------------------------------------------------------------
+
+export interface PreflightedExportResult {
+  preflight: FullValidationResponse;
+  /** null when the pre-flight found errors and the export was not started. */
+  export: ExportResponse | null;
+}
+
+/**
+ * Run the KDP pre-flight (POST /publishing/validate) for an export request,
+ * and only if it reports no errors, start the export. Warnings do not block.
+ */
+export function usePreflightedExport() {
+  const queryClient = useQueryClient();
+  const validate = useRunFullValidation();
+  const exportEpub = useExportEpub();
+  const exportPdf = useExportPdf();
+  const [preflight, setPreflight] = useState<FullValidationResponse | null>(null);
+  const [exportResult, setExportResult] = useState<ExportResponse | null>(null);
+
+  const run = useCallback(
+    async (payload: ExportRequest, context: PreflightContext = {}): Promise<PreflightedExportResult> => {
+      setExportResult(null);
+      const report = await validate.mutateAsync(buildPreflightRequest(payload, context));
+      setPreflight(report);
+      if (report.overall_status === "failed") {
+        return { preflight: report, export: null };
+      }
+      const mutation = payload.format === "pdf" ? exportPdf : exportEpub;
+      const result = await mutation.mutateAsync(payload);
+      setExportResult(result);
+      queryClient.invalidateQueries({ queryKey: publishingKeys.exports() });
+      return { preflight: report, export: result };
+    },
+    [validate, exportEpub, exportPdf, queryClient],
+  );
+
+  return {
+    run,
+    preflight,
+    exportResult,
+    isValidating: validate.isPending,
+    isExporting: exportEpub.isPending || exportPdf.isPending,
+  };
 }

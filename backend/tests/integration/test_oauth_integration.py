@@ -15,6 +15,16 @@ from app.models.organization import Organization
 from app.models.user import OAuthAccount, User, UserRole
 from app.modules.auth import service
 from app.modules.auth.oauth_providers import OAuthTokens, OAuthUserInfo
+from tests.integration.test_p01_oauth_state import FakeRedis
+
+
+@pytest.fixture(autouse=True)
+def _redis_state_store(monkeypatch):
+    """P-01: OAuth state lives in Redis (TTL), not in a per-process dict."""
+    redis = FakeRedis()
+    monkeypatch.setattr(service, "_oauth_state_redis", lambda: redis)
+    return redis
+
 
 # ---------------------------------------------------------------------------
 # Helper functions
@@ -58,7 +68,7 @@ class TestGoogleOAuthIntegration:
             mock_settings.return_value.GOOGLE_CLIENT_SECRET = "test-secret"
             mock_settings.return_value.GOOGLE_REDIRECT_URI = "http://localhost/callback"
 
-            result = service.generate_google_auth_url()
+            result = await service.generate_google_auth_url()
 
             assert result.provider == "google"
             assert "accounts.google.com/o/oauth2/v2/auth" in result.authorization_url
@@ -89,7 +99,7 @@ class TestGoogleOAuthIntegration:
         with patch("app.modules.auth.service.get_oauth_provider", return_value=mock_provider):
             # Generate state and store it
             state = "test-state-token"
-            service._store_oauth_state(state, "google")
+            await service._store_oauth_state(state, "google")
 
             result = await service.handle_google_callback(
                 db_session,
@@ -136,7 +146,7 @@ class TestGoogleOAuthIntegration:
 
         with patch("app.modules.auth.service.get_oauth_provider", return_value=mock_provider):
             state = "test-state-token"
-            service._store_oauth_state(state, "google")
+            await service._store_oauth_state(state, "google")
 
             result = await service.handle_google_callback(
                 db_session,
@@ -195,7 +205,7 @@ class TestGoogleOAuthIntegration:
 
         with patch("app.modules.auth.service.get_oauth_provider", return_value=mock_provider):
             state = "test-state-token"
-            service._store_oauth_state(state, "google")
+            await service._store_oauth_state(state, "google")
 
             result = await service.handle_google_callback(
                 db_session,
@@ -252,7 +262,7 @@ class TestGitHubOAuthIntegration:
             mock_settings.return_value.GITHUB_CLIENT_SECRET = "github-secret"
             mock_settings.return_value.GITHUB_REDIRECT_URI = "http://localhost/callback"
 
-            result = service.generate_github_auth_url()
+            result = await service.generate_github_auth_url()
 
             assert result.provider == "github"
             assert "github.com/login/oauth/authorize" in result.authorization_url
@@ -274,7 +284,7 @@ class TestGitHubOAuthIntegration:
 
         with patch("app.modules.auth.service.get_oauth_provider", return_value=mock_provider):
             state = "test-state-token"
-            service._store_oauth_state(state, "github")
+            await service._store_oauth_state(state, "github")
 
             result = await service.handle_github_callback(
                 db_session,
@@ -319,7 +329,7 @@ class TestGitHubOAuthIntegration:
 
         with patch("app.modules.auth.service.get_oauth_provider", return_value=mock_provider):
             state = "test-state-token"
-            service._store_oauth_state(state, "github")
+            await service._store_oauth_state(state, "github")
 
             result = await service.handle_github_callback(
                 db_session,
@@ -352,42 +362,45 @@ class TestOAuthStateManagement:
     async def test_state_storage_and_validation(self):
         """Test state is stored and validated correctly."""
         state = "unique-state-token"
-        service._store_oauth_state(state, "google")
+        await service._store_oauth_state(state, "google")
 
         # Should validate successfully
-        service._validate_oauth_state(state, "google")
+        await service._validate_oauth_state(state, "google")
 
         # Should fail second time (one-time use)
         with pytest.raises(AppException) as exc_info:
-            service._validate_oauth_state(state, "google")
+            await service._validate_oauth_state(state, "google")
         assert exc_info.value.code == "OAUTH_INVALID_STATE"
 
     @pytest.mark.asyncio
     async def test_state_provider_mismatch(self):
         """Test state validation fails for wrong provider."""
         state = "test-state"
-        service._store_oauth_state(state, "google")
+        await service._store_oauth_state(state, "google")
 
         with pytest.raises(AppException) as exc_info:
-            service._validate_oauth_state(state, "github")
+            await service._validate_oauth_state(state, "github")
 
         assert exc_info.value.code == "OAUTH_INVALID_STATE"
 
     @pytest.mark.asyncio
-    async def test_state_expiration(self):
-        """Test state expires after 10 minutes."""
-        from datetime import timedelta
+    async def test_state_expiration(self, monkeypatch):
+        """Test state expires after 10 minutes (the Redis TTL)."""
+        now = [0.0]
+        redis = FakeRedis(clock=lambda: now[0])
+        monkeypatch.setattr(service, "_oauth_state_redis", lambda: redis)
 
         state = "expiring-state"
-        service._store_oauth_state(state, "google")
+        await service._store_oauth_state(state, "google")
 
-        # Manually expire the state
-        service._oauth_states[state]["created_at"] -= timedelta(minutes=11)
+        # Let the TTL run out. Redis cannot tell "expired" from "unknown", so
+        # P-01 reports both as OAUTH_INVALID_STATE (was OAUTH_STATE_EXPIRED).
+        now[0] += 11 * 60
 
         with pytest.raises(AppException) as exc_info:
-            service._validate_oauth_state(state, "google")
+            await service._validate_oauth_state(state, "google")
 
-        assert exc_info.value.code == "OAUTH_STATE_EXPIRED"
+        assert exc_info.value.code == "OAUTH_INVALID_STATE"
 
 
 # ---------------------------------------------------------------------------
@@ -412,7 +425,7 @@ class TestOAuthErrorHandling:
 
         with patch("app.modules.auth.service.get_oauth_provider", return_value=mock_provider):
             state = "test-state"
-            service._store_oauth_state(state, "google")
+            await service._store_oauth_state(state, "google")
 
             with pytest.raises(AppException) as exc_info:
                 await service.handle_google_callback(
@@ -438,7 +451,7 @@ class TestOAuthErrorHandling:
 
         with patch("app.modules.auth.service.get_oauth_provider", return_value=mock_provider):
             state = "test-state"
-            service._store_oauth_state(state, "google")
+            await service._store_oauth_state(state, "google")
 
             with pytest.raises(AppException) as exc_info:
                 await service.handle_google_callback(

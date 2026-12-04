@@ -1,7 +1,7 @@
 /**
  * service-worker.js — Background service worker (Manifest V3).
  *
- * Handles API communication, auth-token management, and data sync
+ * Handles API communication, API-key auth, and data sync
  * between the extension and the SelfPublisherForge backend.
  */
 
@@ -60,12 +60,15 @@ async function fetchWithRetry(url, options = {}, maxRetries = 3) {
 // Storage helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * The extension authenticates with an API key (Settings -> API keys in the
+ * web app), sent as `Authorization: Bearer spf_...`. It used to send a pasted
+ * login JWT, which expires within the hour and cannot be revoked on its own.
+ * A legacy `apiToken` left in storage is ignored (and removed on next save).
+ */
 async function getAuth() {
-  const { apiUrl, apiToken } = await chrome.storage.local.get([
-    "apiUrl",
-    "apiToken",
-  ]);
-  return { apiUrl, apiToken };
+  const { apiUrl, apiKey } = await chrome.storage.local.get(["apiUrl", "apiKey"]);
+  return { apiUrl, apiKey: typeof apiKey === "string" && apiKey.startsWith("spf_") ? apiKey : null };
 }
 
 // ---------------------------------------------------------------------------
@@ -73,14 +76,14 @@ async function getAuth() {
 // ---------------------------------------------------------------------------
 
 async function apiRequest(method, path, body = null) {
-  const { apiUrl, apiToken } = await getAuth();
-  if (!apiUrl || !apiToken) {
-    return { success: false, error: "Not authenticated" };
+  const { apiUrl, apiKey } = await getAuth();
+  if (!apiUrl || !apiKey) {
+    return { success: false, error: "Not connected: add an API key in the extension popup" };
   }
 
   const url = `${apiUrl}${API_V1}${path}`;
   const headers = {
-    Authorization: `Bearer ${apiToken}`,
+    Authorization: `Bearer ${apiKey}`,
     "Content-Type": "application/json",
   };
 
@@ -91,6 +94,13 @@ async function apiRequest(method, path, body = null) {
     }
 
     const response = await fetchWithRetry(url, options);
+    if (response.status === 401) {
+      return {
+        success: false,
+        error: "API key rejected (revoked, expired or mistyped). Add a new key in the extension popup.",
+        status: 401,
+      };
+    }
     if (!response.ok) {
       const errorText = await response.text();
       return {

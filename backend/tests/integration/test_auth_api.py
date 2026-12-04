@@ -247,7 +247,7 @@ class TestMFAEndpoints:
         headers = await self._auth_headers(client, email="mfa3@test.com")
         resp = await client.post(
             f"{PREFIX}/mfa/disable",
-            json={"password": VALID_PASSWORD},
+            json={"password": VALID_PASSWORD, "code": "123456"},  # P-01: code required
             headers=headers,
         )
         assert resp.status_code == 400
