@@ -494,7 +494,7 @@ describe("Users hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(mockPost).toHaveBeenCalledWith("/api/v1/orgs/org-1/invite", {
+      expect(mockPost).toHaveBeenCalledWith("/api/v1/team/invitations", {
         email: "new@example.com",
         role: "member",
       });
@@ -535,7 +535,7 @@ describe("Users hooks", () => {
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
       expect(mockPatch).toHaveBeenCalledWith(
-        "/api/v1/orgs/org-1/members/user-2/role",
+        "/api/v1/team/members/user-2",
         { role: "admin" }
       );
     });
@@ -574,7 +574,7 @@ describe("Users hooks", () => {
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
       expect(mockDelete).toHaveBeenCalledWith(
-        "/api/v1/orgs/org-1/members/user-2"
+        "/api/v1/team/members/user-2"
       );
     });
 

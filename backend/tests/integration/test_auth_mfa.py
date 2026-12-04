@@ -504,10 +504,15 @@ class TestMFADisable:
         mock_db.execute.return_value = _make_scalar_result(user_mock)
 
         client = TestClient(app)
-        with patch("app.modules.auth.service.verify_password", return_value=True):
+        with (
+            patch("app.modules.auth.service.verify_password", return_value=True),
+            # P-01: a current TOTP/backup code is required too; disabling is audited.
+            patch("app.modules.auth.service._verify_mfa", return_value=True),
+            patch("app.modules.auth.service.record_audit", AsyncMock()),
+        ):
             resp = client.post(
                 "/api/v1/auth/mfa/disable",
-                json={"password": VALID_PASSWORD},
+                json={"password": VALID_PASSWORD, "code": "123456"},  # P-01: code required
             )
         assert resp.status_code == 200
         data = resp.json()
@@ -531,7 +536,7 @@ class TestMFADisable:
         with patch("app.modules.auth.service.verify_password", return_value=False):
             resp = client.post(
                 "/api/v1/auth/mfa/disable",
-                json={"password": "WrongP@ss99"},
+                json={"password": "WrongP@ss99", "code": "123456"},  # P-01: code required
             )
         assert resp.status_code == 401
         data = resp.json()
@@ -546,7 +551,7 @@ class TestMFADisable:
         client = TestClient(app)
         resp = client.post(
             "/api/v1/auth/mfa/disable",
-            json={"password": VALID_PASSWORD},
+            json={"password": VALID_PASSWORD, "code": "123456"},  # P-01: code required
         )
         assert resp.status_code == 400
         data = resp.json()
@@ -560,7 +565,7 @@ class TestMFADisable:
         client = TestClient(app)
         resp = client.post(
             "/api/v1/auth/mfa/disable",
-            json={"password": VALID_PASSWORD},
+            json={"password": VALID_PASSWORD, "code": "123456"},  # P-01: code required
         )
         assert resp.status_code == 404
         data = resp.json()

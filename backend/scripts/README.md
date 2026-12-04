@@ -57,3 +57,45 @@ Free:    alice@example.com / demo123
 ```bash
 pytest backend/tests/unit/test_seed_scripts.py -v
 ```
+
+# Provisioning commands (operators)
+
+`scripts/provision.py` creates organisations and manages platform
+administrators in any environment, including production. Run from
+`backend/` with `DATABASE_URL` pointing at the target database, or as a
+one-off ECS task (docs/deploy.md, "Provisioning").
+
+```bash
+# Organisation + owner. Idempotent: re-running changes nothing and says so.
+python -m scripts.provision create-org --name "Acme Press" --slug acme-press     --owner-email owner@acme.example --owner-name "Ada Owner" [--plan pro]
+
+# Same, with the owner's password piped in instead of a reset link
+printf '%s
+' "$OWNER_PASSWORD" | python -m scripts.provision create-org ... --password-stdin
+
+# Platform administrators (the /admin area; not an organisation role)
+python -m scripts.provision grant-admin  --email ops@example.com
+python -m scripts.provision revoke-admin --email ops@example.com
+python -m scripts.provision list-admins
+```
+
+- `create-org` creates the organisation if its slug is new, and the owner if
+  the email is new; an existing member of that organisation is promoted to
+  owner. It refuses an email that belongs to another organisation (a user has
+  exactly one), a deleted organisation, and a deactivated user. An existing
+  organisation's name and plan are never changed (billing owns the plan).
+- A new owner without `--password-stdin` gets an unusable random password and
+  a one-time `.../reset-password?token=...` link, printed once (72 h,
+  `--reset-hours`). Only the token's hash is stored. Passwords are never
+  accepted as arguments (shell history, `ps`).
+- `revoke-admin` takes effect on the user's next request: the bit is read
+  from the database on every `/admin` call.
+- Every change is recorded with `record_audit` (`provision.org_created`,
+  `provision.owner_created`, `provision.owner_promoted`,
+  `platform_admin.granted`, `platform_admin.revoked`) in the same transaction.
+- The commands run inside `tenant_bypass(reason="scripts.provision ...")`.
+
+Tests: `pytest tests/unit/test_p20_provision.py`.
+
+A new environment's Terraform state bucket and lock table come from
+`infra/bootstrap/bootstrap-state.sh` (see `infra/bootstrap/README.md`).

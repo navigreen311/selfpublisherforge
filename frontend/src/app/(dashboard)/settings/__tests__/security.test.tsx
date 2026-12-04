@@ -210,7 +210,10 @@ import SecuritySettingsPage from "../../settings/security/page";
 
 const mockSetupResponse = {
   secret: "JBSWY3DPEHPK3PXP",
-  qr_code_url: "https://example.com/qr-code.png",
+  // P-01: the backend returns an otpauth:// URI (never an image URL); the
+  // page renders it as an SVG QR code.
+  otpauth_uri: "otpauth://totp/SelfPublisherForge%3Atest%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=SelfPublisherForge",
+  qr_code_url: "otpauth://totp/SelfPublisherForge%3Atest%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=SelfPublisherForge",
   backup_codes: [
     "abc12-def34",
     "ghi56-jkl78",
@@ -391,9 +394,11 @@ describe("SecuritySettingsPage", () => {
     );
 
     await waitFor(() => {
-      const qrImg = screen.getByAltText(/scan this qr code with your authenticator app/i);
-      expect(qrImg).toBeInTheDocument();
-      expect(qrImg).toHaveAttribute("src", mockSetupResponse.qr_code_url);
+      const qr = screen.getByRole("img", { name: /scan this qr code with your authenticator app/i });
+      expect(qr).toBeInTheDocument();
+      // A rendered QR code (an <svg>), not an <img> pointed at the otpauth URI.
+      expect(qr.tagName.toLowerCase()).toBe("svg");
+      expect(qr.querySelector("path")).not.toBeNull();
     });
 
     // Manual secret key should be visible

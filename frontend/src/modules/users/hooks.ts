@@ -150,7 +150,8 @@ export function useInviteMember(orgId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (body: { email: string; role: string }) => {
-      const { data } = await api.post(`/api/v1/orgs/${orgId}/invite`, body);
+      // Team API (P-04): persisted, emailed, acceptable invitations.
+      const { data } = await api.post("/api/v1/team/invitations", body);
       return data;
     },
     onSuccess: () => {
@@ -169,10 +170,10 @@ export function useChangeMemberRole(orgId: string) {
       userId: string;
       role: string;
     }) => {
-      const { data } = await api.patch(
-        `/api/v1/orgs/${orgId}/members/${userId}/role`,
-        { role }
-      );
+      // Team API (P-04): last-owner and owner-grant checks live there.
+      const { data } = await api.patch(`/api/v1/team/members/${userId}`, {
+        role,
+      });
       return data;
     },
     onSuccess: () => {
@@ -185,7 +186,8 @@ export function useRemoveMember(orgId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (userId: string) => {
-      await api.delete(`/api/v1/orgs/${orgId}/members/${userId}`);
+      // Team API (P-04): revokes the member's sessions and API keys.
+      await api.delete(`/api/v1/team/members/${userId}`);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: userKeys.members(orgId) });

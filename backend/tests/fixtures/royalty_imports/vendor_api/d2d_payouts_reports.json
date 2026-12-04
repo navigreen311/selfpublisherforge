@@ -1,0 +1,31 @@
+{
+  "_fixture": "CONTRACT FIXTURE, NOT A RECORDING. The response shape app/modules/analytics/d2d_client.py assumes for GET {DEFAULT_BASE_URL}/payouts/reports. Draft2Digital publishes no such API; replace with a real recorded response when one exists. Titles and ISBNs are anonymised.",
+  "payouts": [
+    {
+      "title": "Keto Cookbook Secrets",
+      "isbn": "9781234567891",
+      "retailer": "Apple Books",
+      "format": "ebook",
+      "currency": "USD",
+      "unitsSold": 10,
+      "royaltyAmount": "55.00"
+    },
+    {
+      "title": "Keto Cookbook Secrets",
+      "isbn": "9781234567891",
+      "retailer": "Kobo",
+      "format": "ebook",
+      "currency": "USD",
+      "units": 3,
+      "payout": "14.20"
+    },
+    {
+      "title": "Keto Cookbook Secrets",
+      "isbn": "9781234567891",
+      "retailer": "Barnes & Noble",
+      "currency": "USD",
+      "unitsSold": 2,
+      "royaltyAmount": "twelve"
+    }
+  ]
+}

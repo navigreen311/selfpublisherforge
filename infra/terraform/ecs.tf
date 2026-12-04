@@ -39,12 +39,8 @@ resource "aws_iam_role_policy" "ecs_task_execution_extra" {
         Action = [
           "secretsmanager:GetSecretValue",
         ]
-        Resource = [
-          aws_secretsmanager_secret.db_password.arn,
-          aws_secretsmanager_secret.jwt_secret.arn,
-          aws_secretsmanager_secret.app_secret_key.arn,
-          aws_secretsmanager_secret.database_url.arn,
-        ]
+        # Exactly the secrets the task definitions inject (app_secrets.tf).
+        Resource = local.app_container_secret_arns
       }
     ]
   })
@@ -149,7 +145,7 @@ resource "aws_ecs_task_definition" "api" {
   container_definitions = jsonencode([
     {
       name      = "api"
-      image     = "${aws_ecr_repository.api.repository_url}:${var.environment}-latest"
+      image     = "${local.ecr_api_repository_url}:${var.environment}-latest"
       essential = true
 
       portMappings = [
@@ -159,19 +155,13 @@ resource "aws_ecs_task_definition" "api" {
         }
       ]
 
-      environment = [
-        { name = "ENVIRONMENT", value = var.environment },
+      environment = concat(local.app_container_environment, [
         { name = "PORT", value = "8000" },
-        { name = "REDIS_URL", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/0" },
-        { name = "S3_BUCKET", value = aws_s3_bucket.assets.id },
-        { name = "AWS_REGION", value = var.aws_region },
-      ]
+      ])
 
-      secrets = [
-        { name = "DATABASE_URL", valueFrom = aws_secretsmanager_secret.database_url.arn },
-        { name = "SECRET_KEY", valueFrom = aws_secretsmanager_secret.app_secret_key.arn },
-        { name = "JWT_SECRET", valueFrom = aws_secretsmanager_secret.jwt_secret.arn },
-      ]
+      # Every secret the app reads, including the ones app/config.py refuses
+      # to start without in production (app_secrets.tf).
+      secrets = local.app_container_secrets
 
       logConfiguration = {
         logDriver = "awslogs"
@@ -182,12 +172,20 @@ resource "aws_ecs_task_definition" "api" {
         }
       }
 
+      # Liveness, deliberately /health and not /health/ready. ECS REPLACES a
+      # task whose container check fails; pointed at readiness, a database or
+      # Redis blip would mark every task unhealthy at once and ECS would kill
+      # and restart the whole service in a loop. Readiness gates traffic and
+      # deployments instead: the ALB target group checks /health/ready
+      # (networking.tf), so an unready task gets no requests, and a new
+      # deployment whose tasks never become ready trips the circuit breaker
+      # and rolls back.
       healthCheck = {
         command     = ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
         interval    = 30
         timeout     = 10
         retries     = 3
-        startPeriod = 15
+        startPeriod = 30
       }
     }
   ])
@@ -206,7 +204,7 @@ resource "aws_ecs_task_definition" "frontend" {
   container_definitions = jsonencode([
     {
       name      = "frontend"
-      image     = "${aws_ecr_repository.frontend.repository_url}:${var.environment}-latest"
+      image     = "${local.ecr_frontend_repository_url}:${var.environment}-latest"
       essential = true
 
       portMappings = [
@@ -246,22 +244,16 @@ resource "aws_ecs_task_definition" "worker" {
   container_definitions = jsonencode([
     {
       name      = "worker"
-      image     = "${aws_ecr_repository.api.repository_url}:${var.environment}-latest"
+      image     = "${local.ecr_api_repository_url}:${var.environment}-latest"
       essential = true
 
       command = ["celery", "-A", "app.tasks", "worker", "-l", "info", "-c", "4"]
 
-      environment = [
-        { name = "ENVIRONMENT", value = var.environment },
-        { name = "REDIS_URL", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/0" },
-        { name = "S3_BUCKET", value = aws_s3_bucket.assets.id },
-        { name = "AWS_REGION", value = var.aws_region },
-      ]
-
-      secrets = [
-        { name = "DATABASE_URL", valueFrom = aws_secretsmanager_secret.database_url.arn },
-        { name = "SECRET_KEY", valueFrom = aws_secretsmanager_secret.app_secret_key.arn },
-      ]
+      # Same settings as the API: the worker imports the same app.config, so
+      # in production it fails fast on the same missing secrets, and it needs
+      # the same LLM, storage, email and Stripe credentials to do its work.
+      environment = local.app_container_environment
+      secrets     = local.app_container_secrets
 
       logConfiguration = {
         logDriver = "awslogs"
@@ -288,20 +280,13 @@ resource "aws_ecs_task_definition" "beat" {
   container_definitions = jsonencode([
     {
       name      = "beat"
-      image     = "${aws_ecr_repository.api.repository_url}:${var.environment}-latest"
+      image     = "${local.ecr_api_repository_url}:${var.environment}-latest"
       essential = true
 
       command = ["celery", "-A", "app.tasks", "beat", "-l", "info"]
 
-      environment = [
-        { name = "ENVIRONMENT", value = var.environment },
-        { name = "REDIS_URL", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/0" },
-      ]
-
-      secrets = [
-        { name = "DATABASE_URL", valueFrom = aws_secretsmanager_secret.database_url.arn },
-        { name = "SECRET_KEY", valueFrom = aws_secretsmanager_secret.app_secret_key.arn },
-      ]
+      environment = local.app_container_environment
+      secrets     = local.app_container_secrets
 
       logConfiguration = {
         logDriver = "awslogs"
@@ -339,13 +324,24 @@ resource "aws_ecs_service" "api" {
     container_port   = 8000
   }
 
+  # Time a new task gets before failing ALB checks (/health/ready) count
+  # against it: the app needs a few seconds to import and open its pools.
+  health_check_grace_period_seconds = 60
+
+  # Rolling update (decision D-9), identical in staging and production; the
+  # deploy workflows only register a new task definition and call
+  # update-service. A deployment whose tasks never pass the readiness check
+  # is stopped by the circuit breaker and ECS rolls the service back to the
+  # last revision that reached steady state. Production keeps full capacity
+  # during a rollout (100% healthy minimum, up to 200% while both run);
+  # staging may dip to half to save a task.
   deployment_circuit_breaker {
     enable   = true
     rollback = true
   }
 
   deployment_maximum_percent         = 200
-  deployment_minimum_healthy_percent = 50
+  deployment_minimum_healthy_percent = var.environment == "production" ? 100 : 50
 
   depends_on = [aws_lb_listener.http]
 
@@ -408,6 +404,12 @@ resource "aws_ecs_service" "worker" {
     rollback = true
   }
 
+  # New workers start before old ones stop, so the queue never loses all
+  # consumers during a deploy. ECS sends SIGTERM first; Celery's warm
+  # shutdown finishes running tasks within the stop timeout.
+  deployment_maximum_percent         = 200
+  deployment_minimum_healthy_percent = 100
+
   lifecycle {
     ignore_changes = [task_definition, desired_count]
   }
@@ -432,6 +434,12 @@ resource "aws_ecs_service" "beat" {
     enable   = true
     rollback = true
   }
+
+  # Stop the old scheduler before starting the new one. The ECS defaults
+  # (100% minimum, 200% maximum) run two beat tasks side by side during
+  # every deploy, and each one enqueues every periodic task.
+  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = 0
 
   lifecycle {
     ignore_changes = [task_definition]

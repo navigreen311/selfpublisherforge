@@ -7,13 +7,12 @@ data normalization, error handling, and the import pipeline.
 from __future__ import annotations
 
 import base64
-import uuid
 from decimal import Decimal
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.modules.analytics.royalty_importer import (
+    RoyaltyImportError,
     _infer_format,
     _parse_date,
     _safe_decimal,
@@ -213,15 +212,19 @@ class TestParseKdpCsv:
         assert len(records) == 0
 
     def test_missing_title_skipped(self):
-        csv_text = "Title,ASIN,Units Sold,Royalty\n" ",B012345678,100,6.99\n" "Valid Book,B098765432,50,4.99\n"
+        csv_text = (
+            "Title,ASIN,Units Sold,Royalty,Royalty Date\n"
+            ",B012345678,100,6.99,2024-01\n"
+            "Valid Book,B098765432,50,4.99,2024-01\n"
+        )
         records = parse_kdp_csv(csv_text)
         assert len(records) == 1
         assert records[0]["title"] == "Valid Book"
 
     def test_computes_net_units_from_sold_and_refunded(self):
         csv_text = (
-            "Title,ASIN,Units Sold,Units Refunded,Net Units Sold,Avg List Price,Royalty,Currency\n"
-            "My Book,B012345678,100,10,0,9.99,6.99,USD\n"
+            "Title,ASIN,Units Sold,Units Refunded,Net Units Sold,Avg List Price,Royalty,Currency,Royalty Date\n"
+            "My Book,B012345678,100,10,0,9.99,6.99,USD,2024-01\n"
         )
         records = parse_kdp_csv(csv_text)
         assert len(records) == 1
@@ -229,7 +232,8 @@ class TestParseKdpCsv:
 
     def test_format_inference(self):
         csv_text = (
-            "Title,ASIN,Royalty Type,Units Sold,Royalty,Currency\n" "My Book,B012345678,Kindle Edition,100,6.99,USD\n"
+            "Title,ASIN,Royalty Type,Units Sold,Royalty,Currency,Royalty Date\n"
+            "My Book,B012345678,Kindle Edition,100,6.99,USD,2024-01\n"
         )
         records = parse_kdp_csv(csv_text)
         assert records[0]["format_type"] == "ebook"
@@ -295,75 +299,92 @@ class TestParseD2DCsv:
 
 
 # ---------- Import pipeline tests ----------
+#
+# These used to run against an AsyncMock session and asserted only that
+# db.add was called -- which a pipeline that wrote garbage, or wrote every row
+# twice, passed just as well. They now import into the real (SQLite) test
+# database. A KDP row without a reporting period is skipped instead of being
+# dated "this month" (P-05: the period is part of the row's natural key).
 
 
+@pytest.fixture
+def org(org_a):
+    return org_a
+
+
+async def _records(db_session, org_id):
+    from sqlalchemy import select
+
+    from app.modules.analytics.models import RoyaltyRecord
+
+    return list((await db_session.execute(select(RoyaltyRecord).where(RoyaltyRecord.org_id == org_id))).scalars())
+
+
+@pytest.mark.usefixtures("tenant_bypass")
 class TestImportRoyalties:
-    @pytest.fixture
-    def org_id(self):
-        return uuid.uuid4()
-
-    @pytest.fixture
-    def mock_db(self):
-        db = AsyncMock()
-        db.add = MagicMock()
-        db.flush = AsyncMock()
-        return db
-
     @pytest.mark.asyncio
-    async def test_import_kdp_csv(self, mock_db, org_id):
+    async def test_import_kdp_csv(self, db_session, org):
         csv_text = (
-            "Title,ASIN,Marketplace,Units Sold,Royalty,Currency\n"
-            "Book One,B012345678,Amazon.com,50,3.49,USD\n"
-            "Book Two,B098765432,Amazon.com,25,1.74,USD\n"
+            "Title,ASIN,Marketplace,Units Sold,Royalty,Currency,Royalty Date\n"
+            "Book One,B012345678,Amazon.com,50,3.49,USD,2024-01\n"
+            "Book Two,B098765432,Amazon.com,25,1.74,USD,2024-01\n"
         )
         encoded = base64.b64encode(csv_text.encode()).decode()
 
-        result = await import_royalties(mock_db, org_id, Platform.KDP, encoded)
+        result = await import_royalties(db_session, org.org_id, Platform.KDP, encoded)
 
         assert result.records_imported == 2
+        assert result.records_created == 2
         assert result.records_skipped == 0
         assert result.platform == "kdp"
-        assert len(result.errors) == 0
+        assert result.errors == []
+        rows = await _records(db_session, org.org_id)
+        assert sorted(r.title for r in rows) == ["Book One", "Book Two"]
 
     @pytest.mark.asyncio
-    async def test_import_empty_content(self, mock_db, org_id):
-        csv_text = "Title,ASIN\n"
-        encoded = base64.b64encode(csv_text.encode()).decode()
+    async def test_kdp_row_without_period_is_skipped_not_dated_today(self, db_session, org):
+        csv_text = "Title,ASIN,Units Sold,Royalty,Currency\nBook One,B012345678,50,3.49,USD\n"
 
-        result = await import_royalties(mock_db, org_id, Platform.KDP, encoded)
+        result = await import_royalties(db_session, org.org_id, Platform.KDP, csv_text)
 
         assert result.records_imported == 0
-        assert "No valid records" in result.errors[0]
+        assert result.records_skipped == 1
+        assert "reporting period" in result.errors[0]
+        assert await _records(db_session, org.org_id) == []
 
     @pytest.mark.asyncio
-    async def test_import_unsupported_platform(self, mock_db, org_id):
-        result = await import_royalties(mock_db, org_id, Platform.OTHER, "data")
+    async def test_import_empty_content(self, db_session, org):
+        encoded = base64.b64encode(b"Title,ASIN\n").decode()
+
+        result = await import_royalties(db_session, org.org_id, Platform.KDP, encoded)
 
         assert result.records_imported == 0
-        assert "Unsupported platform" in result.errors[0]
+        assert "No valid records" in result.errors[-1]
 
     @pytest.mark.asyncio
-    async def test_import_plain_text_csv(self, mock_db, org_id):
-        """Test that non-base64 text is handled gracefully."""
-        csv_text = "Title,ASIN,Units Sold,Royalty,Currency\n" "My Book,B012345678,10,6.99,USD\n"
-        result = await import_royalties(mock_db, org_id, Platform.KDP, csv_text)
+    async def test_import_unsupported_platform(self, db_session, org):
+        with pytest.raises(RoyaltyImportError, match="Unsupported platform"):
+            await import_royalties(db_session, org.org_id, Platform.OTHER, "data")
+
+    @pytest.mark.asyncio
+    async def test_import_plain_text_csv(self, db_session, org):
+        csv_text = "Title,ASIN,Units Sold,Royalty,Currency,Royalty Date\nMy Book,B012345678,10,6.99,USD,2024-01\n"
+        result = await import_royalties(db_session, org.org_id, Platform.KDP, csv_text)
 
         assert result.records_imported == 1
         assert result.records_skipped == 0
 
     @pytest.mark.asyncio
-    async def test_import_sets_batch_id(self, mock_db, org_id):
-        csv_text = "Title,ASIN,Units Sold,Royalty,Currency\n" "Book A,B012345678,10,6.99,USD\n"
-        encoded = base64.b64encode(csv_text.encode()).decode()
+    async def test_import_sets_batch_id(self, db_session, org):
+        csv_text = "Title,ASIN,Units Sold,Royalty,Currency,Royalty Date\nBook A,B012345678,10,6.99,USD,2024-01\n"
 
-        result = await import_royalties(mock_db, org_id, Platform.KDP, encoded)
+        result = await import_royalties(db_session, org.org_id, Platform.KDP, csv_text)
 
-        assert result.import_batch_id is not None
-        # Verify db.add was called
-        assert mock_db.add.called
+        rows = await _records(db_session, org.org_id)
+        assert [r.import_batch_id for r in rows] == [result.import_batch_id]
 
     @pytest.mark.asyncio
-    async def test_import_ingram_spark(self, mock_db, org_id):
+    async def test_import_ingram_spark(self, db_session, org):
         csv_text = (
             "Title,ISBN,Format,Quantity,Publisher Compensation,"
             "Currency Code,Sale/Return,Reporting Date\n"
@@ -371,20 +392,20 @@ class TestImportRoyalties:
         )
         encoded = base64.b64encode(csv_text.encode()).decode()
 
-        result = await import_royalties(mock_db, org_id, Platform.INGRAM_SPARK, encoded)
+        result = await import_royalties(db_session, org.org_id, Platform.INGRAM_SPARK, encoded)
 
         assert result.records_imported == 1
         assert result.platform == "ingram_spark"
 
     @pytest.mark.asyncio
-    async def test_import_d2d(self, mock_db, org_id):
+    async def test_import_d2d(self, db_session, org):
         csv_text = (
             "Title,ISBN,Channel,Payout,Currency,Period,Units\n"
             "eBook Title,9781234567890,Apple Books,15.00,USD,January 2024,10\n"
         )
         encoded = base64.b64encode(csv_text.encode()).decode()
 
-        result = await import_royalties(mock_db, org_id, Platform.DRAFT2DIGITAL, encoded)
+        result = await import_royalties(db_session, org.org_id, Platform.DRAFT2DIGITAL, encoded)
 
         assert result.records_imported == 1
         assert result.platform == "draft2digital"
