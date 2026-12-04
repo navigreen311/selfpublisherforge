@@ -15,12 +15,6 @@ export enum AlertType {
   VELOCITY_DROP = "velocity_drop",
   RATING_DECLINE = "rating_decline",
   COMPETITOR_SURGE = "competitor_surge",
-  NEW_REVIEW = "new_review",
-  NEGATIVE_REVIEW = "negative_review",
-  RATING_DROP = "rating_drop",
-  VELOCITY_CHANGE = "velocity_change",
-  FAKE_REVIEW = "fake_review",
-  WEEKLY_SUMMARY = "weekly_summary",
 }
 
 export enum AlertSeverity {
@@ -73,14 +67,12 @@ export interface Review {
   analyzed_at: string | null;
   created_at: string;
   updated_at: string;
-  // Enhanced fields
-  read?: boolean;
-  flagged?: boolean;
-  flag_notes?: string;
-  is_suspicious?: boolean;
-  actionable_suggestion?: string;
-  extracted_themes?: string[];
-  book_title?: string;
+  // Author-side triage (P-07). Present on every review the API returns.
+  is_read?: boolean;
+  is_flagged?: boolean;
+  flag_notes?: string | null;
+  /** Shown on the book's public widget (only when the book has an enabled widget). */
+  widget_published?: boolean;
 }
 
 export interface ThemeItem {
@@ -139,11 +131,6 @@ export interface ReviewAlert {
   acknowledged_by: string | null;
   created_at: string;
   updated_at: string;
-  // Enhanced
-  active?: boolean;
-  config?: Record<string, unknown>;
-  delivery_channels?: string[];
-  last_triggered_at?: string;
 }
 
 export interface ReputationHealthMetrics {
@@ -187,39 +174,41 @@ export interface AlertListParams {
 }
 
 // ---------------------------------------------------------------------------
-// Enhanced Stats
+// Computed views (P-07). Everything is derived from the org's stored reviews;
+// sentiment fields are null until reviews have been analysed.
 // ---------------------------------------------------------------------------
 
 export interface ReviewStats {
   total: number;
-  avg_rating: number;
+  analyzed_count: number;
+  avg_rating: number | null;
   this_month: number;
-  this_month_change_pct: number;
-  sentiment_score: number;
+  last_month: number;
+  /** null when last month had no reviews (no baseline to compare with). */
+  this_month_change_pct: number | null;
+  /** 0-100, null when no review has been analysed. */
+  sentiment_score: number | null;
+  /** Reviews per week over the last four weeks. */
   velocity: number;
-  genre_avg_velocity: number;
   needs_attention: number;
   book_count: number;
-  rating_distribution: Record<number, number>;
+  rating_distribution: Record<string, number>;
 }
-
-// ---------------------------------------------------------------------------
-// Sentiment Trend
-// ---------------------------------------------------------------------------
 
 export interface SentimentTrendPoint {
+  /** YYYY-MM */
   date: string;
-  sentiment_score: number;
-  genre_avg: number;
+  review_count: number;
+  avg_rating: number | null;
+  sentiment_score: number | null;
 }
+
+export type TrendPeriod = "3m" | "6m" | "12m" | "all";
 
 export interface SentimentTrendResponse {
+  period: TrendPeriod;
   data: SentimentTrendPoint[];
 }
-
-// ---------------------------------------------------------------------------
-// Insights
-// ---------------------------------------------------------------------------
 
 export interface InsightTheme {
   theme: string;
@@ -234,13 +223,59 @@ export interface KeywordCloudItem {
 }
 
 export interface ReviewInsightsResponse {
+  total_reviews: number;
+  analyzed_count: number;
   positive_themes: InsightTheme[];
   negative_themes: InsightTheme[];
   keyword_cloud: KeywordCloudItem[];
-  ai_summary: string;
   action_items: string[];
-  velocity_data: { week: string; yours: number; genre_avg: number }[];
+  velocity_data: { week: string; count: number }[];
   computed_at: string;
+}
+
+export interface InsightSummaryResponse {
+  summary: string;
+  review_count: number;
+  computed_at: string;
+}
+
+export interface BatchAnalysisResponse {
+  total_analyzed: number;
+  sentiment_breakdown: SentimentBreakdown;
+  top_themes: ThemeItem[];
+  top_complaints: string[];
+  top_praise: string[];
+  actionable_insights: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Ingestion (manual entry + CSV paste: there is no store API behind reviews)
+// ---------------------------------------------------------------------------
+
+export interface CreateReviewRequest {
+  book_id: string;
+  source?: ReviewSource;
+  star_rating: number;
+  title?: string;
+  body?: string;
+  reviewer_name?: string;
+  review_date?: string;
+  verified_purchase?: boolean;
+  is_competitor?: boolean;
+  source_review_id?: string;
+}
+
+export interface ImportReviewsRequest {
+  book_id: string;
+  source?: ReviewSource;
+  is_competitor?: boolean;
+  csv_text: string;
+}
+
+export interface ImportReviewsResult {
+  imported: number;
+  skipped_duplicates: number;
+  errors: { row: number; error: string }[];
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +296,7 @@ export interface ARCCampaign {
   copies_sent: number;
   reviews_received: number;
   deadline: string | null;
-  recipients: { email: string; name: string; sent_at: string; reviewed: boolean }[];
+  recipients: { email: string; name: string; sent_at: string | null; reviewed: boolean }[];
   created_at: string;
 }
 
@@ -276,46 +311,88 @@ export interface EmailSequenceResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Book with review summary (for Your Books tab)
+// Per-book summary (Your Books tab)
 // ---------------------------------------------------------------------------
 
 export interface BookReviewSummary {
   book_id: string;
-  title: string;
-  cover_url?: string;
+  title: string | null;
   rating: number;
   review_count: number;
-  publish_date?: string;
-  sentiment_score: number;
+  sentiment_score: number | null;
   velocity: number;
   this_month: number;
   positive_themes: string[];
   negative_themes: string[];
-  positive_pct: number;
+  positive_pct: number | null;
 }
 
 // ---------------------------------------------------------------------------
-// Alert notification event
+// Alerts: fired alerts (history) and the rules that decide which checks run
 // ---------------------------------------------------------------------------
 
 export interface AlertNotification {
   id: string;
   alert_type: string;
+  title: string;
   message: string;
-  book_title?: string;
+  book_id: string;
+  book_title: string | null;
   severity: string;
   read: boolean;
   created_at: string;
 }
 
+export interface ReviewAlertRule {
+  id: string;
+  alert_type: AlertType;
+  book_id: string | null;
+  book_title: string | null;
+  config: Record<string, number> | null;
+  delivery_channels: string[] | null;
+  active: boolean;
+  created_at: string;
+}
+
+export interface CreateAlertRuleRequest {
+  alert_type: AlertType;
+  book_id?: string;
+  config?: Record<string, number>;
+  active?: boolean;
+}
+
 // ---------------------------------------------------------------------------
-// Create/Update Alert
+// Embeddable widget (author side)
 // ---------------------------------------------------------------------------
 
-export interface CreateReviewAlertRequest {
-  alert_type: string;
-  book_id?: string;
-  config: Record<string, unknown>;
-  delivery_channels?: string[];
-  active?: boolean;
+export interface ReviewWidget {
+  id: string;
+  book_id: string;
+  book_title: string | null;
+  public_token: string;
+  enabled: boolean;
+  title: string | null;
+  max_reviews: number;
+  show_reviewer_name: boolean;
+  published_review_count: number;
+  /** Path of the public script, relative to the API origin. */
+  script_path: string;
+  data_path: string;
+  created_at: string;
+}
+
+export interface CreateWidgetRequest {
+  book_id: string;
+  title?: string;
+  max_reviews?: number;
+  show_reviewer_name?: boolean;
+  enabled?: boolean;
+}
+
+export interface UpdateWidgetRequest {
+  title?: string | null;
+  max_reviews?: number;
+  show_reviewer_name?: boolean;
+  enabled?: boolean;
+  rotate_token?: boolean;
 }

@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import record_audit as record_platform_audit
 from app.core.exceptions import AppException
 from app.modules.agent_system.audit import record_audit
 from app.modules.agent_system.cancellation import ensure_org_not_stopped
@@ -169,6 +170,16 @@ async def update_agent_config(
         resource_id=agent_id,
         details={"updates": update_data},
         ip_address=ip_address,
+    )
+    await record_platform_audit(
+        db,
+        actor_user_id=actor_id,
+        org_id=org_id,
+        action="agents.agent_configured",
+        target_type="agent",
+        target_id=agent_id,
+        metadata={"fields": sorted(update_data)},
+        ip=ip_address,
     )
 
     return agent
@@ -399,6 +410,11 @@ async def cancel_task(
     task.completed_at = datetime.now(UTC)
     await db.flush()
     await db.refresh(task)
+    if task.celery_task_id:
+        # Drop the queued message too; a running executor stops at its next checkpoint.
+        from app.modules.agent_system.governance import revoke_queued_work
+
+        await revoke_queued_work([task.celery_task_id])
 
     await record_audit(
         db,
@@ -582,6 +598,16 @@ async def update_budget(
         resource_id=budget.id,
         details={"agent_id": str(agent_id), "updates": update_data},
         ip_address=ip_address,
+    )
+    await record_platform_audit(
+        db,
+        actor_user_id=actor_id,
+        org_id=org_id,
+        action="agents.budget_updated",
+        target_type="agent_budget",
+        target_id=budget.id,
+        metadata={"agent_id": str(agent_id), "updates": update_data},
+        ip=ip_address,
     )
 
     return budget

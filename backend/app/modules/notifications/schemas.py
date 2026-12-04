@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.notifications.models import NotificationChannel, NotificationType
 
@@ -21,6 +21,9 @@ class CreateNotification(BaseModel):
     title: str = Field(..., max_length=255)
     message: str
     data: dict | None = None
+    # The preference category (event type) this notification belongs to, e.g.
+    # ``security_alert``. Omitted = derived from ``type`` (see delivery.py).
+    event_type: str | None = Field(default=None, max_length=100)
 
 
 class NotificationOut(BaseModel):
@@ -72,5 +75,16 @@ class PreferenceItem(BaseModel):
     """A single preference toggle."""
 
     channel: NotificationChannel
-    category: str
+    category: str = Field(..., min_length=1, max_length=100)
     enabled: bool
+
+    @field_validator("category")
+    @classmethod
+    def _not_reserved(cls, value: str) -> str:
+        # The per-user settings row (quiet hours) uses a reserved category;
+        # it is edited through /settings/notifications only.
+        from app.modules.notifications.delivery import USER_SETTINGS_CATEGORY
+
+        if value == USER_SETTINGS_CATEGORY:
+            raise ValueError(f"category {USER_SETTINGS_CATEGORY!r} is reserved")
+        return value

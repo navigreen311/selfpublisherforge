@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_role
 from app.core.pagination import PaginatedResponse
 from app.database import get_db
 from app.modules.analytics import service
@@ -46,6 +46,10 @@ from app.modules.analytics.schemas import (
 )
 
 router = APIRouter()
+
+# Royalty imports write financial records for the whole organisation; the
+# same roles as POST /api/v1/royalties/import (writers and viewers read only).
+ROYALTY_IMPORT_ROLES = ("owner", "admin", "editor")
 
 
 # ---------- Dashboard ----------
@@ -131,10 +135,10 @@ async def get_royalties(
 async def import_royalties(
     request: RoyaltyImportRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_role(*ROYALTY_IMPORT_ROLES)),
 ) -> RoyaltyImportResponse:
     """Import royalty data from a CSV file (base64-encoded)."""
-    return await service.import_royalty_data(db, current_user["org_id"], request)
+    return await service.import_royalty_data(db, current_user["org_id"], request, current_user.get("user_id"))
 
 
 # ---------- Portfolio ----------

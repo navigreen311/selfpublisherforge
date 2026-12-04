@@ -19,6 +19,36 @@ from app.modules.realtime.manager import ConnectionManager
 from app.modules.realtime.router import router
 from app.modules.realtime.schemas import WSChannel
 
+
+# P-01: the realtime endpoints now authenticate with the same checks as
+# get_current_user (live session, active user, org match), which needs a
+# database this minimal app does not have. These tests cover room and
+# broadcast mechanics, so authentication is stubbed to "a valid JWT
+# signature" here; real authentication is covered by
+# tests/integration/test_p01_websocket_auth.py.
+async def _stub_authenticate_websocket(websocket, token):
+    from app.core.security import decode_token
+
+    try:
+        payload = decode_token(token) if token else None
+    except ValueError:
+        payload = None
+    if not payload or not payload.get("sub"):
+        await websocket.close(code=1008, reason="Invalid token")
+        return None
+    return {"user_id": payload["sub"], "org_id": payload.get("org_id"), "role": payload.get("role"), "session_id": None}
+
+
+async def _stub_authorize_ws_room(websocket, channel, room_id, org_id):
+    """Org rooms keep the real rule; book/project rooms (no DB here) are admitted."""
+    from app.modules.realtime.router import _ORG_ROOM_CHANNELS
+
+    if channel in _ORG_ROOM_CHANNELS and room_id != str(org_id):
+        await websocket.close(code=1008, reason="Room not found")
+        return False
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -40,7 +70,11 @@ def test_app(test_manager: ConnectionManager) -> FastAPI:
 
 @pytest.fixture()
 def client(test_app: FastAPI, test_manager: ConnectionManager) -> TestClient:
-    with patch("app.modules.realtime.router.manager", test_manager):
+    with (
+        patch("app.modules.realtime.router.manager", test_manager),
+        patch("app.modules.realtime.router.authenticate_websocket", _stub_authenticate_websocket),
+        patch("app.modules.realtime.router.authorize_ws_room", _stub_authorize_ws_room),
+    ):
         yield TestClient(test_app)
 
 

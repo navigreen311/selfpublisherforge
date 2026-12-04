@@ -4,25 +4,31 @@ All endpoints under /api/v1/agents. The prefix is applied once, by main.py's
 ``include_router(..., prefix=f"{prefix}/agents")``; paths here must not repeat
 it (they used to, which put half the API at /api/v1/agents/agents/...).
 
-Roles (D-3): reads are open to every member of the org, viewer included;
-anything that creates, changes, runs or stops agent work needs WRITE_ROLES;
-agent permission/budget config and the emergency stop / resume need
-owner or admin.
+Roles (D-3, D-7): reads are open to every member of the org, viewer
+included; creating, running, approving, rejecting, cancelling or stopping
+agent *tasks* needs WRITE_ROLES; creating, configuring or deleting an *agent*
+(D-7), budgets, and the emergency stop / resume need owner or admin.
+
+Task runs go to the real executor through Celery (``runs.start_task_run``);
+nothing here simulates work.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
 
+from app.core.audit import record_audit as record_platform_audit
 from app.core.dependencies import get_current_user, require_role
 from app.database import get_db
-from app.modules.agent_system import service
+from app.modules.agent_system import runs, service
 from app.modules.agent_system.audit import list_audit_entries, record_audit
+from app.modules.agent_system.budgets import get_org_budget, set_org_budget, to_org_budget
 from app.modules.agent_system.cancellation import ensure_org_not_stopped, get_org_control
 from app.modules.agent_system.governance import (
     emergency_stop as gov_emergency_stop,
@@ -49,6 +55,8 @@ from app.modules.agent_system.schemas import (
     CustomAgentCreateRequest,
     EmergencyStopResponse,
     EmergencyStopStatusResponse,
+    OrgBudgetResponse,
+    OrgBudgetUpdate,
     TaskApproveRequest,
     TaskCancelRequest,
     TaskCreate,
@@ -70,6 +78,8 @@ router = APIRouter()
 WRITE_ROLES = ("owner", "admin", "editor", "writer")
 # The kill switch and its resume are owner/admin only.
 STOP_ROLES = ("owner", "admin")
+# Creating, configuring and deleting agents is owner/admin only (D-7).
+AGENT_ADMIN_ROLES = ("owner", "admin")
 
 
 def _get_client_ip(request: Request) -> str | None:
@@ -150,7 +160,7 @@ async def update_agent_config(
     payload: AgentConfigUpdate,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("admin", "owner")),
+    current_user: dict = Depends(require_role(*AGENT_ADMIN_ROLES)),
 ):
     """Update agent configuration (permissions, model, budget)."""
     agent = await service.update_agent_config(
@@ -400,6 +410,38 @@ async def list_workflows(
     )
 
 
+@router.post(
+    "/workflows/{workflow_id}/run",
+    response_model=WorkflowResponse,
+    summary="Run workflow",
+    description=(
+        "Start a draft workflow (or resume a paused one) on the real executor, through the "
+        "agent task queue. Refused while the emergency stop is active."
+    ),
+)
+async def run_workflow(
+    workflow_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+):
+    """Enqueue a workflow for the worker (``agent_system.execute_workflow``)."""
+    from app.modules.agent_system.models import WorkflowStatus
+    from app.tasks.agent_system import AgentQueueUnavailable, enqueue_agent_workflow
+
+    workflow = await service.get_workflow(db, workflow_id, current_user["org_id"])
+    if workflow.status not in (WorkflowStatus.DRAFT, WorkflowStatus.PAUSED):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot run a workflow in status '{workflow.status.value}'.",
+        )
+    try:
+        await enqueue_agent_workflow(db, workflow, user_role=current_user.get("role", "viewer"))
+    except AgentQueueUnavailable:
+        raise runs.AgentQueueUnavailableError() from None
+    await db.refresh(workflow)
+    return WorkflowResponse.model_validate(workflow)
+
+
 # ---------------------------------------------------------------------------
 # Budget endpoints
 # ---------------------------------------------------------------------------
@@ -439,7 +481,7 @@ async def update_budgets(
     request: Request,
     agent_id: UUID = Query(...),
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role("admin", "owner")),
+    current_user: dict = Depends(require_role(*AGENT_ADMIN_ROLES)),
 ):
     """Update budget limits for a specific agent."""
     budget = await service.update_budget(
@@ -459,6 +501,59 @@ async def update_budgets(
     result.daily_usd_pct = pcts["daily_usd_pct"]
     result.monthly_usd_pct = pcts["monthly_usd_pct"]
     return result
+
+
+def _org_budget_response(org_id: UUID, row) -> OrgBudgetResponse:  # type: ignore[no-untyped-def]
+    if row is None:
+        return OrgBudgetResponse(org_id=org_id)
+    view = to_org_budget(row)
+    return OrgBudgetResponse(
+        org_id=org_id,
+        monthly_usd_limit=float(row.monthly_usd_limit) if row.monthly_usd_limit is not None else None,
+        per_task_usd_limit=float(row.per_task_usd_limit) if row.per_task_usd_limit is not None else None,
+        spent_usd_this_month=view.spent_usd,
+        period_start=view.period_start.date(),
+    )
+
+
+@router.get(
+    "/budgets/org",
+    response_model=OrgBudgetResponse,
+    summary="Get the organization's agent budget",
+    description="Org-wide monthly and per-task USD limits for agent work, and this month's spend.",
+)
+async def get_org_agent_budget(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Read the org's persisted agent budget (null limits = none set)."""
+    row = await get_org_budget(db, current_user["org_id"])
+    return _org_budget_response(current_user["org_id"], row)
+
+
+@router.put(
+    "/budgets/org",
+    response_model=OrgBudgetResponse,
+    summary="Set the organization's agent budget",
+    description="Set org-wide monthly and per-task USD limits (null = no limit). Requires admin or owner role.",
+)
+async def put_org_agent_budget(
+    payload: OrgBudgetUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_role(*AGENT_ADMIN_ROLES)),
+):
+    """Persist the org's agent budget; audited."""
+    row = await set_org_budget(
+        db,
+        current_user["org_id"],
+        monthly_usd_limit=payload.monthly_usd_limit,
+        per_task_usd_limit=payload.per_task_usd_limit,
+        actor_id=current_user["user_id"],
+        ip_address=_get_client_ip(request),
+    )
+    await db.commit()
+    return _org_budget_response(current_user["org_id"], row)
 
 
 # ---------------------------------------------------------------------------
@@ -605,9 +700,7 @@ async def create_agent_task(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
-    """Create and execute a task for a specific agent."""
-    from app.modules.agent_system.task_runner import execute_task
-
+    """Create a task for a specific agent and hand it to the real executor."""
     if payload.agent_id is not None and payload.agent_id != agent_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -642,19 +735,9 @@ async def create_agent_task(
         ip_address=_get_client_ip(request),
     )
 
-    # Execute the task
-    result = await execute_task(db, task, agent)
-
-    return TaskExecutionResponse(
-        task_id=result["task_id"],
-        status=result["status"],
-        progress=result["progress"],
-        steps=result["steps"],
-        output=result.get("output"),
-        tokens_used=result["tokens_used"],
-        cost=result["cost"],
-        execution_time_seconds=result.get("execution_time_seconds"),
-    )
+    # Enqueue for the real executor (Celery); the response reports the row.
+    task = await runs.start_task_run(db, task, user_role=current_user.get("role", "viewer"))
+    return TaskExecutionResponse(**runs.execution_payload(task))
 
 
 @router.post(
@@ -668,9 +751,7 @@ async def regenerate_task(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
-    """Regenerate task output."""
-    from app.modules.agent_system.task_runner import execute_task
-
+    """Regenerate task output: run the task again on the real executor."""
     task = await service.get_task(db, task_id, current_user["org_id"])
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
@@ -686,23 +767,19 @@ async def regenerate_task(
             detail=f"Cannot regenerate a task in status '{task.status.value}'; create a new task instead.",
         )
 
-    # Reset task status and re-execute
+    # Reset the run fields and re-enqueue. Spend already recorded stays recorded.
     task.status = TaskStatus.PENDING
     task.output_data = None
+    task.error_message = None
+    task.tokens_used = 0
+    task.cost_usd = Decimal("0")
+    task.quality_score = None
+    task.started_at = None
+    task.completed_at = None
     await db.commit()
 
-    result = await execute_task(db, task, agent)
-
-    return TaskExecutionResponse(
-        task_id=result["task_id"],
-        status=result["status"],
-        progress=result["progress"],
-        steps=result["steps"],
-        output=result.get("output"),
-        tokens_used=result["tokens_used"],
-        cost=result["cost"],
-        execution_time_seconds=result.get("execution_time_seconds"),
-    )
+    task = await runs.start_task_run(db, task, user_role=current_user.get("role", "viewer"))
+    return TaskExecutionResponse(**runs.execution_payload(task))
 
 
 @router.post(
@@ -737,13 +814,18 @@ async def rate_task(
 )
 async def stop_running_task(
     task_id: UUID,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_role(*WRITE_ROLES)),
 ):
-    """Stop a running task."""
-    from app.modules.agent_system.task_runner import stop_task
-
-    task = await stop_task(db, task_id, current_user["org_id"])
+    """Stop a running task (and revoke its queued Celery message)."""
+    task = await runs.stop_task(
+        db,
+        task_id,
+        current_user["org_id"],
+        actor_id=current_user["user_id"],
+        ip_address=_get_client_ip(request),
+    )
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
@@ -760,16 +842,14 @@ async def stream_task(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Stream task execution progress via SSE."""
-    from app.modules.agent_system.task_runner import stream_task_execution
-
+    """Stream the task's real progress (read from its row) via SSE."""
     # Verify task exists
     task = await service.get_task(db, task_id, current_user["org_id"])
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
     return StreamingResponse(
-        stream_task_execution(db, task_id),
+        runs.stream_task_progress(db, task_id, current_user["org_id"]),
         media_type="text/event-stream",
     )
 
@@ -873,14 +953,14 @@ async def get_agent_usage(
     "/{agent_id}",
     response_model=AgentResponse,
     summary="Configure agent",
-    description="Update agent configuration and settings.",
+    description="Update agent configuration and settings. Requires owner or admin role (D-7).",
 )
 async def configure_agent(
     agent_id: UUID,
     payload: AgentConfigureRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+    current_user: dict = Depends(require_role(*AGENT_ADMIN_ROLES)),
 ):
     """Configure agent settings."""
     # Map AgentConfigureRequest to AgentConfigUpdate -- only the fields the
@@ -922,13 +1002,13 @@ async def configure_agent(
     response_model=AgentResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create custom agent",
-    description="Create a new custom agent with specific capabilities.",
+    description="Create a new custom agent with specific capabilities. Requires owner or admin role (D-7).",
 )
 async def create_custom_agent(
     payload: CustomAgentCreateRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+    current_user: dict = Depends(require_role(*AGENT_ADMIN_ROLES)),
 ):
     """Create a custom agent."""
     from app.modules.agent_system.models import Agent, AgentType
@@ -968,6 +1048,17 @@ async def create_custom_agent(
         details={"action": "created_custom_agent", "name": payload.name},
         ip_address=_get_client_ip(request),
     )
+    await record_platform_audit(
+        db,
+        actor_user_id=current_user["user_id"],
+        org_id=current_user["org_id"],
+        action="agents.agent_created",
+        target_type="agent",
+        target_id=agent.id,
+        metadata={"name": payload.name},
+        ip=_get_client_ip(request),
+    )
+    await db.commit()
 
     return AgentResponse.model_validate(agent)
 
@@ -976,13 +1067,13 @@ async def create_custom_agent(
     "/{agent_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete custom agent",
-    description="Delete a custom agent (soft delete).",
+    description="Delete a custom agent (soft delete). Requires owner or admin role (D-7).",
 )
 async def delete_custom_agent(
     agent_id: UUID,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_role(*WRITE_ROLES)),
+    current_user: dict = Depends(require_role(*AGENT_ADMIN_ROLES)),
 ):
     """Delete a custom agent."""
     agent = await service.get_agent(db, agent_id, current_user["org_id"])
@@ -1012,3 +1103,14 @@ async def delete_custom_agent(
         details={"action": "deleted_custom_agent", "name": agent.name},
         ip_address=_get_client_ip(request),
     )
+    await record_platform_audit(
+        db,
+        actor_user_id=current_user["user_id"],
+        org_id=current_user["org_id"],
+        action="agents.agent_deleted",
+        target_type="agent",
+        target_id=agent.id,
+        metadata={"name": agent.name},
+        ip=_get_client_ip(request),
+    )
+    await db.commit()
