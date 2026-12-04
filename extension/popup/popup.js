@@ -10,7 +10,10 @@ const loginSection = document.getElementById("login-section");
 const actionsSection = document.getElementById("actions-section");
 const authStatus = document.getElementById("auth-status");
 const apiUrlInput = document.getElementById("api-url");
-const apiTokenInput = document.getElementById("api-token");
+const apiKeyInput = document.getElementById("api-key");
+
+// API keys are minted in the web app (Settings -> API keys) and start with this.
+const API_KEY_PREFIX = "spf_";
 const btnConnect = document.getElementById("btn-connect");
 const btnExtract = document.getElementById("btn-extract");
 const btnSidebar = document.getElementById("btn-sidebar");
@@ -106,18 +109,19 @@ function validateApiUrl(url) {
 }
 
 /**
- * Ping the API health endpoint to test the connection.
+ * Check the API key against an authenticated endpoint. (This used to ping
+ * /api/v1/health, which needs no credentials, so any token "worked".)
  * Returns { success: true } or { success: false, error: string }.
  */
-async function testConnection(apiUrl, apiToken) {
+async function testConnection(apiUrl, apiKey) {
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
 
-    const response = await fetch(`${apiUrl}/api/v1/health`, {
+    const response = await fetch(`${apiUrl}/api/v1/users/me`, {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${apiToken}`,
+        Authorization: `Bearer ${apiKey}`,
         Accept: "application/json",
       },
       signal: controller.signal,
@@ -128,7 +132,7 @@ async function testConnection(apiUrl, apiToken) {
     if (response.status === 401 || response.status === 403) {
       return {
         success: false,
-        error: "Authentication failed. Please check your API token.",
+        error: "API key rejected. Check it was copied in full and has not been revoked or expired.",
       };
     }
 
@@ -187,14 +191,26 @@ async function init() {
   }
 
   try {
-    const { apiUrl, apiToken, updateAvailable } =
-      await chrome.storage.local.get(["apiUrl", "apiToken", "updateAvailable"]);
+    const { apiUrl, apiKey, apiToken, updateAvailable } = await chrome.storage.local.get([
+      "apiUrl",
+      "apiKey",
+      "apiToken",
+      "updateAvailable",
+    ]);
 
-    if (apiUrl && apiToken) {
+    if (apiUrl && apiKey) {
       apiUrlInput.value = apiUrl;
       showActions();
     } else {
+      if (apiUrl) apiUrlInput.value = apiUrl;
       showLogin();
+      if (apiToken) {
+        // Connected with a pasted login token by an older version.
+        showStatusMessage(
+          "The extension now connects with an API key. Create one under Settings → API keys and paste it here.",
+          true
+        );
+      }
     }
 
     // Show / hide the update badge based on stored flag
@@ -212,13 +228,13 @@ async function init() {
 
 btnConnect.addEventListener("click", async () => {
   const apiUrl = apiUrlInput.value.trim().replace(/\/+$/, "");
-  const apiToken = apiTokenInput.value.trim();
+  const apiKey = apiKeyInput.value.trim();
 
   // Clear previous status messages
   hideStatusMessage();
 
-  if (!apiUrl || !apiToken) {
-    showStatusMessage("Please enter both API URL and token.", true);
+  if (!apiUrl || !apiKey) {
+    showStatusMessage("Please enter both the API URL and an API key.", true);
     return;
   }
 
@@ -229,9 +245,12 @@ btnConnect.addEventListener("click", async () => {
     return;
   }
 
-  // Validate API token length
-  if (apiToken.length < 1 || apiToken.length > 500) {
-    showStatusMessage("API token must be between 1 and 500 characters.", true);
+  // Validate the API key format (a pasted login token is not an API key)
+  if (!apiKey.startsWith(API_KEY_PREFIX) || apiKey.length > 200) {
+    showStatusMessage(
+      `That is not an API key. Keys start with "${API_KEY_PREFIX}" and are created under Settings → API keys.`,
+      true
+    );
     return;
   }
 
@@ -241,7 +260,7 @@ btnConnect.addEventListener("click", async () => {
 
   try {
     // Test the connection by pinging the health endpoint directly
-    const connectionResult = await testConnection(apiUrl, apiToken);
+    const connectionResult = await testConnection(apiUrl, apiKey);
 
     if (!connectionResult.success) {
       showStatusMessage(connectionResult.error, true);
@@ -251,8 +270,10 @@ btnConnect.addEventListener("click", async () => {
       return;
     }
 
-    // Connection succeeded — persist credentials
-    await chrome.storage.local.set({ apiUrl, apiToken });
+    // Connection succeeded — persist the key; drop any legacy login token
+    await chrome.storage.local.set({ apiUrl, apiKey });
+    await chrome.storage.local.remove(["apiToken"]);
+    apiKeyInput.value = "";
 
     // Also verify via the background service worker
     const res = await sendMessage("healthCheck");
@@ -261,7 +282,7 @@ btnConnect.addEventListener("click", async () => {
       showActions();
     } else {
       showStatusMessage(
-        "Direct connection succeeded but background check failed. Check your URL and token.",
+        "Direct connection succeeded but background check failed. Check your URL and API key.",
         true
       );
       showLogin();
@@ -276,7 +297,7 @@ btnConnect.addEventListener("click", async () => {
       );
     } else if (msg.includes("401") || msg.includes("403") || msg.toLowerCase().includes("auth")) {
       showStatusMessage(
-        "Authentication error: Your API token was rejected. Please verify it.",
+        "Authentication error: Your API key was rejected. Please verify it.",
         true
       );
     } else {
@@ -413,7 +434,7 @@ btnClip.addEventListener("click", async () => {
 // ---------------------------------------------------------------------------
 
 btnDisconnect.addEventListener("click", async () => {
-  await chrome.storage.local.remove(["apiUrl", "apiToken"]);
+  await chrome.storage.local.remove(["apiUrl", "apiKey", "apiToken"]);
   showLogin();
 });
 

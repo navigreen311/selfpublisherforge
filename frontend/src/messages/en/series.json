@@ -1,1 +1,74 @@
-{}
+{
+  "title": "Series read-through",
+  "subtitle": "What share of book 1's readers go on to read each later book in the series.",
+  "windowLabel": "Window",
+  "windowDays": "{days} days",
+  "loadError": "Could not load series analytics.",
+  "empty": {
+    "title": "No series yet",
+    "description": "Series are created in Specialty Books. Once a series exists, set its books in reading order here to see read-through."
+  },
+  "list": {
+    "heading": "Series",
+    "books": "{count} books",
+    "headline": "Book 1 → last book",
+    "select": "View"
+  },
+  "state": {
+    "ok": "OK",
+    "insufficient_data": "Insufficient data"
+  },
+  "reason": {
+    "fewer_than_two_books": "The series needs at least two books in reading order.",
+    "no_sales_data": "No sales recorded for any book in this window.",
+    "book_one_readers_unknown": "Book 1 has KENP pages read but no KENP page count, so its readers are unknown.",
+    "book_one_below_minimum": "Book 1 has fewer readers than the minimum ({minimum}) in this window.",
+    "kenp_page_count_unknown": "KENP pages were read but the book has no KENP page count.",
+    "previous_book_readers_unknown": "The previous book's readers are unknown.",
+    "previous_book_has_no_readers": "The previous book had no readers in this window."
+  },
+  "source": {
+    "sales_data": "Daily sales (units + KENP)",
+    "royalty_records": "Royalty statements (units only)",
+    "none": "No data"
+  },
+  "method": {
+    "heading": "How this is calculated",
+    "readers": "Readers",
+    "fromBookOne": "Read-through from book 1",
+    "fromPrevious": "Read-through from the previous book",
+    "window": "Window",
+    "dataSource": "Data source",
+    "minimum": "Minimum book-1 readers: {minimum}"
+  },
+  "funnel": {
+    "heading": "Funnel, {start} to {end}",
+    "source": "Source: {source}",
+    "position": "Book {position}",
+    "units": "Units",
+    "kenp": "KENP pages",
+    "readers": "Readers",
+    "fromBookOne": "From book 1",
+    "fromPrevious": "From previous",
+    "notAvailable": "—"
+  },
+  "trend": {
+    "heading": "Trend",
+    "period": "Period",
+    "bookOneReaders": "Book 1 readers",
+    "seriesReadThrough": "Book 1 → last book",
+    "status": "Status"
+  },
+  "books": {
+    "heading": "Books in reading order",
+    "add": "Add a book",
+    "addPlaceholder": "Choose a book",
+    "moveUp": "Move {title} up",
+    "moveDown": "Move {title} down",
+    "remove": "Remove {title}",
+    "save": "Save order",
+    "saved": "Order saved",
+    "saveError": "Could not save the order.",
+    "noPageCount": "no KENP page count"
+  }
+}

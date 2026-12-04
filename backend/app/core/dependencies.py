@@ -1,17 +1,22 @@
 """
 FastAPI dependency injection utilities.
 
-Provides ``get_current_user`` for JWT-based authentication and
-``require_role`` for role-based access control.
+Provides ``get_current_user`` (JWT access token or API key),
+``require_role`` for role-based access control, ``require_session_user`` for
+actions API keys may not perform, and ``authenticate_websocket`` so sockets
+run exactly the same checks as HTTP routes.
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, WebSocket, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import HTTPConnection
 
 from app.core.security import decode_token
 from app.core.tenant import set_current_org
@@ -24,16 +29,20 @@ def _unauthorized(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
 
 
-async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Extract and validate the current user from a JWT bearer token.
+async def resolve_principal(db: AsyncSession, token: str | None) -> dict:
+    """Authenticate a raw bearer credential: the ONE check every entry point uses.
 
-    Returns a dict with ``user_id``, ``org_id``, ``role`` and ``session_id``
-    keys. ``org_id`` is always a UUID, never None — see below.
+    HTTP routes reach it through ``get_current_user``; WebSockets through
+    ``authenticate_websocket``. It accepts either
 
-    A valid signature is not enough. The token must also be:
+    * a JWT **access** token bound to a live session (see below), or
+    * an API key, ``spf_...`` (see ``app.modules.users.api_keys``).
+
+    Returns ``{"user_id", "org_id", "role", "session_id"}`` (``session_id``
+    is None for an API key, which adds ``"api_key_id"``). Does **not** set
+    the tenant context; callers do, for as long as they act for this caller.
+
+    A valid JWT signature is not enough. The token must also be:
 
     * an **access** token — refresh tokens are long-lived and carry
       ``type: "refresh"``; accepting them here turned a 7-day credential into
@@ -53,8 +62,19 @@ async def get_current_user(
     HTTPException(401)
         If any of the above does not hold.
     """
+    if not token:
+        raise _unauthorized("Missing authentication token")
+
+    from app.modules.users.api_keys import ApiKeyAuthError, authenticate_api_key, looks_like_api_key
+
+    if looks_like_api_key(token):
+        try:
+            return await authenticate_api_key(db, token)
+        except ApiKeyAuthError as e:
+            raise _unauthorized(str(e)) from e
+
     try:
-        payload = decode_token(credentials.credentials)
+        payload = decode_token(token)
     except ValueError as e:
         raise _unauthorized("Invalid token") from e
 
@@ -123,16 +143,105 @@ async def get_current_user(
     else:
         role = db_role.value if hasattr(db_role, "value") else str(db_role)
 
-    # Tenant guard (D-6): from here on, every ORM query this request makes
-    # against a TenantModel table is filtered to this organization. The
-    # context lives in the request's task, so it ends with the request.
-    set_current_org(org_id)
     return {
         "user_id": user_id,
         "org_id": org_id,
         "role": role,
         "session_id": session_id,
     }
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Authenticate the request's ``Authorization: Bearer <credential>``.
+
+    The credential is a JWT access token or an API key (``spf_...``); see
+    ``resolve_principal`` for every check. On success the tenant guard is
+    scoped to the caller's organization for the rest of the request.
+    """
+    principal = await resolve_principal(db, credentials.credentials)
+    # Tenant guard (D-6): from here on, every ORM query this request makes
+    # against a TenantModel table is filtered to this organization. The
+    # context lives in the request's task, so it ends with the request.
+    set_current_org(principal["org_id"])
+    return principal
+
+
+async def require_session_user(current_user: dict = Depends(get_current_user)) -> dict:
+    """Like ``get_current_user``, but refuse API keys (403).
+
+    For actions that mint or remove credentials (API keys, MFA, password,
+    sessions): a leaked key must not be able to make itself permanent or lock
+    the owner out.
+    """
+    if current_user.get("api_key_id") is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This action requires signing in; API keys cannot perform it",
+        )
+    return current_user
+
+
+def require_session_role(*roles: str):
+    """``require_role`` for interactive sessions only (API keys get 403)."""
+
+    async def role_checker(current_user: dict = Depends(require_session_user)) -> dict:
+        if current_user["role"] not in roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Insufficient permissions",
+            )
+        return current_user
+
+    return role_checker
+
+
+# ---------------------------------------------------------------------------
+# WebSockets
+# ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def connection_db(conn: HTTPConnection) -> AsyncIterator[AsyncSession]:
+    """A short-lived DB session for a WebSocket handler.
+
+    A WebSocket route that declared ``Depends(get_db)`` would hold one pooled
+    connection for the whole life of the socket. This opens one only for the
+    duration of the ``async with`` block, through the same ``get_db``
+    provider (honouring ``app.dependency_overrides``, so tests reach their
+    database): committed if the block succeeds, rolled back if it raises.
+    """
+    provider = conn.app.dependency_overrides.get(get_db, get_db)
+    agen = provider()
+    db = await agen.__anext__()
+    try:
+        yield db
+    except BaseException:
+        await agen.aclose()
+        raise
+    else:
+        with suppress(StopAsyncIteration):
+            await agen.__anext__()
+
+
+async def authenticate_websocket(websocket: WebSocket, token: str | None) -> dict | None:
+    """Authenticate a WebSocket with the same checks as ``get_current_user``.
+
+    On success returns the principal and scopes the tenant guard to the
+    caller's organization for the rest of the handler (the socket's
+    lifetime: each connection runs in its own task). On failure closes the
+    socket with 1008 (policy violation) and returns None.
+    """
+    try:
+        async with connection_db(websocket) as db:
+            principal = await resolve_principal(db, token)
+    except HTTPException as exc:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=str(exc.detail)[:120])
+        return None
+    set_current_org(principal["org_id"])
+    return principal
 
 
 def require_role(*roles: str):

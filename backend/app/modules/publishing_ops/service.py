@@ -15,6 +15,8 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
+from fastapi import HTTPException
+from kombu.exceptions import OperationalError as BrokerOperationalError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,25 +25,34 @@ from app.models.publishing import (
     Listing as ListingModel,
 )
 from app.models.publishing import (
-    ListingStatus as ListingStatusEnum,
-)
-from app.models.publishing import (
     PublishingAccount as PublishingAccountModel,
 )
-from app.modules.publishing_ops.epub_generator import generate_epub
-from app.modules.publishing_ops.models import ExportJob, FormattingTemplateModel
-from app.modules.publishing_ops.pdf_generator import generate_pdf_bytes
+from app.modules.publishing_ops import storage as export_storage
+from app.modules.publishing_ops.export_runner import (
+    STATUS_COMPLETED,
+    STATUS_FAILED,
+    STATUS_PROCESSING,
+    build_export_payload,
+    is_stale,
+    run_export_job,
+)
+from app.modules.publishing_ops.listing_sync import record_sync_attempt
+from app.modules.publishing_ops.models import ExportJob, FormattingTemplateModel, ISBNRecord
 from app.modules.publishing_ops.schemas import (
     BookFormat,
     BookMetadata,
     BookMetadataUpdate,
     ExportDetailResponse,
-    ExportFormat,
+    ExportDownloadResponse,
     ExportListResponse,
     ExportRequest,
     ExportResponse,
     FormattingTemplate,
     FormattingTemplateCreate,
+    ISBNCreate,
+    ISBNResponse,
+    ISBNStatus,
+    ISBNUpdate,
     ListingDetail,
     ListingSyncResponse,
     PlatformType,
@@ -57,12 +68,19 @@ from app.modules.publishing_ops.schemas import (
     UpdatePricingRequest,
 )
 from app.modules.publishing_ops.templates import get_all_templates
-from app.tasks.publishing_ops import (
-    task_generate_epub,
-    task_generate_pdf,
-)
+from app.tasks.publishing_ops import task_finalize_export
 from app.tasks.publishing_ops import (
     task_sync_listing as celery_sync_listing,
+)
+
+# What "the broker is unreachable" looks like from ``.delay()``: kombu wraps
+# transport failures in OperationalError; a raw socket error can surface too.
+# Anything else is a real error and propagates.
+BROKER_UNAVAILABLE_ERRORS: tuple[type[BaseException], ...] = (
+    BrokerOperationalError,
+    ConnectionError,
+    TimeoutError,
+    OSError,
 )
 
 logger = logging.getLogger(__name__)
@@ -192,143 +210,130 @@ async def delete_account(db: AsyncSession, account_id: uuid.UUID, org_id: uuid.U
 # ---------------------------------------------------------------------------
 
 
+def _export_response(job: ExportJob, message: str | None = None) -> ExportResponse:
+    return ExportResponse(
+        id=job.id,
+        book_id=job.book_id,
+        format=job.format,  # type: ignore[arg-type]
+        status=job.status,
+        file_url=job.file_url,
+        file_size_bytes=job.file_size_bytes,
+        page_count=job.page_count,
+        created_at=job.created_at,
+        message=message or job.message or "",
+        error=job.error,
+        completed_at=job.completed_at,
+    )
+
+
 async def generate_export(
     db: AsyncSession,
     org_id: uuid.UUID,
     request: ExportRequest,
-    title: str = "Untitled",
+    title: str | None = None,
     authors: list[str] | None = None,
     language: str = "en",
     style_settings: TemplateStyleSettings | None = None,
 ) -> ExportResponse:
-    """Kick off an export job by dispatching a Celery task.
+    """Create (or reuse) the export job for this input and get it finished.
 
-    Creates a pending export record in the database, then queues the
-    appropriate Celery task (EPUB or PDF) for asynchronous generation.
-    If the Celery broker is unavailable, falls back to synchronous
-    generation so the caller still receives a result.
+    One job per (org, book, format, input fingerprint): asking again for an
+    export that is already queued or done returns that job instead of a
+    duplicate; a failed one (or one stuck past the task's time limit) is re-run
+    in place. The job is committed before it
+    is queued, so the worker can always find it. If the broker is unreachable
+    the export runs here and ends ``completed`` with real stored bytes or
+    ``failed`` with the reason -- never with a made-up link.
     """
+    book = await _get_org_book(db, request.book_id, org_id)
+    if book is None:
+        raise HTTPException(status_code=404, detail="Book not found")
+
     fmt_str = request.format.value if hasattr(request.format, "value") else str(request.format)
-
-    # Persist the export job up front with "processing" status
-    export_job = ExportJob(
-        org_id=org_id,
+    trim_str = request.trim_size.value if hasattr(request.trim_size, "value") else str(request.trim_size)
+    meta = book.metadata_ or {}
+    payload = build_export_payload(
+        fmt=fmt_str,
         book_id=request.book_id,
-        format=fmt_str,
-        status="processing",
-        file_url=None,
-        file_size_bytes=None,
-        page_count=None,
-        message=f"{fmt_str.upper()} export queued for processing",
+        chapters=[ch.model_dump() for ch in request.chapters],
+        title=title or book.title or "Untitled",
+        authors=authors if authors is not None else list(meta.get("authors") or []),
+        language=language,
+        style_settings=style_settings.model_dump() if style_settings else None,
+        include_toc=request.include_toc,
+        include_cover=request.include_cover,
+        cover_image_url=request.cover_image_url,
+        trim_size=trim_str,
+        isbn=request.isbn,
+        include_isbn_barcode=request.include_isbn_barcode,
     )
-    db.add(export_job)
-    await db.flush()
-    await db.refresh(export_job)
+    fingerprint = export_storage.input_fingerprint(payload)
 
-    # Serialise chapters so they can cross the Celery wire as plain dicts
-    chapters_serialised = [ch.model_dump() for ch in request.chapters]
-    style_dict = style_settings.model_dump() if style_settings else None
-    export_id_str = str(export_job.id)
-    book_id_str = str(request.book_id)
+    job = (
+        await db.execute(
+            select(ExportJob).where(
+                ExportJob.org_id == org_id,
+                ExportJob.book_id == request.book_id,
+                ExportJob.format == fmt_str,
+                ExportJob.input_fingerprint == fingerprint,
+                ExportJob.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+
+    if job is not None and job.status != STATUS_FAILED and not is_stale(job):
+        note = "already completed" if job.status == STATUS_COMPLETED else "already in progress"
+        return _export_response(job, f"An identical {fmt_str.upper()} export is {note}")
+
+    if job is None:
+        job = ExportJob(
+            org_id=org_id,
+            book_id=request.book_id,
+            format=fmt_str,
+            status=STATUS_PROCESSING,
+            input_fingerprint=fingerprint,
+            message=f"{fmt_str.upper()} export queued",
+        )
+        db.add(job)
+    else:  # a failed (or dead) job for the same input: run it again, same row, same key
+        job.status = STATUS_PROCESSING
+        job.started_at = None
+        job.error = None
+        job.completed_at = None
+        job.message = f"{fmt_str.upper()} export queued again"
+    await db.flush()
+    await db.refresh(job)
+    export_id = job.id
+    await db.commit()  # the worker reads the job from its own session
 
     try:
-        if request.format == ExportFormat.EPUB:
-            result = task_generate_epub.delay(
-                export_id=export_id_str,
-                book_id=book_id_str,
-                chapters=chapters_serialised,
-                title=title,
-                authors=authors,
-                language=language,
-                style_settings=style_dict,
-                include_toc=request.include_toc,
-                include_cover=request.include_cover,
-                cover_image_url=request.cover_image_url,
-            )
-        else:
-            trim_str = request.trim_size.value if hasattr(request.trim_size, "value") else str(request.trim_size)
-            result = task_generate_pdf.delay(
-                export_id=export_id_str,
-                book_id=book_id_str,
-                chapters=chapters_serialised,
-                title=title,
-                authors=authors,
-                trim_size=trim_str,
-                isbn=request.isbn,
-                include_isbn_barcode=request.include_isbn_barcode,
-                style_settings=style_dict,
-            )
+        result = task_finalize_export.delay(export_id=str(export_id), org_id=str(org_id), payload=payload)
+    except BROKER_UNAVAILABLE_ERRORS as exc:
+        logger.warning("Broker unavailable; running export %s in the request: %s", export_id, exc)
+        job = await run_export_job(db, export_id=export_id, org_id=org_id, payload=payload)
+        return _export_response(job)
 
-        # Store the Celery task ID in the message for caller tracking
-        export_job.message = f"Celery task dispatched: {result.id}"
+    # Under an eager Celery (tests) the task has already run in its own session.
+    await db.refresh(job)
+    if job.status == STATUS_PROCESSING:
+        job.celery_task_id = result.id
         await db.flush()
-
-        logger.info(
-            "Export task dispatched: export_id=%s, celery_task_id=%s, format=%s",
-            export_id_str,
-            result.id,
-            fmt_str,
-        )
-
-        return ExportResponse(
-            id=export_job.id,
-            book_id=export_job.book_id,
-            format=request.format,
-            status="processing",
-            file_url=None,
-            file_size_bytes=None,
-            page_count=None,
-            created_at=export_job.created_at,
-            message=f"Export queued (task_id={result.id})",
-        )
-
-    except Exception as exc:
-        # Celery broker is unreachable -- fall back to synchronous generation
-        logger.warning(
-            "Celery broker unavailable, falling back to synchronous export " "for export_id=%s: %s",
-            export_id_str,
-            exc,
-        )
-
-        if request.format == ExportFormat.EPUB:
-            data = generate_epub(
-                request,
-                title=title,
-                authors=authors,
-                language=language,
-                style_settings=style_settings,
-            )
-        else:
-            data = generate_pdf_bytes(
-                request,
-                title=title,
-                authors=authors,
-                style_settings=style_settings,
-            )
-
-        export_job.status = "completed"
-        export_job.file_url = f"/exports/{uuid.uuid4()}.{fmt_str}"
-        export_job.file_size_bytes = len(data)
-        export_job.message = f"{fmt_str.upper()} export completed synchronously (broker unavailable)"
-        await db.flush()
-        await db.refresh(export_job)
-
-        return ExportResponse(
-            id=export_job.id,
-            book_id=export_job.book_id,
-            format=request.format,
-            status=export_job.status,
-            file_url=export_job.file_url,
-            file_size_bytes=export_job.file_size_bytes,
-            page_count=export_job.page_count,
-            created_at=export_job.created_at,
-            message=export_job.message or "",
-        )
+    logger.info("Export %s queued as Celery task %s (%s)", export_id, result.id, fmt_str)
+    return _export_response(job)
 
 
 # ---------------------------------------------------------------------------
 # Export History
 # ---------------------------------------------------------------------------
+
+
+async def _get_org_export(db: AsyncSession, export_id: uuid.UUID, org_id: uuid.UUID) -> ExportJob | None:
+    stmt = select(ExportJob).where(
+        ExportJob.id == export_id,
+        ExportJob.org_id == org_id,
+        ExportJob.deleted_at.is_(None),
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
 
 
 async def list_exports(
@@ -350,11 +355,14 @@ async def list_exports(
         ExportListResponse(
             id=row.id,
             book_id=row.book_id,
-            format=row.format,
+            format=row.format,  # type: ignore[arg-type]
             status=row.status,
+            file_url=row.file_url,
             file_size_bytes=row.file_size_bytes,
             page_count=row.page_count,
+            error=row.error,
             created_at=row.created_at,
+            completed_at=row.completed_at,
         )
         for row in rows
     ]
@@ -366,47 +374,43 @@ async def get_export(
     org_id: uuid.UUID,
 ) -> ExportDetailResponse | None:
     """Return full details for a single export job, or None if not found."""
-    stmt = select(ExportJob).where(
-        ExportJob.id == export_id,
-        ExportJob.org_id == org_id,
-        ExportJob.deleted_at.is_(None),
-    )
-    result = await db.execute(stmt)
-    row = result.scalar_one_or_none()
+    row = await _get_org_export(db, export_id, org_id)
     if row is None:
         return None
     return ExportDetailResponse(
         id=row.id,
         book_id=row.book_id,
-        format=row.format,
+        format=row.format,  # type: ignore[arg-type]
         status=row.status,
         file_url=row.file_url,
         file_size_bytes=row.file_size_bytes,
         page_count=row.page_count,
         message=row.message,
+        error=row.error,
+        started_at=row.started_at,
+        completed_at=row.completed_at,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
 
 
-async def get_export_download_url(
+async def get_export_download(
     db: AsyncSession,
     export_id: uuid.UUID,
     org_id: uuid.UUID,
-) -> str | None:
-    """Return the file URL for a completed export, or None if not found/ready."""
-    stmt = select(ExportJob).where(
-        ExportJob.id == export_id,
-        ExportJob.org_id == org_id,
-        ExportJob.deleted_at.is_(None),
+) -> ExportDownloadResponse | None:
+    """A short-lived signed link to a completed export, or None if not found/ready."""
+    row = await _get_org_export(db, export_id, org_id)
+    if row is None or row.status != STATUS_COMPLETED or not row.storage_key:
+        return None
+    book = await _get_org_book(db, row.book_id, org_id)
+    filename = export_storage.download_filename(book.title if book else None, row.format)
+    url = export_storage.get_export_storage().download_url(row.storage_key, filename)
+    return ExportDownloadResponse(
+        download_url=url,
+        expires_in=export_storage.DOWNLOAD_URL_TTL_SECONDS,
+        filename=filename,
     )
-    result = await db.execute(stmt)
-    row = result.scalar_one_or_none()
-    if row is None:
-        return None
-    if row.status != "completed" or not row.file_url:
-        return None
-    return row.file_url
 
 
 # ---------------------------------------------------------------------------
@@ -693,23 +697,12 @@ async def sync_listing(db: AsyncSession, listing_id: uuid.UUID, org_id: uuid.UUI
             message=f"Listing sync queued (task_id={celery_result.id})",
         )
 
-    except Exception as exc:
-        # Celery broker is unreachable -- perform inline fallback sync
-        logger.warning(
-            "Celery broker unavailable, falling back to inline sync " "for listing_id=%s: %s",
-            listing_id,
-            exc,
-        )
-
-        listing.last_synced = _now()
-        listing.status = ListingStatusEnum.LIVE
-        await db.flush()
-
-        return ListingSyncResponse(
-            listing_id=listing_id,
-            status="sync_queued",
-            message="Listing sync completed inline (broker unavailable)",
-        )
+    except BROKER_UNAVAILABLE_ERRORS as exc:
+        # The broker is unreachable: record the attempt here, exactly as the
+        # task would -- sync_pending, never live (no adapter pushed anything).
+        logger.warning("Broker unavailable; recording sync for listing %s inline: %s", listing_id, exc)
+        sync_status, message = await record_sync_attempt(db, listing, platform=str(platform), org_id=org_id)
+        return ListingSyncResponse(listing_id=listing_id, status=sync_status, message=message)
 
 
 # ---------------------------------------------------------------------------
@@ -838,3 +831,133 @@ def calculate_royalty(data: RoyaltyCalcRequest) -> RoyaltyCalcResponse:
         estimated_royalty=royalty,
         currency=data.currency,
     )
+
+
+# ---------------------------------------------------------------------------
+# ISBNs
+# ---------------------------------------------------------------------------
+
+
+async def _isbn_response(db: AsyncSession, row: ISBNRecord, org_id: uuid.UUID) -> ISBNResponse:
+    book_title = None
+    if row.book_id is not None:
+        book = await _get_org_book(db, row.book_id, org_id)
+        book_title = book.title if book else None
+    return ISBNResponse(
+        id=row.id,
+        isbn=row.isbn,
+        format=row.format,
+        status=row.status,
+        book_id=row.book_id,
+        book_title=book_title,
+        notes=row.notes,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+async def _get_org_isbn(db: AsyncSession, isbn_id: uuid.UUID, org_id: uuid.UUID) -> ISBNRecord | None:
+    stmt = select(ISBNRecord).where(
+        ISBNRecord.id == isbn_id,
+        ISBNRecord.org_id == org_id,
+        ISBNRecord.deleted_at.is_(None),
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def _require_org_book(db: AsyncSession, book_id: uuid.UUID, org_id: uuid.UUID) -> Book:
+    book = await _get_org_book(db, book_id, org_id)
+    if book is None:
+        raise HTTPException(status_code=404, detail="Book not found")
+    return book
+
+
+async def list_isbns(db: AsyncSession, org_id: uuid.UUID) -> list[ISBNResponse]:
+    stmt = (
+        select(ISBNRecord)
+        .where(ISBNRecord.org_id == org_id, ISBNRecord.deleted_at.is_(None))
+        .order_by(ISBNRecord.created_at.desc())
+    )
+    rows = (await db.execute(stmt)).scalars().all()
+    return [await _isbn_response(db, row, org_id) for row in rows]
+
+
+async def create_isbn(db: AsyncSession, org_id: uuid.UUID, data: ISBNCreate) -> ISBNResponse:
+    """Register an ISBN for this organization (unique per org among live rows)."""
+    duplicate = (
+        await db.execute(
+            select(ISBNRecord.id).where(
+                ISBNRecord.org_id == org_id,
+                ISBNRecord.isbn == data.isbn,
+                ISBNRecord.deleted_at.is_(None),
+            )
+        )
+    ).first()
+    if duplicate is not None:
+        raise HTTPException(status_code=409, detail="This ISBN is already registered")
+    book = await _require_org_book(db, data.book_id, org_id) if data.book_id else None
+
+    row = ISBNRecord(
+        org_id=org_id,
+        isbn=data.isbn,
+        format=data.format.value,
+        status=ISBNStatus.ASSIGNED.value if book else ISBNStatus.AVAILABLE.value,
+        book_id=book.id if book else None,
+        title=book.title if book else None,
+        notes=data.notes,
+    )
+    db.add(row)
+    await db.flush()
+    await db.refresh(row)
+    return await _isbn_response(db, row, org_id)
+
+
+async def update_isbn(db: AsyncSession, isbn_id: uuid.UUID, org_id: uuid.UUID, data: ISBNUpdate) -> ISBNResponse | None:
+    """Assign/unassign a book, change format or notes, retire or reinstate."""
+    row = await _get_org_isbn(db, isbn_id, org_id)
+    if row is None:
+        return None
+    changes = data.model_dump(exclude_unset=True)
+
+    if "format" in changes and data.format is not None:
+        row.format = data.format.value
+    if "notes" in changes:
+        row.notes = data.notes
+    if "book_id" in changes:
+        if data.book_id is None:
+            row.book_id = None
+            row.title = None
+        else:
+            if row.status == ISBNStatus.RETIRED.value and data.status != ISBNStatus.AVAILABLE:
+                raise HTTPException(status_code=409, detail="A retired ISBN cannot be assigned")
+            book = await _require_org_book(db, data.book_id, org_id)
+            row.book_id = book.id
+            row.title = book.title
+    if data.status == ISBNStatus.RETIRED:
+        row.status = ISBNStatus.RETIRED.value
+    elif data.status is not None or "book_id" in changes:
+        # available/assigned follow from whether a book holds it
+        row.status = ISBNStatus.ASSIGNED.value if row.book_id else ISBNStatus.AVAILABLE.value
+
+    await db.flush()
+    await db.refresh(row)
+    return await _isbn_response(db, row, org_id)
+
+
+async def delete_isbn(db: AsyncSession, isbn_id: uuid.UUID, org_id: uuid.UUID) -> bool:
+    row = await _get_org_isbn(db, isbn_id, org_id)
+    if row is None:
+        return False
+    row.deleted_at = _now()
+    await db.flush()
+    return True
+
+
+async def isbn_barcode_png(db: AsyncSession, isbn_id: uuid.UUID, org_id: uuid.UUID) -> bytes | None:
+    """EAN-13 barcode image for one of this org's ISBNs."""
+    from app.modules.publishing_ops.pdf_generator import render_isbn_barcode
+
+    row = await _get_org_isbn(db, isbn_id, org_id)
+    if row is None:
+        return None
+    return render_isbn_barcode(row.isbn)

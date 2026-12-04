@@ -361,3 +361,39 @@ variable "app_secret_key" {
   type        = string
   sensitive   = true
 }
+
+# -----------------------------------------------------------------------------
+# ECR (main.tf)
+# -----------------------------------------------------------------------------
+variable "create_ecr_repositories" {
+  description = "Create the shared selfpublisherforge-{api,frontend} ECR repositories in this stack. Exactly one stack per AWS account sets true; the others read the repositories."
+  type        = bool
+  default     = true
+}
+
+# -----------------------------------------------------------------------------
+# Application settings (app_secrets.tf)
+# -----------------------------------------------------------------------------
+variable "optional_app_secrets" {
+  description = "Optional integration credentials to create in Secrets Manager and inject into the app containers, by environment variable name (keys of local.optional_app_secret_catalog). Put each value with put-secret-value before the next deploy."
+  type        = list(string)
+  default     = []
+}
+
+variable "app_environment" {
+  description = "Extra NON-secret settings for the API, worker and beat containers (OAuth client ids, Stripe price ids, ...). Never put a secret here: it would be stored in the task definition and the Terraform state in plain text."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = length(setintersection(keys(var.app_environment), [
+      "ENVIRONMENT", "REDIS_URL", "CELERY_BROKER_URL", "CELERY_RESULT_BACKEND",
+      "S3_BUCKET", "S3_REGION", "AWS_REGION", "FRONTEND_URL", "PORT",
+      "RATE_LIMIT_TRUSTED_PROXY_HOPS", "DATABASE_URL", "SECRET_KEY",
+      "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY",
+      "OPENAI_API_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET",
+      "SENDGRID_API_KEY",
+    ])) == 0
+    error_message = "app_environment must not set a variable Terraform already manages (environment or secrets in app_secrets.tf)."
+  }
+}

@@ -21,18 +21,6 @@ import {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function formatDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleDateString(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
-  } catch {
-    return iso;
-  }
-}
-
 function getSentimentColor(score: number): string {
   if (score >= 70) return "text-green-600";
   if (score >= 40) return "text-yellow-600";
@@ -131,29 +119,23 @@ function BookReviewCard({
   onAcquisition: (bookId: string) => void;
   t: ReturnType<typeof useTranslations>;
 }) {
-  const negativePct = 100 - book.positive_pct;
+  // Null until the book's reviews have been analysed.
+  const positivePct = book.positive_pct;
+  const negativePct = positivePct === null ? null : Math.round((100 - positivePct) * 10) / 10;
+  const title = book.title ?? t("books.untitled");
 
   return (
     <Card className="flex flex-col overflow-hidden">
       <CardContent className="p-4 space-y-3 flex-1">
         {/* Header: Cover + Title + Rating + Count + Date */}
         <div className="flex gap-3">
-          {/* Cover thumbnail placeholder */}
-          {book.cover_url ? (
-            <img
-              src={book.cover_url}
-              alt={book.title}
-              className="h-20 w-14 flex-shrink-0 rounded object-cover"
-            />
-          ) : (
-            <div className="flex h-20 w-14 flex-shrink-0 items-center justify-center rounded bg-primary/10">
-              <BookOpen className="h-6 w-6 text-primary" />
-            </div>
-          )}
+          <div className="flex h-20 w-14 flex-shrink-0 items-center justify-center rounded bg-primary/10">
+            <BookOpen className="h-6 w-6 text-primary" />
+          </div>
 
           <div className="flex flex-1 flex-col gap-1 min-w-0">
             <h3 className="text-sm font-semibold leading-snug line-clamp-2">
-              {book.title}
+              {title}
             </h3>
             <div className="flex items-center gap-1.5">
               {renderStars(book.rating)}
@@ -161,24 +143,24 @@ function BookReviewCard({
                 ({book.review_count.toLocaleString()})
               </span>
             </div>
-            {book.publish_date && (
-              <p className="flex items-center gap-1 text-xs text-muted-foreground">
-                <CalendarDays className="h-3 w-3" />
-                {formatDate(book.publish_date)}
-              </p>
-            )}
           </div>
         </div>
 
         {/* Stats Row: Sentiment Score + Velocity + This Month */}
         <div className="flex items-center gap-3 text-xs">
           {/* Sentiment Score */}
-          <div
-            className={`flex items-center gap-1.5 rounded-md px-2 py-1 font-medium ${getSentimentBg(book.sentiment_score)} ${getSentimentColor(book.sentiment_score)}`}
-          >
-            <span>{t("stats.sentimentScore")}</span>
-            <span className="font-bold">{book.sentiment_score}</span>
-          </div>
+          {book.sentiment_score !== null ? (
+            <div
+              className={`flex items-center gap-1.5 rounded-md px-2 py-1 font-medium ${getSentimentBg(book.sentiment_score)} ${getSentimentColor(book.sentiment_score)}`}
+            >
+              <span>{t("stats.sentimentScore")}</span>
+              <span className="font-bold">{book.sentiment_score}</span>
+            </div>
+          ) : (
+            <span className="rounded-md bg-muted px-2 py-1 text-muted-foreground">
+              {t("books.notAnalysed")}
+            </span>
+          )}
 
           {/* Review Velocity */}
           <div className="flex items-center gap-1 text-muted-foreground">
@@ -230,19 +212,21 @@ function BookReviewCard({
           )}
         </div>
 
-        {/* Sentiment Bar */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>{t("books.positive")} {book.positive_pct}%</span>
-            <span>{t("books.negativeThemes")} {negativePct}%</span>
+        {/* Sentiment Bar (analysed reviews only) */}
+        {positivePct !== null && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>{t("books.positive")} {positivePct}%</span>
+              <span>{t("books.other")} {negativePct}%</span>
+            </div>
+            <div className="flex h-2 w-full overflow-hidden rounded-full bg-red-200">
+              <div
+                className="h-full bg-green-500 transition-all"
+                style={{ width: `${positivePct}%` }}
+              />
+            </div>
           </div>
-          <div className="flex h-2 w-full overflow-hidden rounded-full bg-red-200">
-            <div
-              className="h-full bg-green-500 transition-all"
-              style={{ width: `${book.positive_pct}%` }}
-            />
-          </div>
-        </div>
+        )}
 
         {/* Action Buttons */}
         <div className="flex items-center gap-2 pt-1">

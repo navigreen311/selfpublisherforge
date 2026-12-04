@@ -24,6 +24,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useProjects } from "@/modules/projects/hooks";
 import { useBookPerformance } from "../hooks";
+import type { BookPerformanceData } from "../types";
 
 // ---------------------------------------------------------------------------
 // Format helpers
@@ -60,101 +61,40 @@ function colorForFormat(format: string): string {
 // Sub-components
 // ---------------------------------------------------------------------------
 
-function StatsCards({
-  stats,
-}: {
-  stats: {
-    bsr: number;
-    bsr_change: number;
-    monthly_revenue: number;
-    avg_daily_sales: number;
-    reviews: number;
-    avg_rating: number;
-    new_reviews_month: number;
-  };
-}) {
-  const bsrChangeColor =
-    stats.bsr_change < 0
-      ? "text-green-600" // BSR going down is good
-      : stats.bsr_change > 0
-        ? "text-red-600"
-        : "text-gray-500";
-  const bsrChangeIcon =
-    stats.bsr_change < 0 ? "\u2191" : stats.bsr_change > 0 ? "\u2193" : "\u2192";
-
+function StatCard({ title, value, caption }: { title: string; value: string; caption: string }) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-      {/* BSR */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium text-muted-foreground">
-            BSR
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold">{formatBSR(stats.bsr)}</span>
-            {stats.bsr_change !== 0 && (
-              <span className={`text-sm font-medium ${bsrChangeColor}`}>
-                {bsrChangeIcon} {Math.abs(stats.bsr_change).toLocaleString()}
-              </span>
-            )}
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">Current rank</p>
-        </CardContent>
-      </Card>
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-medium text-muted-foreground">{title}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <span className="text-2xl font-bold">{value}</span>
+        <p className="mt-1 text-xs text-muted-foreground">{caption}</p>
+      </CardContent>
+    </Card>
+  );
+}
 
-      {/* Monthly Revenue */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium text-muted-foreground">
-            Monthly Revenue
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <span className="text-2xl font-bold">
-            {formatCurrency(stats.monthly_revenue)}
-          </span>
-          <p className="mt-1 text-xs text-muted-foreground">Last 30 days</p>
-        </CardContent>
-      </Card>
+const DASH = "—";
 
-      {/* Avg Daily Sales */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium text-muted-foreground">
-            Avg Daily Sales
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <span className="text-2xl font-bold">
-            {stats.avg_daily_sales.toFixed(1)}
-          </span>
-          <p className="mt-1 text-xs text-muted-foreground">Units / day</p>
-        </CardContent>
-      </Card>
-
-      {/* Reviews */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium text-muted-foreground">
-            Reviews
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold">
-              {stats.reviews.toLocaleString()}
-            </span>
-            <span className="text-sm text-amber-500 font-medium">
-              {stats.avg_rating.toFixed(1)} &#9733;
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            +{stats.new_reviews_month} this month
-          </p>
-        </CardContent>
-      </Card>
+function StatsCards({ stats }: { stats: BookPerformanceData["stats"] }) {
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <StatCard
+        title="BSR"
+        value={stats.current_bsr === null ? DASH : formatBSR(stats.current_bsr)}
+        caption="Latest recorded rank"
+      />
+      <StatCard
+        title="Monthly Revenue"
+        value={stats.monthly_revenue === null ? DASH : formatCurrency(stats.monthly_revenue)}
+        caption={`Average over the last ${stats.period_days} days`}
+      />
+      <StatCard
+        title="Avg Daily Sales"
+        value={stats.avg_daily_sales === null ? DASH : stats.avg_daily_sales.toFixed(1)}
+        caption="Units / day"
+      />
     </div>
   );
 }
@@ -238,7 +178,7 @@ function BSRHistoryChart({
 function RevenueBreakdown({
   data,
 }: {
-  data: Array<{ format: string; revenue: number; percentage: number }>;
+  data: BookPerformanceData["revenue_breakdown"];
 }) {
   if (!data || data.length === 0) {
     return (
@@ -255,7 +195,9 @@ function RevenueBreakdown({
     );
   }
 
-  const chartData = data.map((d) => ({
+  const total = data.reduce((sum, d) => sum + d.revenue, 0);
+  const withShare = data.map((d) => ({ ...d, percentage: total > 0 ? (d.revenue / total) * 100 : 0 }));
+  const chartData = withShare.map((d) => ({
     ...d,
     label: `${d.format} - ${formatCurrency(d.revenue)} (${d.percentage.toFixed(1)}%)`,
   }));
@@ -306,7 +248,7 @@ function RevenueBreakdown({
 
         {/* Legend / detail list */}
         <div className="mt-4 space-y-2">
-          {data.map((item) => (
+          {withShare.map((item) => (
             <div key={item.format} className="flex items-center justify-between text-sm">
               <div className="flex items-center gap-2">
                 <span
@@ -405,7 +347,19 @@ export function BookPerformanceTab() {
       {selectedBookId && performanceLoading && <LoadingSkeleton />}
 
       {/* Populated state */}
-      {selectedBookId && performance && !performanceLoading && (
+      {/* No rows for this book: say so instead of drawing empty or invented charts */}
+      {selectedBookId && performance && !performanceLoading && performance.data_state === "no_data" && (
+        <Card data-testid="book-performance-no-data">
+          <CardContent className="py-16">
+            <p className="text-center font-medium">No performance data for this book yet.</p>
+            <p className="text-center text-sm text-muted-foreground">
+              {performance.stats.note ?? "No BSR or sales records in the selected period."}
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedBookId && performance && !performanceLoading && performance.data_state !== "no_data" && (
         <>
           <StatsCards stats={performance.stats} />
           <BSRHistoryChart data={performance.bsr_history} />

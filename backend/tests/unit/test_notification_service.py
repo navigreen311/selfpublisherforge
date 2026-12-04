@@ -40,6 +40,19 @@ from app.modules.notifications.schemas import (
     PreferenceItem,
 )
 
+
+@pytest.fixture(autouse=True)
+def _default_delivery_policy():
+    """These tests mock the DB session wholesale. Delivery now reads the
+    user's whole preference set through ``load_policy`` (P-08, D-8), so give
+    it the default policy (everything enabled, no quiet hours) unless a test
+    patches it itself."""
+    from app.modules.notifications.delivery import DeliveryPolicy
+
+    with patch("app.modules.notifications.service.load_policy", new=AsyncMock(return_value=DeliveryPolicy())):
+        yield
+
+
 # ===================================================================
 # Schema validation tests
 # ===================================================================
@@ -310,15 +323,19 @@ class TestMaybeSendEmail:
 
         mock_db.refresh = fake_refresh
 
-        # User has explicitly disabled email for this category
-        mock_pref_result = MagicMock()
-        mock_pref_result.scalar_one_or_none.return_value = False
-        mock_db.execute.return_value = mock_pref_result
+        # User has explicitly disabled email for this category (the
+        # notification_preferences row that delivery reads, D-8).
+        from app.modules.notifications.delivery import DeliveryPolicy
 
-        with patch(
-            "app.modules.notifications.service.send_template_email",
-            new_callable=AsyncMock,
-        ) as mock_send:
+        opted_out = DeliveryPolicy(choices={(NotificationChannel.EMAIL, "team_invite"): False})
+
+        with (
+            patch("app.modules.notifications.service.load_policy", new=AsyncMock(return_value=opted_out)),
+            patch(
+                "app.modules.notifications.service.send_template_email",
+                new_callable=AsyncMock,
+            ) as mock_send,
+        ):
             await create_notification(mock_db, payload, recipient_email="user@example.com")
             mock_send.assert_not_awaited()
 

@@ -33,7 +33,7 @@ The extension works across **10 Amazon markets**:
 ### Prerequisites
 
 - Google Chrome (or a Chromium-based browser)
-- A SelfPublisherForge account with an API token
+- A SelfPublisherForge account and an API key (web app: Settings → API keys; `write` scope to save research)
 - `bash`, `zip` (for the release script)
 
 ### Loading as an Unpacked Extension
@@ -43,7 +43,7 @@ The extension works across **10 Amazon markets**:
 3. Enable **Developer mode** (toggle in the top-right corner).
 4. Click **Load unpacked** and select the `extension/` directory.
 5. The extension icon will appear in your toolbar. Click it to open the popup.
-6. Enter your API URL (e.g., `https://api.selfpublisherforge.com`) and API token to connect.
+6. Enter your API URL (e.g., `https://api.selfpublisherforge.com`) and your API key (`spf_...`) to connect. The extension sends it as `Authorization: Bearer spf_...`; revoke it in the web app to disconnect every browser using it.
 
 ### Project Structure
 

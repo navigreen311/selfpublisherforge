@@ -30,6 +30,9 @@ class ProjectCreateRequest(BaseModel):
     genre: str | None = None
     subgenre: str | None = None
     pen_name: str | None = None
+    # A pen name of this org (404 otherwise). Omitted: the org's default pen
+    # name, if one is set (PUT /api/v1/pen-names/default).
+    pen_name_id: UUID | None = None
     target_audience: str | None = None
     keywords: list[str] | None = Field(None, max_length=20)
     target_word_count: int | None = Field(None, ge=1000, le=500000)
@@ -82,6 +85,8 @@ class ProjectListRequest(BaseModel):
     status: str | None = None
     book_type: str | None = None
     search: str | None = None
+    tag: str | None = Field(default=None, max_length=50)
+    pen_name_id: UUID | None = None
     sort: str | None = Field(
         default=None,
         description="Sort key: created_at, -created_at, title, -title, target_date, -target_date.",
@@ -137,6 +142,8 @@ class ProjectResponse(BaseModel):
     has_ai_content: bool = False
     is_public_domain: bool = False
     books: list[BookSummary] = []
+    pen_name_id: UUID | None = None
+    tags: list[str] = []
     created_at: datetime
     updated_at: datetime
 
@@ -155,6 +162,8 @@ class ProjectListItem(BaseModel):
     target_word_count: int | None = None
     description: str | None = None
     books: list[BookSummary] = []
+    pen_name_id: UUID | None = None
+    tags: list[str] = []
     created_at: datetime
     updated_at: datetime
 

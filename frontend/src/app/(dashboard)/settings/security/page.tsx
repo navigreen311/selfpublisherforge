@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useQueryClient } from "@tanstack/react-query";
+import { QRCodeSVG } from "qrcode.react";
 import { userKeys } from "@/modules/users/hooks";
 import { useTranslations } from "@/hooks/use-translations";
 import { SecurityTab } from "@/modules/settings/components/SecurityTab";
@@ -30,6 +31,9 @@ import { SecurityTab } from "@/modules/settings/components/SecurityTab";
 
 interface MFASetupResponse {
   secret: string;
+  /** otpauth://totp/... — what an authenticator app scans, rendered as a QR code here. */
+  otpauth_uri?: string;
+  /** Same otpauth URI (older field name). Not an image URL. */
   qr_code_url: string;
   backup_codes: string[];
 }
@@ -271,13 +275,15 @@ function MFASetupFlow({
           <div className="space-y-4">
             <div className="flex justify-center">
               <div className="rounded-lg border bg-white p-4">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={setupData.qr_code_url}
-                  alt={t("qrAlt")}
-                  width={200}
-                  height={200}
-                  className="h-[200px] w-[200px]"
+                {/* The backend returns an otpauth:// URI, not an image: render it. */}
+                <QRCodeSVG
+                  value={setupData.otpauth_uri ?? setupData.qr_code_url}
+                  size={200}
+                  level="M"
+                  marginSize={0}
+                  role="img"
+                  aria-label={t("qrAlt")}
+                  data-testid="mfa-qr-code"
                 />
               </div>
             </div>
@@ -367,20 +373,32 @@ function DisableMFADialog({
   const t = useTranslations("settings.security.mfa");
   const tCommon = useTranslations("common");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const canSubmit = password.trim().length > 0 && code.trim().length >= 6;
 
   const handleDisable = async () => {
     if (!password.trim()) {
       setError("Please enter your password.");
       return;
     }
+    if (code.trim().length < 6) {
+      setError("Enter the 6-digit code from your authenticator app, or a backup code.");
+      return;
+    }
 
     setLoading(true);
     setError(null);
     try {
-      await api.post("/api/v1/auth/mfa/disable", { password });
+      // Both factors: the password and a current authenticator (or backup) code.
+      await api.post("/api/v1/settings/security/disable-2fa", {
+        password,
+        code: code.trim(),
+      });
       setPassword("");
+      setCode("");
       onOpenChange(false);
       onDisabled();
     } catch (err: unknown) {
@@ -420,9 +438,19 @@ function DisableMFADialog({
             placeholder={t("passwordPlaceholder")}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            error={error ?? undefined}
             aria-required="true"
             autoFocus
+          />
+          <Input
+            id="disable-mfa-code"
+            type="text"
+            autoComplete="one-time-code"
+            label="Authenticator code"
+            placeholder="123456 or a backup code"
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\s/g, "").slice(0, 32))}
+            error={error ?? undefined}
+            aria-required="true"
           />
         </fieldset>
 
@@ -431,6 +459,7 @@ function DisableMFADialog({
             variant="outline"
             onClick={() => {
               setPassword("");
+              setCode("");
               setError(null);
               onOpenChange(false);
             }}
@@ -440,7 +469,7 @@ function DisableMFADialog({
           <Button
             variant="destructive"
             onClick={handleDisable}
-            disabled={!password.trim() || loading}
+            disabled={!canSubmit || loading}
           >
             {loading ? t("disabling") : t("disableConfirm")}
           </Button>
