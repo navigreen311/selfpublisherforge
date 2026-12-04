@@ -84,6 +84,39 @@ the files are outside FX-07's list or the alert is real.
 
 ---
 
+# P-11 escalation: Lulu settings belong in `app/config.py`
+
+**What.** Three settings the Lulu adapter needs are not in `Settings`:
+
+| Env var | Meaning | Default |
+|---|---|---|
+| `LULU_CLIENT_KEY` | Lulu Print API client key (secret) | none |
+| `LULU_CLIENT_SECRET` | Lulu Print API client secret (secret) | none |
+| `LULU_API_BASE_URL` | API base URL | `https://api.sandbox.lulu.com` |
+
+**Why it matters.** `app/config.py` is P-00/coordinator-owned and read-only for
+packages, so `app/modules/proof_orders/vendors/lulu.py` reads these three from
+`os.environ` directly (`LuluVendor.from_env`). That works, but it bypasses the
+one place settings are declared and validated, and `.env` loading through
+pydantic-settings does not reach them (only real environment variables do).
+
+**Ask.** Add to `Settings` (secrets as `SecretStr` or plain `str` per the file's
+convention):
+
+```python
+LULU_CLIENT_KEY: str = ""
+LULU_CLIENT_SECRET: str = ""
+LULU_API_BASE_URL: str = "https://api.sandbox.lulu.com"
+```
+
+then switch `LuluVendor.from_env` to read `get_settings()` (a three-line
+change in P-11's own file). Also worth reconsidering the comment on
+`PROOF_VENDOR` ("'mock' needs no credentials and is the only safe default"):
+there is deliberately no mock vendor, so `"mock"` now means "ordering
+disabled, 503 with the reason" -- which is still a safe default, but the
+comment says otherwise. A value of `""` would say it more plainly.
+
+Nothing else outside the card's file list was needed.
 
 # P-09 escalations
 

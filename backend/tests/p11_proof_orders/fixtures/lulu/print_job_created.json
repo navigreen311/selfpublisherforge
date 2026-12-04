@@ -1,0 +1,28 @@
+{
+  "_fixture": "contract fixture, not a recording: written from Lulu Print API documentation (https://api.lulu.com/docs/); replace with a real sandbox response when one is captured",
+  "id": 12345,
+  "external_id": "EXTERNAL",
+  "contact_email": "author@example.test",
+  "status": {
+    "name": "CREATED",
+    "messages": {},
+    "changed": "2026-12-03T10:00:00.000000Z"
+  },
+  "line_items": [
+    {
+      "id": 98765,
+      "external_id": "EXTERNAL",
+      "title": "The Proof Book",
+      "quantity": 1,
+      "status": {
+        "name": "CREATED",
+        "messages": {}
+      },
+      "tracking_id": null,
+      "tracking_urls": [],
+      "carrier_name": null
+    }
+  ],
+  "shipping_level": "MAIL",
+  "date_created": "2026-12-03T09:59:00.000000Z"
+}
