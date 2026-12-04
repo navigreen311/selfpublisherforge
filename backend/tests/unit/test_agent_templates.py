@@ -196,9 +196,13 @@ class TestResearchAgentTemplate:
 
     def test_research_agent_default_config(self):
         """Test research agent has valid default config."""
-        config = RESEARCH_TEMPLATE["default_config"]
+        from app.config import get_settings
+        from app.modules.agent_system.templates import get_template
+
+        config = get_template("market-research")["default_config"]
         assert config["max_budget_usd"] == 5.0
-        assert config["model"] == "claude-sonnet-4-5-20250929"
+        # P-02: the model follows settings.DEFAULT_LLM_MODEL (was a retired dated id).
+        assert config["model"] == get_settings().DEFAULT_LLM_MODEL
         assert config["max_tokens"] == 8192
         assert config["temperature"] == 0.3
 

@@ -17,6 +17,7 @@ import type {
   BudgetStatus,
   BudgetUpdate,
   EmergencyStopResponse,
+  EmergencyStopStatus,
   TaskCreate,
   TaskListResponse,
   TaskStatus,
@@ -48,6 +49,7 @@ export const agentKeys = {
   workflows: () => [...agentKeys.all, "workflows"] as const,
   workflow: (id: string) => [...agentKeys.workflows(), id] as const,
   budgets: () => [...agentKeys.all, "budgets"] as const,
+  emergencyStop: () => [...agentKeys.all, "emergency-stop"] as const,
   audit: (filters?: Record<string, string>) =>
     [...agentKeys.all, "audit", filters] as const,
 };
@@ -311,6 +313,39 @@ export function useEmergencyStop() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: agentKeys.tasks() });
       queryClient.invalidateQueries({ queryKey: agentKeys.workflows() });
+      queryClient.invalidateQueries({ queryKey: agentKeys.emergencyStop() });
+    },
+  });
+}
+
+/** Whether the org's agent kill switch is on. Polled so every open tab sees a stop. */
+export function useEmergencyStopStatus() {
+  return useQuery<EmergencyStopStatus>({
+    queryKey: agentKeys.emergencyStop(),
+    queryFn: async () => {
+      const { data } = await api.get<EmergencyStopStatus>(
+        `${API_PREFIX}/emergency-stop`
+      );
+      return data;
+    },
+    refetchInterval: 30_000,
+  });
+}
+
+/** Clear the emergency stop (owner/admin only; the API answers 403 otherwise). */
+export function useResumeAgents() {
+  const queryClient = useQueryClient();
+
+  return useMutation<EmergencyStopStatus, Error>({
+    mutationFn: async () => {
+      const { data } = await api.post<EmergencyStopStatus>(
+        `${API_PREFIX}/emergency-stop/resume`
+      );
+      return data;
+    },
+    onSuccess: (data) => {
+      queryClient.setQueryData(agentKeys.emergencyStop(), data);
+      queryClient.invalidateQueries({ queryKey: agentKeys.emergencyStop() });
     },
   });
 }

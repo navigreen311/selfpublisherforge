@@ -131,12 +131,12 @@ output "backups_bucket_name" {
 # -----------------------------------------------------------------------------
 output "ecr_api_repository_url" {
   description = "URL of the API ECR repository"
-  value       = aws_ecr_repository.api.repository_url
+  value       = local.ecr_api_repository_url
 }
 
 output "ecr_frontend_repository_url" {
   description = "URL of the Frontend ECR repository"
-  value       = aws_ecr_repository.frontend.repository_url
+  value       = local.ecr_frontend_repository_url
 }
 
 # -----------------------------------------------------------------------------
@@ -214,4 +214,12 @@ output "cloudfront_distribution_id" {
 output "frontend_bucket_name" {
   description = "Name of the S3 frontend bucket"
   value       = aws_s3_bucket.frontend.id
+}
+
+# -----------------------------------------------------------------------------
+# Application secrets (app_secrets.tf) — names only, never values
+# -----------------------------------------------------------------------------
+output "app_secret_names" {
+  description = "Secrets Manager secret name per injected environment variable. Each needs a value (put-secret-value) before the first deploy."
+  value       = { for env_name, secret in aws_secretsmanager_secret.app : env_name => secret.name }
 }

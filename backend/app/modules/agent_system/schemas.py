@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -15,6 +15,7 @@ from app.modules.agent_system.models import (
     TaskPriority,
     TaskStatus,
     WorkflowStatus,
+    default_llm_model,
 )
 
 # ---------------------------------------------------------------------------
@@ -30,7 +31,7 @@ class AgentBase(BaseModel):
     description: str | None = None
     is_enabled: bool = True
     permission_level: PermissionLevel = PermissionLevel.DRAFT_ONLY
-    model_id: str = "claude-sonnet-4-5-20250929"
+    model_id: str = Field(default_factory=default_llm_model)
     system_prompt: str | None = None
     max_tokens: int = Field(default=4096, ge=1, le=200000)
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
@@ -221,6 +222,21 @@ class BudgetListResponse(BaseModel):
     items: list[BudgetStatus]
 
 
+class OrgBudgetUpdate(BaseModel):
+    """Org-wide agent limits in USD; null means "no limit"."""
+
+    monthly_usd_limit: float | None = Field(default=None, ge=0.0, le=1_000_000.0)
+    per_task_usd_limit: float | None = Field(default=None, ge=0.0, le=1_000_000.0)
+
+
+class OrgBudgetResponse(BaseModel):
+    org_id: UUID
+    monthly_usd_limit: float | None = None
+    per_task_usd_limit: float | None = None
+    spent_usd_this_month: float = 0.0
+    period_start: date | None = None
+
+
 # ---------------------------------------------------------------------------
 # Audit schemas
 # ---------------------------------------------------------------------------
@@ -380,7 +396,7 @@ class CustomAgentCreateRequest(BaseModel):
     icon: str = "🤖"
     system_prompt: str
     task_types: list[dict]
-    model: str = "claude-sonnet-4-5-20250929"
+    model: str = Field(default_factory=default_llm_model)
     max_tokens: int = 4096
     temperature: float = 0.7
     default_execution_mode: str = "draft"

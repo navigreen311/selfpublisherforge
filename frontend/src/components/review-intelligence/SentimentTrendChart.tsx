@@ -23,30 +23,27 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useTranslations } from "@/hooks/use-translations";
-
-interface SentimentDataPoint {
-  date: string;
-  sentiment_score: number;
-  genre_avg: number;
-}
+import type { SentimentTrendPoint, TrendPeriod } from "@/modules/reviews/hooks";
 
 interface SentimentTrendChartProps {
-  data?: SentimentDataPoint[];
+  data?: SentimentTrendPoint[];
+  books?: { book_id: string; title: string | null }[];
   bookFilter: string;
   onBookFilterChange: (bookId: string) => void;
-  period: string;
-  onPeriodChange: (period: string) => void;
+  period: TrendPeriod;
+  onPeriodChange: (period: TrendPeriod) => void;
 }
 
-const PERIOD_OPTIONS = [
-  { value: "3mo", labelKey: "charts.range3m" },
-  { value: "6mo", labelKey: "charts.range6m" },
-  { value: "12mo", labelKey: "charts.range12m" },
+const PERIOD_OPTIONS: { value: TrendPeriod; labelKey: string }[] = [
+  { value: "3m", labelKey: "charts.range3m" },
+  { value: "6m", labelKey: "charts.range6m" },
+  { value: "12m", labelKey: "charts.range12m" },
   { value: "all", labelKey: "charts.allTime" },
-] as const;
+];
 
 export function SentimentTrendChart({
   data,
+  books = [],
   bookFilter,
   onBookFilterChange,
   period,
@@ -54,7 +51,8 @@ export function SentimentTrendChart({
 }: SentimentTrendChartProps) {
   const t = useTranslations("reviews");
 
-  const hasData = data && data.length > 0;
+  // Months with no analysed review have a null score: nothing to plot.
+  const hasData = !!data && data.some((p) => p.sentiment_score !== null);
 
   return (
     <Card>
@@ -74,7 +72,11 @@ export function SentimentTrendChart({
                 <SelectItem value="all">
                   {t("charts.filterByBook")}
                 </SelectItem>
-                {/* Placeholder for book list - populated by parent */}
+                {books.map((b) => (
+                  <SelectItem key={b.book_id} value={b.book_id}>
+                    {b.title ?? t("books.untitled")}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
 
@@ -140,22 +142,14 @@ export function SentimentTrendChart({
                 strokeWidth={2}
                 dot={{ r: 3, fill: "#3b82f6" }}
                 activeDot={{ r: 5 }}
-              />
-              <Line
-                type="monotone"
-                dataKey="genre_avg"
-                name={t("charts.genreAvg")}
-                stroke="#9ca3af"
-                strokeWidth={2}
-                strokeDasharray="6 3"
-                dot={false}
+                connectNulls
               />
             </LineChart>
           </ResponsiveContainer>
         ) : (
           <div className="flex h-[300px] items-center justify-center">
             <p className="text-sm text-muted-foreground">
-              {t("charts.sentimentTrend")} &mdash; No data available
+              {t("charts.noAnalysedReviews")}
             </p>
           </div>
         )}

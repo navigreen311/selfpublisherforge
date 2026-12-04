@@ -1,1 +1,76 @@
-{}
+{
+  "title": "Team",
+  "description": "The people in your organization and what each of them can do.",
+  "loadError": "Could not load your team.",
+  "readOnly": "Only owners and admins can invite people or change roles.",
+  "roles": {
+    "owner": "Owner",
+    "admin": "Admin",
+    "editor": "Editor",
+    "writer": "Writer",
+    "viewer": "Viewer"
+  },
+  "members": {
+    "heading": "Members",
+    "count": "{count} members",
+    "name": "Name",
+    "email": "Email",
+    "role": "Role",
+    "joined": "Joined",
+    "actions": "Actions",
+    "you": "(you)",
+    "roleLabel": "Role for {name}",
+    "remove": "Remove",
+    "confirmRemove": "Remove {name}? They lose access immediately.",
+    "confirm": "Remove",
+    "cancel": "Cancel",
+    "empty": "No members yet.",
+    "roleUpdated": "Role updated",
+    "removed": "{name} was removed",
+    "roleChangeFailed": "Could not change the role",
+    "removeFailed": "Could not remove the member"
+  },
+  "invite": {
+    "heading": "Invite someone",
+    "email": "Email address",
+    "emailPlaceholder": "name@example.com",
+    "role": "Role",
+    "submit": "Send invitation",
+    "sending": "Sending…",
+    "sent": "Invitation sent to {email}",
+    "notEmailed": "Invitation saved, but the email could not be sent. Use Resend once email is set up.",
+    "failed": "Could not send the invitation"
+  },
+  "invitations": {
+    "heading": "Pending invitations",
+    "empty": "No pending invitations.",
+    "expires": "Expires {date}",
+    "expired": "Expired",
+    "resend": "Resend",
+    "revoke": "Revoke",
+    "resent": "Invitation resent",
+    "revoked": "Invitation revoked",
+    "failed": "That did not work"
+  },
+  "accept": {
+    "title": "Join {org}",
+    "description": "You have been invited to join {org} as {role}.",
+    "invitedAs": "Invitation for {email}",
+    "loading": "Checking your invitation…",
+    "missingToken": "This invitation link is incomplete. Open the link from your email again.",
+    "invalid": "This invitation is no longer valid. Ask for a new one.",
+    "expired": "This invitation has expired. Ask for a new one.",
+    "signedInAs": "Accepting moves your account into {org}. You will be asked to sign in again.",
+    "acceptButton": "Accept invitation",
+    "accepting": "Accepting…",
+    "accepted": "You have joined. Sign in again to continue.",
+    "signIn": "Sign in",
+    "existingAccount": "An account already exists for {email}. Sign in with it, then open this link again.",
+    "name": "Your name",
+    "password": "Choose a password",
+    "passwordHint": "At least 8 characters, with upper and lower case letters, a digit and a symbol.",
+    "createButton": "Create account and join",
+    "creating": "Creating your account…",
+    "failed": "Could not accept the invitation"
+  }
+}

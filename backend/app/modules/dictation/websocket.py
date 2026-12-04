@@ -23,8 +23,13 @@ import json
 import logging
 import time
 from typing import TYPE_CHECKING
+from uuid import UUID
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
+from sqlalchemy import select
+
+from app.core.dependencies import authenticate_websocket, connection_db
+from app.core.tenant import tenant_context
 
 if TYPE_CHECKING:
     from app.services.voiceforge.asr_engine import ASREngine
@@ -34,9 +39,49 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+async def _owned_session_id(websocket: WebSocket, session_id: str, principal: dict) -> UUID | None:
+    """The dictation session's id if it is the caller's (same org and user), else None."""
+    try:
+        sid = UUID(session_id)
+    except ValueError:
+        return None
+    from app.models.dictation import DictationSession
+
+    async with connection_db(websocket) as db:
+        row = (
+            await db.execute(
+                select(DictationSession.id).where(
+                    DictationSession.id == sid,
+                    DictationSession.org_id == principal["org_id"],
+                    DictationSession.user_id == principal["user_id"],
+                    DictationSession.deleted_at.is_(None),
+                )
+            )
+        ).first()
+    return sid if row is not None else None
+
+
 @router.websocket("/ws/dictation/{session_id}")
-async def dictation_ws(websocket: WebSocket, session_id: str) -> None:
-    """Bidirectional WebSocket for real-time dictation."""
+async def dictation_ws(
+    websocket: WebSocket,
+    session_id: str,
+    token: str | None = Query(default=None),
+) -> None:
+    """Bidirectional WebSocket for real-time dictation.
+
+    Authenticated exactly like HTTP routes (``authenticate_websocket``:
+    ``?token=`` carrying a JWT access token or an API key), and the dictation
+    session must be the caller's own (same organization and user). It used to
+    accept anyone, for any session id.
+    """
+    principal = await authenticate_websocket(websocket, token)
+    if principal is None:
+        return
+    owned = await _owned_session_id(websocket, session_id, principal)
+    if owned is None:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Session not found")
+        return
+
     await websocket.accept()
 
     from app.services.voiceforge.asr_engine import ASREngine
@@ -155,7 +200,7 @@ async def dictation_ws(websocket: WebSocket, session_id: str) -> None:
             )
     finally:
         await asr.close()
-        await _update_session_record(session_id, words_count, start_time)
+        await _update_session_record(websocket, owned, principal, words_count, start_time)
 
 
 async def _flush_and_send_metrics(
@@ -206,26 +251,37 @@ async def _flush_and_send_metrics(
 
 
 async def _update_session_record(
-    session_id: str,
+    websocket: WebSocket,
+    session_id: UUID,
+    principal: dict,
     words_count: int,
     start_time: float,
 ) -> None:
-    """Persist session statistics to the database."""
-    try:
-        from sqlalchemy import select
+    """Persist session statistics to the database.
 
-        from app.database import async_session as db_session_factory
+    Runs inside ``tenant_context`` for the caller's org: ``DictationSession``
+    is a tenant table, and without an org context the tenant guard refuses
+    the query (this write used to fail that way on every disconnect, logging
+    only a warning).
+    """
+    try:
         from app.models.dictation import DictationSession
 
-        async with db_session_factory() as db:
-            sess = (
-                await db.execute(select(DictationSession).where(DictationSession.id == session_id))
-            ).scalar_one_or_none()
-            if sess:
-                sess.duration_seconds = int(time.time() - start_time)
-                sess.words_dictated = words_count
-                sess.status = "completed"
-                await db.commit()
+        with tenant_context(principal["org_id"]):
+            async with connection_db(websocket) as db:
+                sess = (
+                    await db.execute(
+                        select(DictationSession).where(
+                            DictationSession.id == session_id,
+                            DictationSession.org_id == principal["org_id"],
+                        )
+                    )
+                ).scalar_one_or_none()
+                if sess:
+                    sess.duration_seconds = int(time.time() - start_time)
+                    sess.words_dictated = words_count
+                    sess.status = "completed"
+                    await db.flush()
     except Exception:
         logger.warning(
             "Failed to update dictation session record: %s",

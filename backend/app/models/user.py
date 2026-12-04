@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -72,6 +73,13 @@ class User(BaseModel):
     mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     mfa_secret: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     mfa_backup_codes: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+
+    # Failed sign-ins (P-01, migration 027): consecutive failures since the
+    # last successful login, and when the latest one happened. Each failure is
+    # also written to the platform audit log (auth.login_failed). Recorded
+    # only; there is no lock-out (the per-IP rate limit throttles guessing).
+    failed_login_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    last_failed_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
 
     # Relationships
     organization = relationship("Organization", back_populates="users")

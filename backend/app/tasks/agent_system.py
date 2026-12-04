@@ -17,12 +17,15 @@ Global defaults in config.py are 3300/3600 but per-task limits take precedence.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
+import threading
 import uuid
 from datetime import UTC
 from typing import Any, cast
 
 from celery.exceptions import SoftTimeLimitExceeded
+from kombu import exceptions as kombu_exceptions
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import async_session
@@ -32,12 +35,44 @@ logger = logging.getLogger(__name__)
 
 
 def _run_async(coro):
-    """Run an async coroutine from a synchronous Celery task."""
-    loop = asyncio.new_event_loop()
+    """Run an async coroutine from a synchronous Celery task.
+
+    In a worker there is no running loop, so a fresh one runs the coroutine.
+    With ``task_always_eager`` the task body runs inside the caller -- for an
+    HTTP route that is inside the server's running event loop, where a second
+    ``run_until_complete`` on this thread is impossible. Then the coroutine
+    runs on its own loop in a helper thread (with a copy of the caller's
+    context, so the task's tenant bypass carries over) and the caller waits.
+    """
     try:
-        return loop.run_until_complete(coro)
-    finally:
-        loop.close()
+        asyncio.get_running_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(coro)
+        finally:
+            loop.close()
+
+    ctx = contextvars.copy_context()
+    outcome: dict[str, Any] = {}
+
+    def _target() -> None:
+        try:
+            outcome["value"] = ctx.run(asyncio.run, coro)
+        except BaseException as exc:  # re-raised in the caller's thread
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_target, name="agent-task-eager", daemon=True)
+    worker.start()
+    worker.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("value")
+
+
+def _session_factory():  # type: ignore[no-untyped-def]
+    """The session factory the agent tasks open their sessions with."""
+    return async_session()
 
 
 # ---------------------------------------------------------------------------
@@ -56,31 +91,49 @@ def revoke_celery_tasks(celery_task_ids: list[str]) -> None:
         celery_app.control.revoke(celery_task_ids, terminate=False)
 
 
+class AgentQueueUnavailable(Exception):
+    """The Celery broker refused or could not take the message."""
+
+
 async def enqueue_agent_task(db: Any, task: Any, user_role: str = "viewer") -> str:
     """Queue an AgentTask for the worker under a known Celery task id.
 
-    The id is stored on the row first so the emergency stop can revoke the
-    message. Refuses (EmergencyStopActive) while the org is stopped.
+    The id is stored on the row and **committed** before the message is sent,
+    so the emergency stop can always revoke it and a worker that picks the
+    message up at once finds the row. Refuses (EmergencyStopActive) while the
+    org is stopped. Raises ``AgentQueueUnavailable`` when the broker cannot
+    take the message (the row keeps its id; the caller decides its status).
+
+    With ``task_always_eager`` the task runs before this returns; the caller
+    should refresh the row to see its outcome.
     """
     from app.modules.agent_system.cancellation import celery_task_id_for_task, ensure_org_not_stopped
 
     await ensure_org_not_stopped(db, task.org_id)
     celery_id = celery_task_id_for_task(task.id)
     task.celery_task_id = celery_id
-    await db.flush()
-    execute_agent_task.apply_async(args=[str(task.id), user_role], task_id=celery_id)
+    await db.commit()
+    try:
+        execute_agent_task.apply_async(args=[str(task.id), user_role], task_id=celery_id)
+    except (OSError, kombu_exceptions.OperationalError, kombu_exceptions.KombuError) as exc:
+        logger.error("Could not enqueue agent task %s: %s", task.id, exc)
+        raise AgentQueueUnavailable(str(exc)) from exc
     return celery_id
 
 
 async def enqueue_agent_workflow(db: Any, workflow: Any, user_role: str = "viewer") -> str:
-    """Queue an AgentWorkflow for the worker under a known Celery task id."""
+    """Queue an AgentWorkflow for the worker under a known Celery task id (see enqueue_agent_task)."""
     from app.modules.agent_system.cancellation import celery_task_id_for_workflow, ensure_org_not_stopped
 
     await ensure_org_not_stopped(db, workflow.org_id)
     celery_id = celery_task_id_for_workflow(workflow.id)
     workflow.celery_task_id = celery_id
-    await db.flush()
-    execute_agent_workflow.apply_async(args=[str(workflow.id), user_role], task_id=celery_id)
+    await db.commit()
+    try:
+        execute_agent_workflow.apply_async(args=[str(workflow.id), user_role], task_id=celery_id)
+    except (OSError, kombu_exceptions.OperationalError, kombu_exceptions.KombuError) as exc:
+        logger.error("Could not enqueue agent workflow %s: %s", workflow.id, exc)
+        raise AgentQueueUnavailable(str(exc)) from exc
     return celery_id
 
 
@@ -113,7 +166,7 @@ async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, A
     from app.modules.agent_system.executor import TaskExecutor
     from app.modules.agent_system.models import AgentTask, TaskStatus
 
-    async with async_session() as db:
+    async with _session_factory() as db:
         try:
             result = await db.execute(select(AgentTask).where(AgentTask.id == uuid.UUID(task_id)))
             task = result.scalar_one_or_none()
@@ -153,6 +206,7 @@ async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, A
         except SQLAlchemyError as exc:
             await db.rollback()
             logger.error("Database error executing agent task %s: %s", task_id, exc, exc_info=True)
+            await _mark_task_failed(db, task_id, "Execution error: database error")
             return {
                 "task_id": task_id,
                 "status": "failed",
@@ -161,6 +215,7 @@ async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, A
         except (ValueError, TypeError) as exc:
             await db.rollback()
             logger.error("Validation error executing agent task %s: %s", task_id, exc, exc_info=True)
+            await _mark_task_failed(db, task_id, f"Execution error: {exc}")
             return {
                 "task_id": task_id,
                 "status": "failed",
@@ -169,15 +224,42 @@ async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, A
         except SoftTimeLimitExceeded:
             await db.rollback()
             logger.warning("Agent task %s hit soft time limit, cleaning up", task_id)
+            await _mark_task_failed(db, task_id, "Execution error: time limit exceeded")
             raise
         except Exception as exc:
             await db.rollback()
             logger.error("Unexpected error executing agent task %s: %s", task_id, exc, exc_info=True)
+            await _mark_task_failed(db, task_id, "Execution error: unexpected error")
             return {
                 "task_id": task_id,
                 "status": "failed",
                 "error": str(exc),
             }
+
+
+async def _mark_task_failed(db: Any, task_id: str, message: str) -> None:
+    """Best effort: a run that crashed must not leave its row RUNNING forever.
+
+    Conditional on the row still being PENDING/RUNNING, so a cancel wins.
+    """
+    from datetime import datetime
+
+    from sqlalchemy import update
+
+    from app.modules.agent_system.cancellation import ACTIVE_TASK_STATUSES
+    from app.modules.agent_system.models import AgentTask, TaskStatus
+
+    try:
+        await db.execute(
+            update(AgentTask)
+            .where(AgentTask.id == uuid.UUID(task_id), AgentTask.status.in_(ACTIVE_TASK_STATUSES))
+            .values(status=TaskStatus.FAILED, error_message=message[:1000], completed_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        logger.error("Could not mark agent task %s failed", task_id, exc_info=True)
 
 
 @celery_app.task(
@@ -216,7 +298,7 @@ async def _execute_agent_workflow_async(
     from app.modules.agent_system.models import AgentWorkflow, WorkflowStatus
     from app.modules.agent_system.workflow_engine import WorkflowEngine
 
-    async with async_session() as db:
+    async with _session_factory() as db:
         try:
             result = await db.execute(select(AgentWorkflow).where(AgentWorkflow.id == uuid.UUID(workflow_id)))
             workflow = result.scalar_one_or_none()
@@ -310,7 +392,7 @@ async def _reset_daily_budgets_async() -> dict[str, Any]:
 
     from app.modules.agent_system.models import AgentBudget
 
-    async with async_session() as db:
+    async with _session_factory() as db:
         try:
             result = await db.execute(
                 update(AgentBudget).values(
@@ -348,7 +430,7 @@ async def _reset_monthly_budgets_async() -> dict[str, Any]:
 
     from app.modules.agent_system.models import AgentBudget
 
-    async with async_session() as db:
+    async with _session_factory() as db:
         try:
             result = await db.execute(
                 update(AgentBudget).values(
