@@ -78,6 +78,9 @@ class SearchResult(BaseModel):
     hits: list[SearchHit]
     total: int
     query: str
+    # Which engine served the results: "elasticsearch", or the database
+    # fallback ("postgres" full-text, "sql_like" off Postgres).
+    backend: str = "elasticsearch"
 
 
 # ── Import ───────────────────────────────────────────────────────

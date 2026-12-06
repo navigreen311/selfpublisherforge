@@ -1,7 +1,14 @@
 """Task executor for the Agent System.
 
-Receives a task, checks permissions, checks budget, executes via LLM
-orchestrator, quality checks the result, and records the outcome.
+Receives a task, checks permissions and budgets, retrieves knowledge-vault
+context, executes via the LLM orchestrator, quality checks the result, and
+records the outcome (output, real tokens and cost, budget spend, audit, and
+an ``agent.task.completed`` / ``agent.task.failed`` platform event).
+
+Providers come from ``llm_orchestration.factory.build_default_providers``: a
+provider exists only when its API key is really configured. With none, the
+task fails with "AI generation is not configured" -- it never produces canned
+output. Tests inject fake providers with ``TaskExecutor(db, providers=...)``.
 """
 
 from __future__ import annotations
@@ -11,12 +18,17 @@ import os
 import re
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.events import emit_event
+from app.core.exceptions import AppException
+from app.core.tenant import tenant_context
 from app.modules.agent_system.audit import record_audit
+from app.modules.agent_system.budgets import DbBudgetStore
 from app.modules.agent_system.cancellation import (
     ACTIVE_TASK_STATUSES,
     cancel_task_if_active,
@@ -34,6 +46,7 @@ from app.modules.agent_system.governance import (
     requires_approval,
     validate_quality,
 )
+from app.modules.agent_system.knowledge_context import build_knowledge_context
 from app.modules.agent_system.models import (
     Agent,
     AgentTask,
@@ -43,15 +56,22 @@ from app.modules.agent_system.models import (
 )
 from app.modules.llm_orchestration.cache import SemanticCache
 from app.modules.llm_orchestration.cost_tracker import CostTracker
+from app.modules.llm_orchestration.factory import (
+    LLMGenerationFailedError,
+    LLMProviderNotConfiguredError,
+    build_default_providers,
+)
 from app.modules.llm_orchestration.orchestrator import (
     GenerationOptions,
     GenerationResult,
     LLMOrchestrator,
 )
-from app.modules.llm_orchestration.providers.anthropic import AnthropicProvider
-from app.modules.llm_orchestration.providers.base import LLMRequest, LLMResponse
+from app.modules.llm_orchestration.providers.base import BaseLLMProvider
 from app.modules.llm_orchestration.quality import QualityAssurance
 from app.modules.llm_orchestration.router_config import (
+    ROUTING_TABLE,
+    ModelID,
+    ModelRoute,
     ModelRouter,
     ProviderName,
     TaskType,
@@ -60,6 +80,9 @@ from app.modules.llm_orchestration.router_config import (
 AGENT_QUALITY_WEIGHT = float(os.environ.get("AGENT_QUALITY_WEIGHT", "0.5"))
 AGENT_SPEED_WEIGHT = float(os.environ.get("AGENT_SPEED_WEIGHT", "0.25"))
 AGENT_COST_WEIGHT = float(os.environ.get("AGENT_COST_WEIGHT", "0.25"))
+
+# Rough prompt-size estimate used for the pre-call cost estimate.
+_CHARS_PER_TOKEN = 4
 
 
 logger = logging.getLogger(__name__)
@@ -72,22 +95,63 @@ _AGENT_TYPE_TO_TASK_TYPE: dict[AgentType, TaskType] = {
     AgentType.EDITOR: TaskType.QUICK_EDITS_GRAMMAR,
     AgentType.MARKETING_COPY: TaskType.BLURB_AD_COPY,
 }
+_DEFAULT_TASK_TYPE = TaskType.MARKET_ANALYSIS
 
 
-def _get_orchestrator() -> LLMOrchestrator:
-    """Build an LLMOrchestrator wired to the Anthropic provider.
+def _task_type_for(agent_type: AgentType | None) -> TaskType:
+    if agent_type is None:
+        return _DEFAULT_TASK_TYPE
+    return _AGENT_TYPE_TO_TASK_TYPE.get(agent_type, _DEFAULT_TASK_TYPE)
 
-    A fresh instance is created per call to avoid stale state. The
-    underlying Anthropic SDK client manages its own connection pool.
+
+def _router_for(model_id: str | None, task_type: TaskType, max_tokens: int) -> ModelRouter:
+    """A router whose chain for ``task_type`` starts with the agent's own model.
+
+    The agent's configured model is honoured when the orchestration layer
+    knows it (``ModelID``); the task type's usual chain follows as fallbacks.
+    An unknown or retired id (e.g. an old dated one) falls back to the usual
+    chain, and says so in the log.
     """
-    anthropic_provider = AnthropicProvider()
+    base = ROUTING_TABLE[task_type]
+    chain = [base.primary, *base.fallbacks]
+    try:
+        preferred = ModelID(model_id) if model_id else None
+    except ValueError:
+        logger.warning("Agent model %r is not a known model id; using the %s chain", model_id, task_type.value)
+        preferred = None
+    if preferred is not None:
+        chain = [preferred, *[m for m in chain if m != preferred]]
+    route = ModelRoute(primary=chain[0], fallbacks=chain[1:], max_tokens=max_tokens, cache_ttl_seconds=0)
+    return ModelRouter({**ROUTING_TABLE, task_type: route})
+
+
+def _get_orchestrator(
+    providers: dict[ProviderName, BaseLLMProvider],
+    router: ModelRouter,
+    cost_tracker: CostTracker | None = None,
+) -> LLMOrchestrator:
+    """Build an orchestrator over the factory-built providers (fresh per run)."""
     return LLMOrchestrator(
-        providers={ProviderName.ANTHROPIC: anthropic_provider},
-        router=ModelRouter(),
+        providers=providers,
+        router=router,
         cache=SemanticCache(),
-        cost_tracker=CostTracker(),
+        cost_tracker=cost_tracker or CostTracker(),
         quality=QualityAssurance(),
     )
+
+
+def estimate_cost(
+    model_id: str | None,
+    agent_type: AgentType | None,
+    prompt: str,
+    max_tokens: int,
+    system_prompt: str | None = None,
+) -> float:
+    """Upper-bound USD estimate for one call: the prompt plus ``max_tokens`` of output."""
+    task_type = _task_type_for(agent_type)
+    primary = _router_for(model_id, task_type, max_tokens).get_primary_model(task_type).value
+    input_tokens = (len(prompt) + len(system_prompt or "")) // _CHARS_PER_TOKEN + 1
+    return CostTracker().calculate_cost(primary, input_tokens, max_tokens)
 
 
 # ---------------------------------------------------------------------------
@@ -103,79 +167,64 @@ async def _call_llm(
     temperature: float = 0.7,
     *,
     agent_type: AgentType | None = None,
+    providers: dict[ProviderName, BaseLLMProvider] | None = None,
+    cost_tracker: CostTracker | None = None,
+    org_id: uuid.UUID | str | None = None,
 ) -> dict[str, Any]:
     """Execute an LLM request through the orchestration layer.
 
-    Routes through the full LLMOrchestrator pipeline (model routing,
-    caching, cost tracking, quality assurance) when the agent type maps
-    to a known TaskType. Falls back to a direct provider call when the
-    orchestrator route is unavailable.
+    ``providers`` defaults to the factory's (one per configured API key).
+    With a ``cost_tracker`` and ``org_id`` the orchestrator checks the org's
+    budget and records the real cost through the tracker (persisted when the
+    tracker has a budget store).
 
-    Returns a dict with keys: text, tokens_used, cost_usd, model.
+    Returns a dict with keys: text, tokens_used, input_tokens, output_tokens,
+    cost_usd, model. Raises ``LLMProviderNotConfiguredError`` when no provider
+    can serve the request, ``BudgetExceeded`` when the org budget refuses it,
+    and ``LLMGenerationFailedError`` when every model failed.
     """
-    # Attempt orchestrated generation when we can resolve a TaskType
-    task_type: TaskType | None = None
-    if agent_type is not None:
-        task_type = _AGENT_TYPE_TO_TASK_TYPE.get(agent_type)
+    available = providers if providers is not None else build_default_providers()
+    if not available:
+        raise LLMProviderNotConfiguredError()
 
-    if task_type is not None:
-        try:
-            orchestrator = _get_orchestrator()
-            options = GenerationOptions(
-                temperature=temperature,
-                max_tokens=max_tokens,
-                system_prompt=system_prompt,
-                skip_cache=False,
-                skip_quality_check=False,
-            )
-
-            result: GenerationResult = await orchestrator.generate(
-                task_type=task_type.value,
-                prompt=user_prompt,
-                options=options,
-            )
-
-            if result.succeeded:
-                return {
-                    "text": result.content,
-                    "tokens_used": result.total_tokens,
-                    "cost_usd": result.cost_usd,
-                    "model": result.model_id or model_id,
-                }
-
-            # Orchestrator exhausted all models -- fall through to direct call
-            logger.warning(
-                "Orchestrated generation failed (error=%s), falling back to direct provider call",
-                result.metadata.get("error", "unknown"),
-            )
-        except (RuntimeError, ConnectionError, TimeoutError):
-            logger.exception("Orchestrator raised an unexpected error; falling back to direct provider call")
-
-    # Direct provider call as fallback (or when no TaskType mapping exists)
-    try:
-        provider = AnthropicProvider()
-        request = LLMRequest(
-            prompt=user_prompt,
-            system_prompt=system_prompt,
-            model_id=model_id,
-            max_tokens=max_tokens,
-            temperature=temperature,
+    task_type = _task_type_for(agent_type)
+    orchestrator = _get_orchestrator(available, _router_for(model_id, task_type, max_tokens), cost_tracker)
+    if not orchestrator.can_serve(task_type.value):
+        raise LLMProviderNotConfiguredError(
+            f"No configured LLM provider serves the models for '{task_type.value}' agent tasks."
         )
-        response: LLMResponse = await provider.generate(request)
 
-        if response.succeeded:
-            cost_usd = response.total_tokens * 0.000003  # conservative fallback estimate
-            return {
-                "text": response.content,
-                "tokens_used": response.total_tokens,
-                "cost_usd": cost_usd,
-                "model": response.model_id or model_id,
-            }
+    options = GenerationOptions(
+        temperature=temperature,
+        max_tokens=max_tokens,
+        system_prompt=system_prompt,
+        # Every run is a fresh generation with its own real cost; a cached
+        # answer would be billed $0 and returned for a different task.
+        skip_cache=True,
+        # The orchestrator's quality escalation re-runs on the next model but
+        # bills only the last attempt; the executor scores quality itself.
+        skip_quality_check=True,
+        org_id=str(org_id) if (org_id is not None and cost_tracker is not None) else None,
+    )
+    result: GenerationResult = await orchestrator.generate(
+        task_type=task_type.value,
+        prompt=user_prompt,
+        options=options,
+    )
+    if not result.succeeded:
+        error = result.metadata.get("error", "unknown")
+        if error == "monthly_budget_exceeded":
+            raise BudgetExceeded("Organization monthly agent budget exhausted")
+        raise LLMGenerationFailedError(str(error))
 
-        raise RuntimeError(f"LLM provider returned an error: {response.metadata.get('error', response.finish_reason)}")
-    except Exception as exc:
-        logger.exception("Direct LLM provider call failed")
-        raise RuntimeError(f"LLM execution failed: {exc}") from exc
+    return {
+        "text": result.content,
+        "tokens_used": result.total_tokens,
+        "input_tokens": result.input_tokens,
+        "output_tokens": result.output_tokens,
+        "cost_usd": result.cost_usd,
+        "model": result.model_id or model_id,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -288,8 +337,15 @@ async def _compute_quality_score(
 class TaskExecutor:
     """Orchestrates the end-to-end lifecycle of a single agent task."""
 
-    def __init__(self, db: AsyncSession):
+    def __init__(
+        self,
+        db: AsyncSession,
+        *,
+        providers: dict[ProviderName, BaseLLMProvider] | None = None,
+    ):
         self.db = db
+        # None = the factory's providers (built per run, from configured keys).
+        self._providers = providers
 
     async def execute(
         self,
@@ -302,17 +358,25 @@ class TaskExecutor:
 
         1. Load agent
         2. Check permissions
-        3. Check budget
-        4. Run LLM
-        5. Quality check
-        6. Determine status (awaiting_approval vs completed)
-        7. Record usage and audit
+        3. Check budgets (per-agent, then the persisted org monthly/per-task budget)
+        4. Retrieve knowledge-vault context (best-effort)
+        5. Run LLM (cost recorded against the org budget by the cost tracker)
+        6. Quality check
+        7. Determine status (awaiting_approval vs completed)
+        8. Record usage, audit, and the platform event
 
         Cancellation is cooperative: the task row and the org kill switch are
         re-read before the LLM call and before the result is recorded, and
         every status write is conditional on the task still being RUNNING, so
         a task cancelled while this runs ends -- and stays -- CANCELLED.
+
+        The run is scoped to the task's organization (``tenant_context``), so
+        it behaves the same from a Celery worker, a request or a script.
         """
+        with tenant_context(task.org_id):
+            return await self._execute(task, user_role=user_role, ip_address=ip_address)
+
+    async def _execute(self, task: AgentTask, *, user_role: str, ip_address: str | None) -> AgentTask:
         agent = await self._load_agent(task.agent_id)
 
         if await is_org_stopped(self.db, task.org_id):
@@ -352,13 +416,23 @@ class TaskExecutor:
             else:
                 check_permission(agent, "approve", user_role=user_role)
 
-            # 2. Budget check
-            estimated_tokens = agent.max_tokens
-            estimated_cost = estimated_tokens * 0.000003
-            await check_budget(self.db, agent, estimated_tokens, estimated_cost)
+            max_tokens = self._max_tokens(task, agent)
 
-            # 3. Build prompt
-            user_prompt = self._build_prompt(task)
+            # 2. Knowledge-vault context, then the prompt
+            base_prompt = self._build_prompt(task)
+            knowledge, knowledge_hits = await build_knowledge_context(self.db, task.org_id, self._knowledge_query(task))
+            user_prompt = f"{base_prompt}\n\n{knowledge}" if knowledge else base_prompt
+
+            # 3. Budget checks: per-agent limits, then the persisted org budget.
+            estimated_cost = estimate_cost(
+                agent.model_id, agent.agent_type, user_prompt, max_tokens, agent.system_prompt
+            )
+            await check_budget(self.db, agent, max_tokens, estimated_cost)
+            tracker = CostTracker(budget_store=DbBudgetStore(self.db))
+            await tracker.refresh_budget(str(task.org_id))
+            refusal = tracker.budget_refusal(str(task.org_id), estimated_cost)
+            if refusal is not None:
+                raise BudgetExceeded(refusal)
 
             # Checkpoint: do not spend tokens on a task that has been stopped.
             if await task_should_stop(self.db, task):
@@ -371,12 +445,16 @@ class TaskExecutor:
                 model_id=agent.model_id,
                 system_prompt=agent.system_prompt,
                 user_prompt=user_prompt,
-                max_tokens=agent.max_tokens,
+                max_tokens=max_tokens,
                 temperature=agent.temperature,
                 agent_type=agent.agent_type,
+                providers=self._providers,
+                cost_tracker=tracker,
+                org_id=task.org_id,
             )
 
-            # The tokens were spent whether or not the task survives.
+            # The tokens were spent whether or not the task survives. (The org
+            # budget was charged by the cost tracker inside the call.)
             await record_usage(
                 self.db,
                 agent_id=agent.id,
@@ -395,6 +473,7 @@ class TaskExecutor:
             output_data: dict[str, Any] = {
                 "text": llm_result["text"],
                 "model": llm_result["model"],
+                "knowledge_hits": knowledge_hits,
             }
 
             # 6. Quality check
@@ -448,10 +527,10 @@ class TaskExecutor:
             # Record the result now that the status write has won (and holds the row).
             task.output_data = output_data
             task.tokens_used = llm_result["tokens_used"]
-            task.cost_usd = llm_result["cost_usd"]
+            task.cost_usd = Decimal(str(round(float(llm_result["cost_usd"]), 6)))
             task.quality_score = quality
 
-            # 9. Audit completion
+            # 8. Audit completion
             completion_action = (
                 AuditAction.TASK_COMPLETED
                 if task.status == TaskStatus.COMPLETED
@@ -473,6 +552,16 @@ class TaskExecutor:
                 },
                 ip_address=ip_address,
             )
+            await self._emit(
+                task,
+                "agent.task.completed",
+                {
+                    "status": task.status.value,
+                    "tokens_used": llm_result["tokens_used"],
+                    "cost_usd": str(task.cost_usd),
+                    "model": llm_result["model"],
+                },
+            )
 
         except PermissionDenied as exc:
             logger.warning("Task %s failed: permission denied — %s", task.id, exc.message)
@@ -482,12 +571,43 @@ class TaskExecutor:
             logger.warning("Task %s failed: budget exceeded — %s", task.id, exc.message)
             await self._fail(task, f"Budget exceeded: {exc.message}", exc.message, ip_address)
 
+        except AppException as exc:
+            # LLM not configured / generation failed (factory errors).
+            logger.warning("Task %s failed: %s — %s", task.id, exc.code, exc.message)
+            await self._fail(task, f"Execution error: {exc.message}", exc.message, ip_address)
+
         except (RuntimeError, ValueError, OSError) as exc:
             logger.error("Task %s failed with unexpected error: %s", task.id, exc, exc_info=True)
             await self._fail(task, f"Execution error: {exc!s}", str(exc), ip_address)
 
         await self.db.flush()
         return task
+
+    async def _emit(self, task: AgentTask, event_type: str, payload: dict[str, Any]) -> None:
+        """Record the platform event for a finished task (ids and figures, no content)."""
+        await emit_event(
+            self.db,
+            task.org_id,
+            event_type,
+            {"task_id": str(task.id), "agent_id": str(task.agent_id), **payload},
+        )
+
+    @staticmethod
+    def _max_tokens(task: AgentTask, agent: Agent) -> int:
+        """The agent's max_tokens, lowered by the task's own max_tokens if it asks for less."""
+        requested = (task.input_data or {}).get("max_tokens")
+        if isinstance(requested, int) and 0 < requested < agent.max_tokens:
+            return requested
+        return agent.max_tokens
+
+    @staticmethod
+    def _knowledge_query(task: AgentTask) -> str:
+        parts = [task.title or ""]
+        if task.input_data and isinstance(task.input_data.get("instructions"), str):
+            parts.append(task.input_data["instructions"])
+        elif task.description:
+            parts.append(task.description)
+        return " ".join(parts)
 
     async def _fail(self, task: AgentTask, message: str, audit_error: str, ip_address: str | None) -> None:
         """Mark the task FAILED unless it was cancelled meanwhile (CANCELLED wins)."""
@@ -500,6 +620,7 @@ class TaskExecutor:
         )
         if failed:
             await self._audit_failure(task, audit_error, ip_address)
+            await self._emit(task, "agent.task.failed", {"status": task.status.value, "error": message[:500]})
 
     async def _load_agent(self, agent_id: uuid.UUID) -> Agent:
         result = await self.db.execute(select(Agent).where(Agent.id == agent_id))

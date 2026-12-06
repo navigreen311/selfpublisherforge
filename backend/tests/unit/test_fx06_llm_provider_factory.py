@@ -356,9 +356,21 @@ async def test_specialty_llm_helper_raises_503_without_a_provider(monkeypatch, m
 async def test_specialty_image_helper_refuses_instead_of_returning_an_empty_url(monkeypatch, module_path):
     import importlib
 
+    from app.modules.cover_design import generator
+
     module = importlib.import_module(module_path)
     # Even with a text provider configured: a text model cannot make an image.
+    # P-13 replaced the always-refusing stub with the shared image path
+    # (cover_design's DALL-E generator); with no OpenAI key it still refuses
+    # with the same 503 code instead of storing an empty URL.
     monkeypatch.setattr(factory, "get_settings", lambda: _settings(anthropic="sk-ant-fake-key"))
 
-    with pytest.raises(ImageGenerationNotConfiguredError):
-        await module._llm_generate_image("a fox in a hat")
+    async def no_openai_key(prompt, dimensions=None, **_kw):
+        return {"status": "error", "image_url": None, "error": "OPENAI_API_KEY is not configured."}
+
+    monkeypatch.setattr(generator, "generate_cover_image", no_openai_key)
+    monkeypatch.setattr(module.image_gen, "_provider_enabled", lambda: True)
+
+    with pytest.raises(module.image_gen.SpecialtyImageNotConfiguredError) as exc:
+        await module.image_gen.generate_image("a fox in a hat")
+    assert exc.value.code == "IMAGE_GENERATION_NOT_CONFIGURED"

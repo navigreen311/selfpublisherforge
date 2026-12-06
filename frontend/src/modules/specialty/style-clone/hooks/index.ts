@@ -3,6 +3,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { unwrapData } from "@/modules/specialty/api-envelope";
 import { extractApiError } from "@/hooks/use-api";
 import type {
   StyleCloneProfile,
@@ -49,7 +50,7 @@ export function useStyleClones(
           ...filters,
         },
       });
-      return data;
+      return unwrapData(data);
     },
     retry: false,
   });
@@ -64,7 +65,7 @@ export function useStyleClone(id: string) {
     queryKey: styleCloneKeys.detail(id),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${id}`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!id,
   });
@@ -79,7 +80,7 @@ export function useCreateStyleClone() {
   return useMutation<StyleCloneProfile, Error, CreateStyleCloneRequest>({
     mutationFn: async (payload) => {
       const { data } = await api.post(API_BASE, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: styleCloneKeys.all });
@@ -100,7 +101,7 @@ export function useUpdateStyleClone(id: string) {
   return useMutation<StyleCloneProfile, Error, UpdateStyleCloneRequest>({
     mutationFn: async (payload) => {
       const { data } = await api.patch(`${API_BASE}/${id}`, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -146,7 +147,7 @@ export function useAnalyzeStyle(profileId: string) {
       const { data } = await api.post(
         `${API_BASE}/${profileId}/analyze`,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -171,7 +172,7 @@ export function useTestGenerate(profileId: string) {
       const { data } = await api.post(
         `${API_BASE}/${profileId}/test-generate`,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -196,7 +197,7 @@ export function useCheckDrift(profileId: string) {
       const { data } = await api.post(
         `${API_BASE}/${profileId}/check-drift`,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -221,7 +222,7 @@ export function useSetDefault(profileId: string) {
       const { data } = await api.post(
         `${API_BASE}/${profileId}/set-default`,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: styleCloneKeys.all });

@@ -91,6 +91,7 @@ class ReviewListParams(BaseModel):
     max_rating: float | None = Field(default=None, ge=0.0, le=5.0)
     sentiment: SentimentLabel | None = None
     is_competitor: bool | None = None
+    book_id: UUID | None = None
     sort_by: str = "review_date"
     sort_dir: str = "desc"
 
@@ -259,3 +260,265 @@ class AcquisitionTipsResponse(BaseModel):
     tips: list[AcquisitionTip] = []
     estimated_review_potential: int = 0
     summary: str = ""
+
+
+# --- P-07: manual ingestion, triage, widgets, rules, computed views ---
+
+
+class ReviewCreate(BaseModel):
+    """A review entered by hand. There is no store API behind this module:
+    reviews come in through this endpoint or the CSV import."""
+
+    book_id: UUID
+    source: ReviewSource = ReviewSource.OTHER
+    source_review_id: str | None = Field(default=None, max_length=255)
+    reviewer_name: str | None = Field(default=None, max_length=255)
+    star_rating: float = Field(..., ge=0.0, le=5.0)
+    title: str | None = Field(default=None, max_length=500)
+    body: str | None = Field(default=None, max_length=20000)
+    review_date: datetime | None = None
+    verified_purchase: bool = False
+    is_competitor: bool = False
+
+
+class ReviewImportRequest(BaseModel):
+    """Paste/CSV import. First line is a header; ``rating`` is required,
+    optional columns: title, body, reviewer_name, review_date (ISO 8601),
+    verified_purchase (true/false/yes/no/1/0), source_review_id."""
+
+    book_id: UUID
+    source: ReviewSource = ReviewSource.OTHER
+    is_competitor: bool = False
+    csv_text: str = Field(..., min_length=1, max_length=1_000_000)
+
+
+class ReviewImportError(BaseModel):
+    row: int
+    error: str
+
+
+class ReviewImportResult(BaseModel):
+    imported: int
+    skipped_duplicates: int
+    errors: list[ReviewImportError] = []
+
+
+class ReviewUpdate(BaseModel):
+    read: bool | None = None
+    flagged: bool | None = None
+    flag_notes: str | None = Field(default=None, max_length=2000)
+    widget_published: bool | None = None
+
+
+class ReviewTriageRead(ReviewRead):
+    is_read: bool = False
+    is_flagged: bool = False
+    flag_notes: str | None = None
+    widget_published: bool = False
+
+
+class ReviewStats(BaseModel):
+    total: int
+    analyzed_count: int
+    avg_rating: float | None
+    this_month: int
+    last_month: int
+    this_month_change_pct: float | None
+    sentiment_score: int | None
+    velocity: float
+    needs_attention: int
+    book_count: int
+    rating_distribution: dict[str, int]
+
+
+class SentimentTrendPoint(BaseModel):
+    date: str
+    review_count: int
+    avg_rating: float | None
+    sentiment_score: int | None
+
+
+class SentimentTrendResponse(BaseModel):
+    period: str
+    data: list[SentimentTrendPoint]
+
+
+class InsightTheme(BaseModel):
+    theme: str
+    count: int
+    sentiment: SentimentLabel
+
+
+class KeywordCloudItem(BaseModel):
+    text: str
+    value: int
+    sentiment: SentimentLabel
+
+
+class WeeklyCount(BaseModel):
+    week: str
+    count: int
+
+
+class ReviewInsightsResponse(BaseModel):
+    total_reviews: int
+    analyzed_count: int
+    positive_themes: list[InsightTheme]
+    negative_themes: list[InsightTheme]
+    keyword_cloud: list[KeywordCloudItem]
+    action_items: list[str]
+    velocity_data: list[WeeklyCount]
+    computed_at: datetime
+
+
+class InsightSummaryRequest(BaseModel):
+    book_id: UUID | None = None
+
+
+class InsightSummaryResponse(BaseModel):
+    summary: str
+    review_count: int
+    computed_at: datetime
+
+
+class BookReviewSummary(BaseModel):
+    book_id: UUID
+    title: str | None
+    rating: float
+    review_count: int
+    sentiment_score: int | None
+    velocity: float
+    this_month: int
+    positive_themes: list[str]
+    negative_themes: list[str]
+    positive_pct: float | None
+
+
+class BackMatterRequest(BaseModel):
+    current_text: str = Field(..., min_length=1, max_length=5000)
+    book_id: UUID | None = None
+
+
+class BackMatterResponse(BaseModel):
+    score: int = Field(..., ge=0, le=100)
+    improved_text: str
+    tips: list[str]
+
+
+class EmailSequenceRequest(BaseModel):
+    book_id: UUID
+    timing: list[int] = Field(default_factory=lambda: [3, 7, 14], min_length=1, max_length=6)
+
+
+class EmailSequenceEmail(BaseModel):
+    subject: str
+    body: str
+    send_day: int
+
+
+class EmailSequenceResponse(BaseModel):
+    emails: list[EmailSequenceEmail]
+
+
+class ARCCampaignCreateRequest(BaseModel):
+    book_id: UUID
+    name: str = Field(..., min_length=1, max_length=500)
+    deadline: datetime | None = None
+
+
+class ARCRecipientView(BaseModel):
+    name: str
+    email: str
+    sent_at: datetime | None
+    reviewed: bool
+
+
+class ARCCampaignView(BaseModel):
+    id: UUID
+    book_id: UUID
+    name: str
+    status: str
+    copies_sent: int
+    reviews_received: int
+    deadline: datetime | None
+    recipients: list[ARCRecipientView]
+    created_at: datetime
+
+
+ALERT_RULE_CONFIG_KEYS = {
+    "negative_spike_pct",
+    "velocity_drop_pct",
+    "rating_decline_threshold",
+    "competitor_surge_pct",
+    "min_reviews_for_alert",
+}
+
+
+class AlertRuleCreate(BaseModel):
+    alert_type: AlertType
+    book_id: UUID | None = None
+    config: dict[str, float] = Field(default_factory=dict)
+    delivery_channels: list[str] = Field(default_factory=lambda: ["in_app"])
+    active: bool = True
+
+
+class AlertRuleUpdate(BaseModel):
+    config: dict[str, float] | None = None
+    delivery_channels: list[str] | None = None
+    active: bool | None = None
+
+
+class AlertRuleRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    alert_type: AlertType
+    book_id: UUID | None
+    book_title: str | None = None
+    config: dict | None
+    delivery_channels: list[str] | None
+    active: bool
+    created_at: datetime
+
+
+class AlertNotification(BaseModel):
+    id: UUID
+    alert_type: str
+    title: str
+    message: str
+    book_id: UUID
+    book_title: str | None
+    severity: str
+    read: bool
+    created_at: datetime
+
+
+class WidgetCreate(BaseModel):
+    book_id: UUID
+    title: str | None = Field(default=None, max_length=200)
+    max_reviews: int = Field(default=10, ge=1, le=50)
+    show_reviewer_name: bool = True
+    enabled: bool = True
+
+
+class WidgetUpdate(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    max_reviews: int | None = Field(default=None, ge=1, le=50)
+    show_reviewer_name: bool | None = None
+    enabled: bool | None = None
+    rotate_token: bool = False
+
+
+class WidgetRead(BaseModel):
+    id: UUID
+    book_id: UUID
+    book_title: str | None
+    public_token: str
+    enabled: bool
+    title: str | None
+    max_reviews: int
+    show_reviewer_name: bool
+    published_review_count: int
+    script_path: str
+    data_path: str
+    created_at: datetime

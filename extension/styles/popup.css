@@ -78,6 +78,12 @@ body {
   margin-bottom: 12px;
 }
 
+.section__hint {
+  font-size: 11px;
+  color: #666;
+  margin-top: 4px;
+}
+
 /* ---- Form ---- */
 .form-group {
   margin-bottom: 10px;

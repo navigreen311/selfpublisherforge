@@ -13,7 +13,21 @@ Environment variables:
     INGRAM_SPARK_API_KEY    -- Publisher API key
     INGRAM_SPARK_API_SECRET -- Publisher API secret (used for HMAC signing)
     INGRAM_SPARK_API_URL    -- Optional base URL override
-                               (default: ``https://api.ingramspark.com/v1``)
+                               (default: ``DEFAULT_BASE_URL``, a guess)
+
+UNVERIFIED CONTRACT -- read before relying on this client
+---------------------------------------------------------
+IngramSpark publishes no public royalty/compensation REST API. The base URL
+(``DEFAULT_BASE_URL``), the ``/compensation/reports`` and ``/sales/summary``
+paths, the HMAC header scheme and the response field names below were written
+without vendor documentation or credentials and have never been exercised
+against IngramSpark. ``API_CONTRACT_STATUS`` says so in code.
+
+The tests in ``tests/unit/test_p05_vendor_contracts.py`` replay the JSON in
+``tests/fixtures/royalty_imports/vendor_api/ingram_*.json`` through respx.
+Those fixtures pin the shape this client *assumes*; they are not recordings
+of the real service. Until someone with an IngramSpark API agreement records
+a real response, the CSV import is the supported path for IngramSpark data.
 """
 
 from __future__ import annotations
@@ -24,7 +38,8 @@ import hmac
 import logging
 import os
 import time
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
@@ -39,6 +54,10 @@ _USER_AGENT: str = "SelfPublisherForge/0.1.0"
 
 # HTTP status codes that are safe to retry.
 _RETRIABLE_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
+
+# GUESSED: not taken from vendor documentation (see the module docstring).
+DEFAULT_BASE_URL = "https://api.ingramspark.com/v1"
+API_CONTRACT_STATUS = "unverified"
 
 
 # ---------------------------------------------------------------------------
@@ -93,7 +112,7 @@ class IngramSparkClient:
         self,
         api_key: str,
         api_secret: str,
-        base_url: str = "https://api.ingramspark.com/v1",
+        base_url: str = DEFAULT_BASE_URL,
     ) -> None:
         self._api_key = api_key
         self._api_secret = api_secret
@@ -283,6 +302,9 @@ class IngramSparkClient:
         fmt = (entry.get("format", "paperback") or "paperback").lower()
         if fmt not in ("ebook", "paperback", "hardcover", "audiobook"):
             fmt = "paperback"
+        # royalty_records.period_* are timestamps; the API speaks in dates.
+        start_ts = datetime.combine(period_start, dt_time.min, tzinfo=UTC)
+        end_ts = datetime.combine(period_end, dt_time.min, tzinfo=UTC) + timedelta(days=1)
 
         return {
             "platform": "ingram_spark",
@@ -298,8 +320,8 @@ class IngramSparkClient:
             "gross_revenue": gross,
             "net_revenue": royalties,
             "currency": currency,
-            "period_start": period_start,
-            "period_end": period_end,
+            "period_start": start_ts,
+            "period_end": end_ts,
             "raw_data": entry,
         }
 
@@ -514,10 +536,7 @@ def get_ingram_client() -> IngramSparkClient | None:
         )
         return None
 
-    base_url = os.environ.get(
-        "INGRAM_SPARK_API_URL",
-        "https://api.ingramspark.com/v1",
-    )
+    base_url = os.environ.get("INGRAM_SPARK_API_URL", DEFAULT_BASE_URL)
 
     logger.info(
         "IngramSpark credentials found. Creating client (base_url=%s).",

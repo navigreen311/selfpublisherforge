@@ -155,6 +155,25 @@ async def test_book_performance_bsr_history_is_org_scoped(db_session: AsyncSessi
 # ---------------------------------------------------------------------------
 
 
+# P-01: the realtime endpoints now authenticate with the same checks as
+# get_current_user (live session, active user, org match), which needs a
+# database this minimal app does not have. These tests cover room and
+# broadcast mechanics, so authentication is stubbed to "a valid JWT
+# signature" here; real authentication is covered by
+# tests/integration/test_p01_websocket_auth.py.
+async def _stub_authenticate_websocket(websocket, token):
+    from app.core.security import decode_token
+
+    try:
+        payload = decode_token(token) if token else None
+    except ValueError:
+        payload = None
+    if not payload or not payload.get("sub"):
+        await websocket.close(code=1008, reason="Invalid token")
+        return None
+    return {"user_id": payload["sub"], "org_id": payload.get("org_id"), "role": payload.get("role"), "session_id": None}
+
+
 @pytest.fixture()
 def ws_client():
     from app.modules.realtime.manager import ConnectionManager
@@ -162,7 +181,12 @@ def ws_client():
 
     app = FastAPI()
     app.include_router(router)
-    with patch("app.modules.realtime.router.manager", ConnectionManager(redis_url=None)):
+    # P-01: authentication now checks a live session in the database; this
+    # test is about the org-room rule, so it is stubbed to "valid signature".
+    with (
+        patch("app.modules.realtime.router.manager", ConnectionManager(redis_url=None)),
+        patch("app.modules.realtime.router.authenticate_websocket", _stub_authenticate_websocket),
+    ):
         yield TestClient(app)
 
 
