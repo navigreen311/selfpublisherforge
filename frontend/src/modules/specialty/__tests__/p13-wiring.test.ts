@@ -59,7 +59,7 @@ describe("unwrapData", () => {
   });
   it("leaves bare payloads and payloads with more keys alone", () => {
     expect(unwrapData({ items: [], total: 0 })).toEqual({ items: [], total: 0 });
-    expect(unwrapData({ data: 1, meta: 2 })).toEqual({ data: 1, meta: 2 });
+    expect(unwrapData<Record<string, number>>({ data: 1, meta: 2 })).toEqual({ data: 1, meta: 2 });
     const blob = new Blob(["x"]);
     expect(unwrapData(blob)).toBe(blob);
   });
