@@ -217,10 +217,10 @@ async def generate_panel_art(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    r = await service.update_panel(
-        db, current_user["org_id"], page_id, panel_id, {"art_prompt": (payload or {}).get("art_prompt", "")}
+    r = await service.generate_panel_art(
+        db, current_user["org_id"], comic_id, page_id, panel_id, (payload or {}).get("art_prompt")
     )
-    return SuccessResponse(data={"panel_id": str(panel_id), "status": "queued", **r})
+    return SuccessResponse(data=r)
 
 
 @router.get(

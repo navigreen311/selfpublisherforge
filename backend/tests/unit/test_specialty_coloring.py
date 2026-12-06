@@ -786,15 +786,33 @@ class TestDataStructures:
 
 
 class TestStep1Generate:
-    @pytest.mark.asyncio
-    async def test_generate_returns_bytes(self):
-        """step_1_generate returns bytes (placeholder empty for now)."""
-        result = await step_1_generate("a cat", "clean_outlines")
-        assert isinstance(result, bytes)
+    """P-13: step 1 calls the shared image path instead of returning b"" (the
+    old tests here pinned that placeholder)."""
+
+    @pytest.fixture
+    def fake_image(self, monkeypatch):
+        from app.modules.specialty.shared import image_gen
+
+        prompts: list[str] = []
+
+        async def fake_generate(prompt, *, orientation="square"):
+            prompts.append(prompt)
+            return image_gen.GeneratedImage(
+                data=_make_bw_png(), content_type="image/png", prompt_used=prompt, model="fake", prompt_hash="h"
+            )
+
+        monkeypatch.setattr(image_gen, "generate_image", fake_generate)
+        return prompts
 
     @pytest.mark.asyncio
-    async def test_generate_accepts_all_styles(self):
-        """All 6 supported styles should not raise."""
+    async def test_generate_returns_provider_bytes(self, fake_image):
+        result = await step_1_generate("a cat", "clean_outlines")
+        assert result == _make_bw_png()
+        assert "a cat" in fake_image[0]
+
+    @pytest.mark.asyncio
+    async def test_generate_accepts_all_styles(self, fake_image):
+        """All 6 supported styles produce bytes and a style-specific prompt."""
         styles = [
             "clean_outlines",
             "sketchy_hand_drawn",
@@ -805,4 +823,13 @@ class TestStep1Generate:
         ]
         for style in styles:
             result = await step_1_generate("test prompt", style)
-            assert isinstance(result, bytes)
+            assert result
+        assert len(set(fake_image)) == len(styles)
+
+    @pytest.mark.asyncio
+    async def test_generate_without_provider_refuses(self, monkeypatch):
+        from app.modules.specialty.shared import image_gen
+
+        monkeypatch.setattr(image_gen, "_provider_enabled", lambda: False)
+        with pytest.raises(image_gen.SpecialtyImageNotConfiguredError):
+            await step_1_generate("a cat", "clean_outlines")

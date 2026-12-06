@@ -100,7 +100,12 @@ async def step_1_generate(prompt: str, style: str) -> bytes:
     Returns
     -------
     bytes
-        Raw image data (PNG) from the AI generation service.
+        Raw image data from the AI generation service (never empty).
+
+    Raises
+    ------
+    SpecialtyImageNotConfiguredError
+        503 when no image provider is configured.
     """
     style_modifiers = {
         "clean_outlines": "clean precise outlines, uniform line weight",
@@ -125,10 +130,12 @@ async def step_1_generate(prompt: str, style: str) -> bytes:
 
     logger.info("Generating line art with prompt length=%d, style=%s", len(coloring_prompt), style)
 
-    # Placeholder: In production this calls the image generation service.
-    # Returns empty bytes to be replaced with actual AI service integration.
-    # Example: result = await image_service.generate(coloring_prompt, size=(2550, 3300), model="line-art-v1")
-    return b""
+    # Shared specialty image path (cover_design's DALL-E generator). Raises a
+    # 503 when no image provider is configured; never returns empty bytes.
+    from app.modules.specialty.shared.image_gen import generate_image
+
+    image = await generate_image(coloring_prompt, orientation="portrait")
+    return image.data
 
 
 # ---------------------------------------------------------------------------

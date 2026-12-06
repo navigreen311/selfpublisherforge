@@ -3,6 +3,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { unwrapData } from "@/modules/specialty/api-envelope";
 import { extractApiError } from "@/hooks/use-api";
 
 // ---------------------------------------------------------------------------
@@ -189,7 +190,7 @@ export function useChildrensBooks(
           ...filters,
         },
       });
-      return data;
+      return unwrapData(data);
     },
   });
 }
@@ -199,7 +200,7 @@ export function useChildrensBookStats() {
     queryKey: childrensBookKeys.stats(),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/stats`);
-      return data;
+      return unwrapData(data);
     },
   });
 }
@@ -213,7 +214,7 @@ export function useChildrensBook(id: string) {
     queryKey: childrensBookKeys.detail(id),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${id}`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!id,
   });
@@ -224,7 +225,7 @@ export function useCreateChildrensBook() {
   return useMutation<ChildrensBook, Error, CreateChildrensBookPayload>({
     mutationFn: async (payload) => {
       const { data } = await api.post(API_BASE, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: childrensBookKeys.all });
@@ -241,7 +242,7 @@ export function useUpdateChildrensBook(id: string) {
   return useMutation<ChildrensBook, Error, UpdateChildrensBookPayload>({
     mutationFn: async (payload) => {
       const { data } = await api.patch(`${API_BASE}/${id}`, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -280,7 +281,7 @@ export function useBookPages(bookId: string) {
     queryKey: childrensBookKeys.pages(bookId),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${bookId}/pages`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!bookId,
   });
@@ -318,7 +319,7 @@ export function useGenerateIllustration(bookId: string) {
         `${API_BASE}/${bookId}/pages/${pageId}/generate-illustration`,
         { prompt },
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -344,7 +345,7 @@ export function useUploadImage(bookId: string) {
           formData,
           { headers: { "Content-Type": "multipart/form-data" } },
         );
-        return data;
+        return unwrapData(data);
       },
       onSuccess: () => {
         queryClient.invalidateQueries({
@@ -370,7 +371,7 @@ export function useGenerateVariations(bookId: string) {
       const { data } = await api.post(
         `${API_BASE}/${bookId}/pages/${pageId}/generate-variations`,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -393,7 +394,7 @@ export function useBookCharacters(bookId: string) {
     queryKey: childrensBookKeys.characters(bookId),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${bookId}/characters`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!bookId,
   });
@@ -419,7 +420,7 @@ export function useCreateCharacter(bookId: string) {
         `${API_BASE}/${bookId}/characters`,
         payload,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -445,7 +446,7 @@ export function useUpdateCharacter(bookId: string) {
         `${API_BASE}/${bookId}/characters/${characterId}`,
         payload,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -493,7 +494,7 @@ export function useGenerateReferences(bookId: string) {
         `${API_BASE}/${bookId}/characters/${characterId}/generate-references`,
         { view },
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -517,7 +518,7 @@ export function useContinuityCheck(bookId: string) {
       const { data } = await api.post(
         `${API_BASE}/${bookId}/continuity-check`,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: (data) => {
       queryClient.setQueryData(childrensBookKeys.continuity(bookId), data);
@@ -535,7 +536,7 @@ export function useAutoFixPrompts(bookId: string) {
       const { data } = await api.post(
         `${API_BASE}/${bookId}/auto-fix-prompts`,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -589,7 +590,7 @@ export function useSafetyCheck(bookId: string) {
   return useMutation<SafetyCheckResponse, Error, void>({
     mutationFn: async () => {
       const { data } = await api.post(`${API_BASE}/${bookId}/safety-check`);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -641,7 +642,7 @@ export function useProvenance(bookType: string, bookId: string) {
       const { data } = await api.get(
         `${PROVENANCE_API_BASE}/${bookType}/${bookId}/provenance`,
       );
-      return data;
+      return unwrapData(data);
     },
     enabled: !!bookType && !!bookId,
   });
@@ -655,7 +656,7 @@ export function useExportProvenance(bookType: string, bookId: string) {
         {},
         { responseType: "blob" },
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: (blob) => {
       const url = window.URL.createObjectURL(blob);

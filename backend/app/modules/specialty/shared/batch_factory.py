@@ -21,6 +21,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import NotFoundError
 from app.modules.specialty.models.enums import BatchStatus
 from app.modules.specialty.models.shared import BatchJob
 
@@ -113,6 +114,8 @@ async def create_batch_job(
 async def process_batch(
     db: AsyncSession,
     job_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
 ) -> dict[str, Any]:
     """Begin or resume processing a batch job.
 
@@ -133,7 +136,7 @@ async def process_batch(
     -------
     dict with current status snapshot.
     """
-    job = await _get_job(db, job_id)
+    job = await _get_job(db, job_id, org_id)
     if job is None:
         return {"error": f"Batch job {job_id} not found."}
 
@@ -174,7 +177,7 @@ async def process_batch(
             }
 
         # --- Check for cancellation ---
-        refreshed = await _get_job(db, job_id)
+        refreshed = await _get_job(db, job_id, org_id)
         if refreshed and refreshed.status == BatchStatus.cancelled:
             return {
                 "job_id": job_id,
@@ -225,6 +228,8 @@ async def process_batch(
 async def get_batch_status(
     db: AsyncSession,
     job_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
 ) -> dict[str, Any]:
     """Get the current status of a batch job.
 
@@ -233,9 +238,9 @@ async def get_batch_status(
     dict with ``status``, ``progress``, ``completed``, ``failed``,
     ``cost_spent``, and other metadata.
     """
-    job = await _get_job(db, job_id)
+    job = await _get_job(db, job_id, org_id)
     if job is None:
-        return {"error": f"Batch job {job_id} not found."}
+        raise NotFoundError("Batch job")
 
     progress = 0.0
     if job.volumes_total > 0:
@@ -246,7 +251,7 @@ async def get_batch_status(
         "status": job.status.value if isinstance(job.status, BatchStatus) else job.status,
         "progress": progress,
         "completed": job.volumes_completed,
-        "failed": 0,  # placeholder — real impl tracks per-volume failures
+        "failed": int((job.batch_config or {}).get("failed_pages", 0)),
         "cost_spent": job.spent_cents,
         "budget_limit_cents": job.budget_limit_cents,
         "volumes_total": job.volumes_total,
@@ -264,6 +269,8 @@ async def get_batch_status(
 async def cancel_batch(
     db: AsyncSession,
     job_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
 ) -> dict[str, Any]:
     """Cancel a running or pending batch job.
 
@@ -271,9 +278,9 @@ async def cancel_batch(
     -------
     dict with ``job_id``, ``status``, ``message``.
     """
-    job = await _get_job(db, job_id)
+    job = await _get_job(db, job_id, org_id)
     if job is None:
-        return {"error": f"Batch job {job_id} not found."}
+        raise NotFoundError("Batch job")
 
     if job.status in (BatchStatus.completed, BatchStatus.cancelled):
         return {
@@ -304,8 +311,9 @@ async def cancel_batch(
 async def _get_job(
     db: AsyncSession,
     job_id: uuid.UUID,
+    org_id: uuid.UUID,
 ) -> BatchJob | None:
-    """Fetch a BatchJob by ID."""
-    stmt = select(BatchJob).where(BatchJob.id == job_id)
+    """Fetch one of the org's BatchJobs by ID (explicit org filter on top of the tenant guard)."""
+    stmt = select(BatchJob).where(BatchJob.id == job_id, BatchJob.org_id == org_id)
     result = await db.execute(stmt)
     return result.scalar_one_or_none()

@@ -378,8 +378,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend-test, frontend-test]
     # Same reason as backend-test: a pytest that finishes and fails to exit
-    # would otherwise run to the six-hour default.
-    timeout-minutes: 30
+    # would otherwise run to the six-hour default. Raised 30 -> 45 on
+    # 2026-12-05: the serial suite reached 92% at 29 minutes on PR #54
+    # (steady ~1.5 s/test, no hang) once P-00..P-15 had merged.
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:16-alpine
