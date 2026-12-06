@@ -31,9 +31,21 @@ def client():
     async def lifespan(app: FastAPI):
         yield
 
+    from app.core.dependencies import get_current_user
+
     app = FastAPI(lifespan=lifespan)
     app.include_router(router, prefix="/api/v1")
+    # P-03: the endpoints now require an authenticated user (401 without one;
+    # see tests/integration/test_p03_kdp_validation_auth.py).
+    app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": str(uuid.uuid4()),
+        "org_id": _ORG_ID,
+        "role": "owner",
+    }
     return TestClient(app)
+
+
+_ORG_ID = uuid.uuid4()
 
 
 # ===================================================================

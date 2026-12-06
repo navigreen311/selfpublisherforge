@@ -31,10 +31,6 @@ export default function ValidationPage() {
     });
   };
 
-  const handleExportPdf = () => {
-    toast.info(t("validation.toast.pdfExportComingSoon"));
-  };
-
   return (
     <div className="space-y-8">
       {/* Page Header */}
@@ -105,7 +101,7 @@ export default function ValidationPage() {
 
       {/* Results */}
       {validationResult && (
-        <ValidationResults validation={validationResult} onExportPdf={handleExportPdf} />
+        <ValidationResults validation={validationResult} />
       )}
     </div>
   );

@@ -24,6 +24,7 @@ export default function KnowledgeVaultPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchHit[] | null>(null);
+  const [searchBackend, setSearchBackend] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [newContent, setNewContent] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeEntry | null>(null);
@@ -65,6 +66,7 @@ export default function KnowledgeVaultPage() {
     async (query: string) => {
       const result = await searchMutation.mutateAsync({ query });
       setSearchResults(result.hits);
+      setSearchBackend(result.backend ?? null);
     },
     [searchMutation]
   );
@@ -162,6 +164,11 @@ export default function KnowledgeVaultPage() {
               {t("clearSearch")}
             </button>
           </div>
+          {searchBackend && searchBackend !== "elasticsearch" && (
+            <p role="status" className="text-[10px] sm:text-xs text-muted-foreground">
+              {t("basicSearchNotice")}
+            </p>
+          )}
           <div
             className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4"
             role="list"

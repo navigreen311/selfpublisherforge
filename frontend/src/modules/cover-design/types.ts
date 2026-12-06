@@ -40,11 +40,10 @@ export type CoverArtStyle =
   | "hand-drawn"
   | "3d-render";
 
-export type CoverExportFormat = "jpg" | "png" | "pdf" | "psd" | "tiff";
+/** Formats the backend exporter can produce. */
+export type CoverExportFormat = "jpg" | "png" | "pdf";
 
 export type ABTestStatus = "active" | "ended" | "draft";
-
-export type GenerationJobStatus = "pending" | "processing" | "completed" | "failed";
 
 export interface CoverDimensions {
   width_px: number;
@@ -53,11 +52,14 @@ export interface CoverDimensions {
   bleed_px: number;
 }
 
+/** Editor state as the backend stores it (cover_design.schemas.EditorState). */
 export interface CoverEditorState {
-  version: string;
-  objects: unknown[];
-  background?: string | Record<string, unknown>;
-  [key: string]: unknown;
+  layers: Record<string, unknown>[];
+  canvas_dimensions?: { width: number; height: number } | null;
+  active_layer_id?: string | null;
+  zoom_level?: number;
+  history?: Record<string, unknown>[];
+  custom_data?: Record<string, unknown>;
 }
 
 export interface CoverGenerationParams {
@@ -87,14 +89,14 @@ export interface Cover {
   dimensions: CoverDimensions | null;
   platform: CoverPlatform;
   format?: CoverFormat;
-  editor_state?: CoverEditorState | null;
   generation_params?: CoverGenerationParams | null;
-  parent_cover_id?: string | null;
-  metadata: Record<string, unknown>;
+  parent_cover_id: string | null;
+  /** Saved editor state lives at metadata.editor_state. */
+  metadata: Record<string, unknown> & { editor_state?: CoverEditorState };
   created_at: string;
   updated_at: string;
   version_label?: string;
-  is_active?: boolean;
+  is_active: boolean;
 }
 
 export interface CoverTemplate {
@@ -131,22 +133,6 @@ export interface CoverGenerateRequest {
   additional_instructions?: string;
 }
 
-export interface CoverGenerationJobResponse {
-  job_id: string;
-  status: GenerationJobStatus;
-  message?: string;
-}
-
-export interface CoverGenerationStatusResponse {
-  job_id: string;
-  status: GenerationJobStatus;
-  progress?: number;
-  covers?: Cover[];
-  error?: string;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface CoverVariationRequest {
   variation_count: number;
   variation_type: "style" | "color" | "layout" | "typography";
@@ -155,16 +141,15 @@ export interface CoverVariationRequest {
 
 export interface CoverExportRequest {
   format: CoverExportFormat;
+  dpi?: number;
   include_bleed?: boolean;
   color_profile?: string;
-  compression_quality?: number;
 }
 
+/** The export route answers with the file itself. */
 export interface CoverExportResponse {
-  download_url: string;
-  format: CoverExportFormat;
-  file_size_bytes: number;
-  expires_at: string;
+  blob: Blob;
+  filename: string;
 }
 
 export interface SaveEditorStateRequest {
@@ -174,47 +159,49 @@ export interface SaveEditorStateRequest {
 export interface CoverABTest {
   id: string;
   org_id: string;
-  book_id: string | null;
   name: string;
-  description?: string;
   cover_ids: string[];
   status: ABTestStatus;
-  start_date?: string;
-  end_date?: string;
+  share_token: string;
+  winner_cover_id: string | null;
   total_votes: number;
-  metadata: Record<string, unknown>;
+  ended_at: string | null;
   created_at: string;
   updated_at: string;
 }
 
-export interface CoverABVote {
-  id: string;
-  ab_test_id: string;
-  cover_id: string;
-  voter_id?: string;
-  voter_email?: string;
-  ip_address?: string;
-  user_agent?: string;
-  created_at: string;
-}
-
 export interface CreateABTestRequest {
-  book_id?: string;
   name: string;
-  description?: string;
   cover_ids: string[];
 }
 
 export interface CastVoteRequest {
   cover_id: string;
-  voter_email?: string;
+  voter_fingerprint?: string;
+}
+
+export interface CastVoteResponse {
+  success: boolean;
+  message: string;
+  votes_by_cover: Record<string, number>;
+}
+
+export interface EndABTestRequest {
+  winner_cover_id?: string;
 }
 
 export interface ABTestResults {
   test: CoverABTest;
   votes_by_cover: Record<string, number>;
   covers: Cover[];
-  winner?: Cover;
+  winner: Cover | null;
+}
+
+/** Public vote page: GET /api/v1/covers/vote/{share_token}. */
+export interface PublicABTest {
+  name: string;
+  status: ABTestStatus;
+  covers: { id: string; title: string; image_url: string | null; thumbnail_url: string | null }[];
 }
 
 export interface ColorAnalysis {
@@ -233,18 +220,10 @@ export interface CompetitorCoverAnalysis {
   effectiveness_score: number | null;
 }
 
-export interface DesignPatterns {
-  common_layouts: string[];
-  typography_trends: string[];
-  color_schemes: string[];
-  imagery_types: string[];
-}
-
 export interface CompetitorAnalysisResponse {
   genre: CoverGenre;
   niche_keywords: string[];
   analyses: CompetitorCoverAnalysis[];
-  design_patterns?: DesignPatterns;
   trends: Record<string, unknown>;
   recommendations: string[];
 }
@@ -254,7 +233,13 @@ export interface CompetitorAnalysisRequest {
   niche_keywords: string[];
   competitor_image_urls?: string[];
   max_results?: number;
-  subcategory?: string;
+}
+
+export interface CoverUpdateRequest {
+  title?: string;
+  subtitle?: string | null;
+  author_name?: string;
+  genre?: CoverGenre;
 }
 
 export interface DuplicateCoverRequest {

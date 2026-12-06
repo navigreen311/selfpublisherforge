@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
     func,
     text,
@@ -27,7 +29,14 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.database import Base
+from app.config import get_settings
+from app.database import Base, TenantModel
+
+
+def default_llm_model() -> str:
+    """The model new agents use unless configured otherwise (settings.DEFAULT_LLM_MODEL)."""
+    return get_settings().DEFAULT_LLM_MODEL
+
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -134,7 +143,7 @@ class Agent(Base):
         default=PermissionLevel.DRAFT_ONLY,
         nullable=False,
     )
-    model_id: Mapped[str] = mapped_column(String(255), default="claude-sonnet-4-5-20250929", nullable=False)
+    model_id: Mapped[str] = mapped_column(String(255), default=default_llm_model, nullable=False)
     system_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     max_tokens: Mapped[int] = mapped_column(Integer, default=4096, nullable=False)
     temperature: Mapped[float] = mapped_column(Float, default=0.7, nullable=False, server_default=text("0.7"))
@@ -214,7 +223,9 @@ class AgentTask(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     tokens_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=text("0"))
-    cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=0.0, nullable=False)
+    # Numeric(12, 6) since P-02 (migration 029): an agent call costs fractions
+    # of a cent, which Numeric(10, 2) rounded to $0.00.
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=Decimal("0"), nullable=False)
     quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     created_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
@@ -484,3 +495,30 @@ class AgentOrgControl(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class AgentOrgBudget(TenantModel):
+    """Per-organization agent spend limits and the month's accumulated spend (P-02).
+
+    Persisted, so a budget survives process restarts and is shared by every
+    worker (the LLM cost tracker used to keep budgets in a dict per instance).
+    ``None`` limits mean "no org-level limit"; per-agent limits in
+    ``agent_budgets`` still apply. ``spent_usd_this_month`` accumulates the
+    real cost the executor records, and starts again at zero when the
+    calendar month (UTC) changes.
+    """
+
+    __tablename__ = "agent_org_budgets"
+
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    monthly_usd_limit: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True, default=None)
+    per_task_usd_limit: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True, default=None)
+    spent_usd_this_month: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), nullable=False, default=Decimal("0"), server_default=text("0")
+    )
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, default=None)
+
+    __table_args__ = (UniqueConstraint("org_id", name="uq_agent_org_budgets_org_id"),)

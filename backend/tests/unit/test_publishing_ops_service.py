@@ -19,7 +19,6 @@ from app.modules.publishing_ops.schemas import (
     ChapterInput,
     ExportFormat,
     ExportRequest,
-    ExportResponse,
     FormattingTemplate,
     FormattingTemplateCreate,
     ListingDetail,
@@ -394,174 +393,33 @@ class TestDeleteAccount:
 
 
 class TestGenerateExport:
-    """Tests for generate_export(db, org_id, request, ...).
+    """generate_export against a mocked session.
 
-    The service dispatches Celery tasks for export generation.  When the
-    broker is unreachable (i.e. ``.delay()`` raises), it falls back to
-    synchronous generation.  We mock the Celery tasks so they always
-    raise, exercising the synchronous fallback path.
+    P-03 replaced the old tests here: they asserted the broker-down fallback
+    returned ``completed`` with an invented ``/exports/<uuid>.epub`` link and
+    no stored bytes. The end-to-end behaviour (real rows, fake storage, eager
+    Celery, broker down) is in tests/integration/test_p03_exports.py.
     """
 
-    _CELERY_EPUB = "app.modules.publishing_ops.service.task_generate_epub"
-    _CELERY_PDF = "app.modules.publishing_ops.service.task_generate_pdf"
-
     @pytest.mark.asyncio
-    @patch("app.modules.publishing_ops.service.task_generate_epub")
-    async def test_epub_export_returns_completed_response(self, mock_epub_task):
-        mock_epub_task.delay.side_effect = RuntimeError("broker unavailable")
+    async def test_other_orgs_book_is_404_and_nothing_is_queued(self):
+        from fastapi import HTTPException
 
         db = _make_db()
-        org_id = uuid.uuid4()
-        book_id = uuid.uuid4()
-
-        request = ExportRequest(
-            book_id=book_id,
-            format=ExportFormat.EPUB,
-            chapters=[
-                ChapterInput(title="Chapter 1", content="Hello world", order=1),
-            ],
-        )
-
-        # After db.add + refresh, the ExportJob will need id, created_at, etc.
-        export_id = uuid.uuid4()
-
-        def capture_add(obj):
-            obj.id = export_id
-            obj.created_at = _NOW
-            obj.updated_at = _NOW
-
-        db.add = capture_add
-
-        result = await generate_export(db, org_id, request, title="Test Book")
-
-        assert isinstance(result, ExportResponse)
-        assert result.book_id == book_id
-        assert result.format == ExportFormat.EPUB
-        assert result.status == "completed"
-        assert result.file_url is not None
-        assert result.file_url.endswith(".epub")
-        assert result.file_size_bytes is not None
-        assert result.file_size_bytes > 0
-
-    @pytest.mark.asyncio
-    @patch("app.modules.publishing_ops.service.task_generate_pdf")
-    async def test_pdf_export_returns_completed_response(self, mock_pdf_task):
-        mock_pdf_task.delay.side_effect = RuntimeError("broker unavailable")
-
-        db = _make_db()
-        org_id = uuid.uuid4()
-        book_id = uuid.uuid4()
-
-        request = ExportRequest(
-            book_id=book_id,
-            format=ExportFormat.PDF,
-            chapters=[
-                ChapterInput(title="Intro", content="Welcome to the book.", order=1),
-            ],
-            trim_size=TrimSize.SIZE_6x9,
-        )
-
-        def capture_add(obj):
-            obj.id = uuid.uuid4()
-            obj.created_at = _NOW
-            obj.updated_at = _NOW
-
-        db.add = capture_add
-
-        result = await generate_export(db, org_id, request, title="PDF Book")
-
-        assert isinstance(result, ExportResponse)
-        assert result.format == ExportFormat.PDF
-        assert result.status == "completed"
-        assert result.file_size_bytes > 0
-
-    @pytest.mark.asyncio
-    @patch("app.modules.publishing_ops.service.task_generate_epub")
-    async def test_export_with_empty_chapters(self, mock_epub_task):
-        mock_epub_task.delay.side_effect = RuntimeError("broker unavailable")
-
-        db = _make_db()
-        org_id = uuid.uuid4()
-
+        result_mock = MagicMock()
+        result_mock.scalar_one_or_none.return_value = None  # _get_org_book: not this org's
+        db.execute.return_value = result_mock
         request = ExportRequest(
             book_id=uuid.uuid4(),
-            format=ExportFormat.EPUB,
-            chapters=[],
-        )
-
-        def capture_add(obj):
-            obj.id = uuid.uuid4()
-            obj.created_at = _NOW
-            obj.updated_at = _NOW
-
-        db.add = capture_add
-
-        result = await generate_export(db, org_id, request)
-
-        assert result.status == "completed"
-        # Even with no chapters, the EPUB structure is created
-        assert result.file_size_bytes > 0
-
-    @pytest.mark.asyncio
-    @patch("app.modules.publishing_ops.service.task_generate_epub")
-    async def test_export_persists_job_record(self, mock_epub_task):
-        mock_epub_task.delay.side_effect = RuntimeError("broker unavailable")
-
-        db = _make_db()
-        org_id = uuid.uuid4()
-        book_id = uuid.uuid4()
-
-        request = ExportRequest(
-            book_id=book_id,
             format=ExportFormat.EPUB,
             chapters=[ChapterInput(title="Ch1", content="Text", order=1)],
         )
-
-        added_objects = []
-
-        def capture_add(obj):
-            added_objects.append(obj)
-            obj.id = uuid.uuid4()
-            obj.created_at = _NOW
-            obj.updated_at = _NOW
-
-        db.add = capture_add
-
-        await generate_export(db, org_id, request)
-
-        assert len(added_objects) == 1
-        job = added_objects[0]
-        assert job.org_id == org_id
-        assert job.book_id == book_id
-        assert job.format == "epub"
-        assert job.status == "completed"
-        # The fallback path calls flush/refresh twice (initial persist + post-generation update)
-        assert db.flush.await_count == 2
-        assert db.refresh.await_count == 2
-
-    @pytest.mark.asyncio
-    @patch("app.modules.publishing_ops.service.task_generate_pdf")
-    async def test_export_message_includes_format(self, mock_pdf_task):
-        mock_pdf_task.delay.side_effect = RuntimeError("broker unavailable")
-
-        db = _make_db()
-
-        request = ExportRequest(
-            book_id=uuid.uuid4(),
-            format=ExportFormat.PDF,
-            chapters=[ChapterInput(title="Ch", content="Body", order=1)],
-        )
-
-        def capture_add(obj):
-            obj.id = uuid.uuid4()
-            obj.created_at = _NOW
-            obj.updated_at = _NOW
-
-        db.add = capture_add
-
-        result = await generate_export(db, uuid.uuid4(), request)
-
-        assert "PDF" in result.message.upper()
+        with patch("app.modules.publishing_ops.service.task_finalize_export") as task:
+            with pytest.raises(HTTPException) as exc:
+                await generate_export(db, ORG_ID, request)
+        assert exc.value.status_code == 404
+        task.delay.assert_not_called()
+        db.add.assert_not_called()
 
 
 # ===========================================================================
@@ -1003,8 +861,9 @@ class TestSyncListing:
 
     @pytest.mark.asyncio
     @patch("app.modules.publishing_ops.service.celery_sync_listing")
-    async def test_returns_sync_queued_response(self, mock_sync_task):
-        mock_sync_task.delay.side_effect = RuntimeError("broker unavailable")
+    async def test_broker_down_returns_sync_pending(self, mock_sync_task):
+        # P-03: was "sync_queued" with a message claiming the sync completed.
+        mock_sync_task.delay.side_effect = ConnectionError("broker unavailable")
 
         db = _make_db()
         listing_id = uuid.uuid4()
@@ -1017,12 +876,12 @@ class TestSyncListing:
 
         assert isinstance(result, ListingSyncResponse)
         assert result.listing_id == listing_id
-        assert result.status == "sync_queued"
+        assert result.status == "sync_pending"
 
     @pytest.mark.asyncio
     @patch("app.modules.publishing_ops.service.celery_sync_listing")
-    async def test_updates_last_synced_and_status(self, mock_sync_task):
-        mock_sync_task.delay.side_effect = RuntimeError("broker unavailable")
+    async def test_broker_down_marks_pending_never_live(self, mock_sync_task):
+        mock_sync_task.delay.side_effect = ConnectionError("broker unavailable")
 
         db = _make_db()
         listing_id = uuid.uuid4()
@@ -1033,12 +892,12 @@ class TestSyncListing:
 
         await sync_listing(db, listing_id, ORG_ID)
 
-        # The fallback path should update last_synced and status
+        # P-03: the fallback used to set LIVE although nothing was pushed.
         assert row.last_synced is not None
         from app.models.publishing import ListingStatus as ListingStatusEnum
 
-        assert row.status == ListingStatusEnum.LIVE
-        db.flush.assert_awaited_once()
+        assert row.status == ListingStatusEnum.PENDING
+        assert row.listing_data["last_sync_status"] == "sync_pending"
 
     @pytest.mark.asyncio
     async def test_sync_nonexistent_listing_still_returns_response(self):

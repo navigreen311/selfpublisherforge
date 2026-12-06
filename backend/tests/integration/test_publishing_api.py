@@ -68,7 +68,11 @@ async def client():
 class TestPublishingAccounts:
     @pytest.mark.anyio
     async def test_create_account(self, client: AsyncClient):
-        with patch("app.modules.publishing_ops.router.service") as mock_svc:
+        # P-03: connecting an account writes an audit row (no DB here, so mock it).
+        with (
+            patch("app.modules.publishing_ops.router.service") as mock_svc,
+            patch("app.modules.publishing_ops.router.record_audit", new=AsyncMock()) as audit,
+        ):
             from app.modules.publishing_ops.schemas import PublishingAccount
 
             mock_svc.create_account = AsyncMock(
@@ -96,6 +100,7 @@ class TestPublishingAccounts:
             assert data["platform"] == "kdp"
             assert data["account_name"] == "My KDP Account"
             assert "id" in data
+            assert audit.await_args.kwargs["action"] == "publishing.account.connected"
 
     @pytest.mark.anyio
     async def test_list_accounts_empty(self, client: AsyncClient):
@@ -108,10 +113,14 @@ class TestPublishingAccounts:
     @pytest.mark.anyio
     async def test_delete_account(self, client: AsyncClient):
         account_id = uuid.uuid4()
-        with patch("app.modules.publishing_ops.router.service") as mock_svc:
+        with (
+            patch("app.modules.publishing_ops.router.service") as mock_svc,
+            patch("app.modules.publishing_ops.router.record_audit", new=AsyncMock()) as audit,
+        ):
             mock_svc.delete_account = AsyncMock(return_value=True)
             resp = await client.delete(f"{BASE}/publishing/accounts/{account_id}")
             assert resp.status_code == 204
+            assert audit.await_args.kwargs["action"] == "publishing.account.disconnected"
 
     @pytest.mark.anyio
     async def test_delete_nonexistent_account(self, client: AsyncClient):

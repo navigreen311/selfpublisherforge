@@ -3,36 +3,108 @@
 from __future__ import annotations
 
 import logging
-import re
-from datetime import UTC, datetime
-from typing import Any, ClassVar
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
-import httpx
-from sqlalchemy import and_, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy import func as sa_func
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.knowledge_vault import importer
-from app.modules.knowledge_vault.models import KnowledgeAttachment, KnowledgeEntry
+from app.modules.knowledge_vault.db_search import database_search
+from app.modules.knowledge_vault.models import KnowledgeAttachment, KnowledgeEntry, KnowledgeIndexOutbox
 from app.modules.knowledge_vault.schemas import (
     CreateEntryRequest,
     UpdateEntryRequest,
 )
-from app.modules.knowledge_vault.search import KnowledgeSearchService
+from app.modules.knowledge_vault.search import SEARCH_UNAVAILABLE_ERRORS, KnowledgeSearchService
 
 logger = logging.getLogger(__name__)
+
+# Errors from an index/delete call that mean "do it later" rather than "fail
+# the write": ES unavailable, plus ValueError (bad document) as before.
+_INDEX_ERRORS: tuple[type[BaseException], ...] = (*SEARCH_UNAVAILABLE_ERRORS, ValueError)
+
+OP_INDEX = "index"
+OP_DELETE = "delete"
+
+# Opportunistic drain sizes: a successful ES write or search proves ES is up,
+# so it also retries a few queued items (beat-free retry; the Celery task
+# knowledge_vault.reindex_pending drains the rest).
+DRAIN_ON_WRITE = 25
+DRAIN_ON_SEARCH = 10
+RETRY_BASE_SECONDS = 30
+RETRY_MAX_SECONDS = 3600
+
+
+def _retry_delay(attempts: int) -> timedelta:
+    return timedelta(seconds=min(RETRY_BASE_SECONDS * 2 ** max(attempts - 1, 0), RETRY_MAX_SECONDS))
 
 
 class KnowledgeService:
     """Encapsulates all Knowledge Vault operations."""
 
-    # Class-level set of entry IDs that failed ES indexing and need retry.
-    _pending_reindex: ClassVar[set[str]] = set()
-
     def __init__(self, db: AsyncSession, search: KnowledgeSearchService | None = None):
         self.db = db
         self.search = search or KnowledgeSearchService()
+
+    # ── Search-index bookkeeping (durable outbox) ────────────────
+
+    async def _enqueue(self, entry_id: UUID, org_id: UUID, operation: str, error: BaseException | None) -> None:
+        """Record index work for later, in the caller's transaction (durable)."""
+        now = datetime.now(UTC)
+        result = await self.db.execute(
+            select(KnowledgeIndexOutbox).where(
+                KnowledgeIndexOutbox.entry_id == entry_id, KnowledgeIndexOutbox.org_id == org_id
+            )
+        )
+        row = result.scalar_one_or_none()
+        if row is None:
+            row = KnowledgeIndexOutbox(org_id=org_id, entry_id=entry_id, operation=operation, attempts=0)
+            self.db.add(row)
+        row.operation = operation
+        row.next_attempt_at = now
+        row.last_error = repr(error)[:500] if error is not None else None
+        await self.db.flush()
+
+    async def _clear_queued(self, entry_id: UUID, org_id: UUID) -> None:
+        """The entry's index state is current; drop any queued work for it."""
+        await self.db.execute(
+            delete(KnowledgeIndexOutbox).where(
+                KnowledgeIndexOutbox.org_id == org_id, KnowledgeIndexOutbox.entry_id == entry_id
+            )
+        )
+
+    async def _sync_index(self, entry: KnowledgeEntry, operation: str) -> str:
+        """Index or delete one entry in ES now; queue it durably on failure.
+
+        Returns ``"indexed"`` or ``"pending_index"``.
+        """
+        try:
+            if operation == OP_DELETE:
+                await self.search.delete_entry(str(entry.id))
+            else:
+                await self.search.index_entry(entry.to_dict())
+        except _INDEX_ERRORS as exc:
+            logger.warning(
+                "Search %s for knowledge entry %s deferred to the outbox: %s",
+                operation,
+                entry.id,
+                type(exc).__name__,
+            )
+            await self._enqueue(entry.id, entry.org_id, operation, exc)
+            return "pending_index"
+        await self._clear_queued(entry.id, entry.org_id)
+        await self._drain_opportunistically(DRAIN_ON_WRITE)
+        return "indexed"
+
+    async def _drain_opportunistically(self, limit: int) -> None:
+        try:
+            await self.reindex_pending(limit=limit)
+        except SQLAlchemyError:
+            logger.warning("Opportunistic knowledge reindex failed; the task will retry", exc_info=True)
 
     # ── CRUD ─────────────────────────────────────────────────────
 
@@ -53,21 +125,8 @@ class KnowledgeService:
         await self.db.flush()
         await self.db.refresh(entry)
 
-        # Index in Elasticsearch (best-effort)
-        search_index_status = "indexed"
-        try:
-            await self.search.index_entry(entry.to_dict())
-        except (ConnectionError, OSError):
-            logger.error("Failed to index entry %s in Elasticsearch: connection error", entry.id, exc_info=True)
-            KnowledgeService._pending_reindex.add(str(entry.id))
-            search_index_status = "pending_index"
-        except ValueError:
-            logger.error("Failed to index entry %s in Elasticsearch: invalid data", entry.id, exc_info=True)
-            KnowledgeService._pending_reindex.add(str(entry.id))
-            search_index_status = "pending_index"
-
         # Attach index status so callers can see if search is lagging
-        entry.search_index_status = search_index_status  # type: ignore[attr-defined]
+        entry.search_index_status = await self._sync_index(entry, OP_INDEX)  # type: ignore[attr-defined]
         return entry
 
     async def get_entry(self, org_id: UUID, entry_id: UUID) -> KnowledgeEntry | None:
@@ -157,21 +216,7 @@ class KnowledgeService:
         await self.db.flush()
         await self.db.refresh(entry)
 
-        search_index_status = "indexed"
-        try:
-            await self.search.index_entry(entry.to_dict())
-            # If re-index succeeds, remove from pending queue if present
-            KnowledgeService._pending_reindex.discard(str(entry.id))
-        except (ConnectionError, OSError):
-            logger.error("Failed to re-index entry %s: connection error", entry.id, exc_info=True)
-            KnowledgeService._pending_reindex.add(str(entry.id))
-            search_index_status = "pending_index"
-        except ValueError:
-            logger.error("Failed to re-index entry %s: invalid data", entry.id, exc_info=True)
-            KnowledgeService._pending_reindex.add(str(entry.id))
-            search_index_status = "pending_index"
-
-        entry.search_index_status = search_index_status  # type: ignore[attr-defined]
+        entry.search_index_status = await self._sync_index(entry, OP_INDEX)  # type: ignore[attr-defined]
         return entry
 
     async def delete_entry(self, org_id: UUID, entry_id: UUID) -> bool:
@@ -182,77 +227,74 @@ class KnowledgeService:
         entry.deleted_at = datetime.now(UTC)
         await self.db.flush()
 
-        try:
-            await self.search.delete_entry(str(entry_id))
-            # Entry deleted; no longer needs re-indexing
-            KnowledgeService._pending_reindex.discard(str(entry_id))
-        except (ConnectionError, OSError):
-            logger.error("Failed to remove entry %s from search index: connection error", entry_id, exc_info=True)
-        except ValueError:
-            logger.error("Failed to remove entry %s from search index: invalid data", entry_id, exc_info=True)
-
+        # A failed delete used to be logged and forgotten, leaving the entry
+        # searchable in ES; it is now queued like any other index change.
+        await self._sync_index(entry, OP_DELETE)
         return True
 
     # ── Reindex pending entries ──────────────────────────────────
 
-    async def reindex_pending(self) -> dict[str, Any]:
-        """Retry Elasticsearch indexing for entries that previously failed.
+    async def reindex_pending(self, limit: int = 100) -> dict[str, Any]:
+        """Retry queued search-index work whose retry time has come.
 
-        Returns a summary with counts of succeeded and still-failing entries.
+        Reads ``knowledge_index_outbox`` (filtered to the current org by the
+        tenant guard; the Celery task runs under a bypass and drains all orgs).
+        A success removes the row; a failure bumps ``attempts`` and backs off
+        exponentially (30 s doubling, capped at 1 h). The first "ES
+        unavailable" error stops the batch: the rest would fail the same way.
         """
-        if not KnowledgeService._pending_reindex:
-            return {"pending": 0, "succeeded": 0, "failed": 0}
+        if not self.search.is_configured:
+            return {"pending": 0, "succeeded": 0, "failed": 0, "failed_ids": []}
 
-        pending_ids = list(KnowledgeService._pending_reindex)
+        now = datetime.now(UTC)
+        result = await self.db.execute(
+            select(KnowledgeIndexOutbox)
+            .where(KnowledgeIndexOutbox.next_attempt_at <= now)
+            .order_by(KnowledgeIndexOutbox.next_attempt_at)
+            .limit(limit)
+        )
+        rows = list(result.scalars().all())
+        if not rows:
+            return {"pending": 0, "succeeded": 0, "failed": 0, "failed_ids": []}
         succeeded = 0
         failed_ids: list[str] = []
 
-        for entry_id_str in pending_ids:
-            try:
-                entry_id = UUID(entry_id_str)
-            except ValueError:
-                logger.warning("Invalid UUID in pending reindex set: %s", entry_id_str)
-                KnowledgeService._pending_reindex.discard(entry_id_str)
-                continue
-
-            # Fetch the entry from DB (across all orgs since we only have the ID)
-            result = await self.db.execute(
-                select(KnowledgeEntry).where(
-                    and_(
-                        KnowledgeEntry.id == entry_id,
-                        KnowledgeEntry.deleted_at.is_(None),
-                    )
-                )
+        for row in rows:
+            entry_result = await self.db.execute(
+                select(KnowledgeEntry).where(KnowledgeEntry.id == row.entry_id, KnowledgeEntry.org_id == row.org_id)
             )
-            entry = result.scalar_one_or_none()
-
-            if entry is None:
-                # Entry was deleted or doesn't exist; drop from queue
-                KnowledgeService._pending_reindex.discard(entry_id_str)
-                continue
-
+            entry = entry_result.scalar_one_or_none()
             try:
-                await self.search.index_entry(entry.to_dict())
-                KnowledgeService._pending_reindex.discard(entry_id_str)
-                succeeded += 1
-            except (ConnectionError, OSError):
-                logger.error("Reindex retry failed for entry %s: connection error", entry_id, exc_info=True)
-                failed_ids.append(entry_id_str)
-            except ValueError:
-                logger.error("Reindex retry failed for entry %s: invalid data", entry_id, exc_info=True)
-                failed_ids.append(entry_id_str)
+                if row.operation == OP_DELETE or entry is None or entry.deleted_at is not None:
+                    await self.search.delete_entry(str(row.entry_id))
+                else:
+                    await self.search.index_entry(entry.to_dict())
+            except _INDEX_ERRORS as exc:
+                row.attempts = (row.attempts or 0) + 1
+                row.last_error = repr(exc)[:500]
+                row.next_attempt_at = now + _retry_delay(row.attempts)
+                failed_ids.append(str(row.entry_id))
+                logger.warning(
+                    "Reindex retry %d failed for entry %s: %s", row.attempts, row.entry_id, type(exc).__name__
+                )
+                if not isinstance(exc, ValueError):
+                    break
+                continue
+            await self.db.delete(row)
+            succeeded += 1
 
+        await self.db.flush()
         return {
-            "pending": len(pending_ids),
+            "pending": len(rows),
             "succeeded": succeeded,
             "failed": len(failed_ids),
             "failed_ids": failed_ids,
         }
 
-    @classmethod
-    def get_pending_reindex_ids(cls) -> list[str]:
-        """Return the list of entry IDs currently awaiting re-indexing."""
-        return list(cls._pending_reindex)
+    async def get_pending_reindex_ids(self) -> list[str]:
+        """Entry IDs (current org) with queued search-index work."""
+        result = await self.db.execute(select(KnowledgeIndexOutbox.entry_id))
+        return [str(entry_id) for entry_id in result.scalars().all()]
 
     # ── Search ───────────────────────────────────────────────────
 
@@ -265,9 +307,67 @@ class KnowledgeService:
         limit: int = 20,
         offset: int = 0,
     ) -> dict[str, Any]:
-        return await self.search.search(
-            org_id=str(org_id),
-            query=query,
+        """Search the org's entries. Elasticsearch first; the database when ES
+        is not configured, fails, or is behind. The result's ``backend`` names
+        which one served it (``elasticsearch`` | ``postgres`` | ``sql_like``).
+
+        "Behind" means the org still has queued index work after the
+        opportunistic drain (e.g. a retry backed off): ES would miss those
+        entries or return deleted ones, while the database is complete.
+        """
+        if self.search.is_configured:
+            # Entries written while ES was down become findable once it is back.
+            await self._drain_opportunistically(DRAIN_ON_SEARCH)
+            if await self._has_queued(org_id):
+                logger.info("Knowledge index for org %s is behind; serving search from the database", org_id)
+            else:
+                return await self._es_search_or_fallback(org_id, query, tags, source_type, limit, offset)
+        return await database_search(
+            self.db,
+            org_id,
+            query,
+            tags=tags,
+            source_type=source_type,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def _has_queued(self, org_id: UUID) -> bool:
+        result = await self.db.execute(
+            select(KnowledgeIndexOutbox.id).where(KnowledgeIndexOutbox.org_id == org_id).limit(1)
+        )
+        return result.scalar() is not None
+
+    async def _es_search_or_fallback(
+        self,
+        org_id: UUID,
+        query: str,
+        tags: list[str] | None,
+        source_type: str | None,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        try:
+            result = await self.search.search(
+                org_id=str(org_id),
+                query=query,
+                tags=tags,
+                source_type=source_type,
+                limit=limit,
+                offset=offset,
+            )
+        except SEARCH_UNAVAILABLE_ERRORS as exc:
+            logger.warning(
+                "Elasticsearch search failed (%s); serving knowledge search from the database",
+                type(exc).__name__,
+            )
+        else:
+            result.setdefault("backend", "elasticsearch")
+            return result
+        return await database_search(
+            self.db,
+            org_id,
+            query,
             tags=tags,
             source_type=source_type,
             limit=limit,
@@ -529,30 +629,11 @@ async def import_from_url(
     org_id: UUID,
     url: str,
 ) -> KnowledgeEntry:
-    """Fetch *url* via httpx, strip HTML tags, and create a KnowledgeEntry."""
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-        resp = await client.get(url, headers={"User-Agent": "SelfPublisherForge/1.0"})
-        resp.raise_for_status()
-        html = resp.text
-
-    # Extract title
-    title_match = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
-    title = title_match.group(1).strip() if title_match else url
-
-    # Strip HTML to plain text
-    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", "", html, flags=re.IGNORECASE | re.DOTALL)
-    text = re.sub(r"<(br|/p|/div|/h[1-6])[^>]*>", "\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    content = text.strip()
-
-    if len(content) > 50_000:
-        content = content[:50_000] + "\n...[truncated]"
-
+    """Fetch *url* (SSRF-safe, via ``importer.extract_from_url``) and create a KnowledgeEntry."""
+    extracted = await importer.extract_from_url(url)
     payload = CreateEntryRequest(
-        title=title,
-        content=content,
+        title=extracted["title"][:500] or url[:500],
+        content=extracted["content"],
         source_url=url,
         source_type="url",
     )

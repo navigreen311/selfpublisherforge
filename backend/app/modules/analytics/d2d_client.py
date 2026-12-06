@@ -5,13 +5,27 @@ partner API using Bearer-token authentication and async HTTP via ``httpx``.
 
 The factory function ``get_d2d_client()`` inspects application settings and
 returns a configured client instance, or ``None`` when credentials are absent.
+
+UNVERIFIED CONTRACT -- read before relying on this client
+---------------------------------------------------------
+Draft2Digital publishes no public sales/payout reporting API. The base URL
+(``DEFAULT_BASE_URL``), the ``/payouts/reports`` and ``/books`` paths and the
+response field names were written without vendor documentation or
+credentials and have never been exercised against Draft2Digital;
+``API_CONTRACT_STATUS`` says so in code. The respx tests in
+``tests/unit/test_p05_vendor_contracts.py`` replay
+``tests/fixtures/royalty_imports/vendor_api/d2d_*.json``: they pin the shape
+this client assumes, they are not recordings of the real service. The CSV
+import is the supported path for Draft2Digital data.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
@@ -43,33 +57,12 @@ class D2DError(Exception):
         super().__init__(detail)
 
 
-# ---------------------------------------------------------------------------
-# Retailer-slug to marketplace code mapping
-# ---------------------------------------------------------------------------
-
-_D2D_RETAILER_MAP: dict[str, str] = {
-    "amazon": "US",
-    "amazon_uk": "UK",
-    "amazon_de": "DE",
-    "amazon_fr": "FR",
-    "amazon_au": "AU",
-    "amazon_ca": "CA",
-    "apple": "US",
-    "apple_books": "US",
-    "barnes_and_noble": "US",
-    "nook": "US",
-    "kobo": "US",
-    "tolino": "DE",
-    "scribd": "US",
-    "overdrive": "US",
-    "libraries": "US",
-    "hoopla": "US",
-    "vivlio": "FR",
-    "palace_marketplace": "US",
-}
-
 # HTTP status codes eligible for automatic retry.
 _RETRIABLE_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
+
+# GUESSED: not taken from vendor documentation (see the module docstring).
+DEFAULT_BASE_URL = "https://api.draft2digital.com/v1"
+API_CONTRACT_STATUS = "unverified"
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +90,7 @@ class D2DClient:
     def __init__(
         self,
         api_key: str,
-        base_url: str = "https://api.draft2digital.com/v1",
+        base_url: str = DEFAULT_BASE_URL,
     ) -> None:
         if not api_key:
             raise ValueError("api_key must be a non-empty string")
@@ -221,40 +214,75 @@ class D2DClient:
     # -- Response normalisation ---------------------------------------------
 
     @staticmethod
-    def _normalise_royalty_entry(entry: dict[str, Any]) -> dict[str, Any]:
-        """Convert a single raw D2D payout entry to the internal format.
+    def _normalise_royalty_entry(
+        entry: dict[str, Any],
+        period_start: date | None = None,
+        period_end: date | None = None,
+    ) -> dict[str, Any]:
+        """Convert one raw D2D payout entry into a ``royalty_records`` row dict.
 
-        The internal format uses the following keys:
-            title, isbn, units, revenue, currency, channel
+        The output has the same keys the CSV importer produces (``platform``,
+        ``marketplace``, ``title``, ``isbn``, ``format_type``, ``units_*``,
+        ``net_revenue`` as ``Decimal``, ``period_start``/``period_end`` as
+        aware timestamps), so it goes through the same natural-key upsert.
+        ``channel`` is kept as an alias of ``marketplace``.
 
-        This mirrors the field names expected by downstream consumers such as
-        the royalty importer and analytics aggregator.
+        It used to return ``{title, isbn, units, revenue(float), channel}``,
+        which the sync then indexed by ``period_start`` -- a KeyError on every
+        row, swallowed, so a D2D sync never stored anything.
         """
-        title = entry.get("title") or entry.get("bookTitle", "Unknown")
-        units_sold = int(entry.get("unitsSold", 0) or entry.get("units", 0))
-        units_refunded = int(entry.get("unitsRefunded", 0))
-        units = max(units_sold - units_refunded, 0)
+        title = entry.get("title") or entry.get("bookTitle") or "Unknown"
+        units_sold = int(entry.get("unitsSold", 0) or entry.get("units", 0) or 0)
+        units_refunded = int(entry.get("unitsRefunded", 0) or 0)
 
-        revenue = float(entry.get("royaltyAmount", 0) or entry.get("royalties", 0) or entry.get("netRevenue", 0))
-        currency = entry.get("currency", "USD")
+        amount = (
+            entry.get("royaltyAmount")
+            or entry.get("royalties")
+            or entry.get("netRevenue")
+            or entry.get("payout")
+            or entry.get("earnings")
+            or 0
+        )
+        try:
+            revenue = Decimal(str(amount).replace("$", "").replace(",", "")).quantize(Decimal("0.01"))
+        except InvalidOperation as exc:
+            raise ValueError(f"unparseable payout amount {amount!r}") from exc
+        currency = (entry.get("currency") or "USD").upper()[:3]
+        isbn = entry.get("isbn") or entry.get("isbn13") or None
 
-        isbn = entry.get("isbn") or entry.get("isbn13") or ""
+        retailer = entry.get("retailer") or entry.get("channel") or entry.get("marketplace") or "Draft2Digital"
+        fmt = (entry.get("format") or "ebook").lower()
+        if fmt not in ("ebook", "paperback", "hardcover", "audiobook"):
+            fmt = "ebook"
 
-        # Determine channel from retailer / marketplace
-        marketplace = entry.get("marketplace", "")
-        if not marketplace:
-            retailer = (entry.get("retailer", "") or "").lower()
-            marketplace = _D2D_RETAILER_MAP.get(retailer, "US")
-
-        channel = entry.get("retailer", marketplace) or "draft2digital"
+        start = period_start
+        if entry.get("periodStart"):
+            start = date.fromisoformat(str(entry["periodStart"])[:10])
+        if start is None:
+            raise ValueError("payout entry has no reporting period")
+        end = period_end or start
+        if entry.get("periodEnd"):
+            end = date.fromisoformat(str(entry["periodEnd"])[:10])
 
         return {
-            "title": title,
+            "platform": "draft2digital",
+            "marketplace": str(retailer)[:100],
+            "channel": str(retailer)[:100],
+            "title": str(title)[:500],
             "isbn": isbn,
-            "units": units,
-            "revenue": revenue,
+            "asin": None,
+            "format_type": fmt,
+            "units_sold": max(units_sold, 0),
+            "units_refunded": units_refunded,
+            "net_units": units_sold - units_refunded,
+            "list_price": Decimal("0.00"),
+            "royalty_rate": Decimal("0.0000"),
+            "gross_revenue": revenue,
+            "net_revenue": revenue,
             "currency": currency,
-            "channel": channel,
+            "period_start": datetime.combine(start, dt_time.min, tzinfo=UTC),
+            "period_end": datetime.combine(end, dt_time.min, tzinfo=UTC) + timedelta(days=1),
+            "raw_data": entry,
         }
 
     @staticmethod
@@ -322,8 +350,8 @@ class D2DClient:
         records: list[dict] = []
         for entry in payout_items:
             try:
-                records.append(self._normalise_royalty_entry(entry))
-            except (KeyError, ValueError, TypeError) as exc:
+                records.append(self._normalise_royalty_entry(entry, start_date, end_date))
+            except (KeyError, ValueError, TypeError, InvalidOperation) as exc:
                 logger.warning("Skipping unparseable D2D payout entry: %s", exc)
 
         logger.info(
@@ -394,10 +422,7 @@ def get_d2d_client() -> D2DClient | None:
         logger.warning("D2D API key (D2D_API_KEY) not configured; " "D2DClient will not be available.")
         return None
 
-    base_url = os.environ.get(
-        "D2D_API_URL",
-        "https://api.draft2digital.com/v1",
-    )
+    base_url = os.environ.get("D2D_API_URL", DEFAULT_BASE_URL)
 
     logger.info(
         "D2D API key found. Creating D2DClient (base_url=%s).",

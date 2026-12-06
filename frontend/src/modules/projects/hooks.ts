@@ -55,6 +55,7 @@ export function toProject(raw: ApiProject): Project {
     settings: raw.settings ?? null,
     pen_name_id: raw.pen_name_id ?? null,
     books: raw.books ?? [],
+    tags: raw.tags ?? [],
   };
 }
 

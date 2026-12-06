@@ -15,13 +15,23 @@ import type {
   SentimentLabel,
   ReviewStats,
   SentimentTrendResponse,
+  TrendPeriod,
   ReviewInsightsResponse,
+  InsightSummaryResponse,
+  BatchAnalysisResponse,
   BackMatterOptimizeResponse,
   ARCCampaign,
   EmailSequenceResponse,
   BookReviewSummary,
   AlertNotification,
-  CreateReviewAlertRequest,
+  ReviewAlertRule,
+  CreateAlertRuleRequest,
+  CreateReviewRequest,
+  ImportReviewsRequest,
+  ImportReviewsResult,
+  ReviewWidget,
+  CreateWidgetRequest,
+  UpdateWidgetRequest,
 } from "./types";
 
 export type * from "./types";
@@ -47,6 +57,8 @@ export const reviewKeys = {
   bookSummaries: () => [...reviewKeys.all, "book-summaries"] as const,
   arcCampaigns: () => [...reviewKeys.all, "arc-campaigns"] as const,
   alertNotifications: () => [...reviewKeys.all, "alert-notifications"] as const,
+  alertRules: () => [...reviewKeys.all, "alert-rules"] as const,
+  widgets: () => [...reviewKeys.all, "widgets"] as const,
 };
 
 // ---------- Existing Hooks ----------
@@ -173,14 +185,7 @@ export function useAcknowledgeAlert() {
 export function useAnalyzeReviews() {
   const queryClient = useQueryClient();
   return useMutation<
-    {
-      total_analyzed: number;
-      sentiment_breakdown: SentimentBreakdown;
-      top_themes: Array<{ theme: string; count: number; sentiment: SentimentLabel }>;
-      top_complaints: string[];
-      top_praise: string[];
-      actionable_insights: string[];
-    },
+    BatchAnalysisResponse,
     Error,
     { review_ids?: string[]; book_id?: string; limit?: number }
   >({
@@ -194,7 +199,7 @@ export function useAnalyzeReviews() {
   });
 }
 
-// ---------- New Hooks ----------
+// ---------- Computed views (P-07: all derived from stored reviews) ----------
 
 export function useReviewStats(bookId?: string) {
   return useQuery<ReviewStats>({
@@ -208,7 +213,7 @@ export function useReviewStats(bookId?: string) {
   });
 }
 
-export function useSentimentTrend(bookId?: string, period = "6m") {
+export function useSentimentTrend(bookId?: string, period: TrendPeriod = "6m") {
   return useQuery<SentimentTrendResponse>({
     queryKey: reviewKeys.sentimentTrend(bookId, period),
     queryFn: async () => {
@@ -232,15 +237,26 @@ export function useReviewInsights(bookId?: string) {
   });
 }
 
+/** Re-run sentiment analysis over stored reviews, then refresh every view. */
 export function useRefreshInsights() {
   const queryClient = useQueryClient();
-  return useMutation<{ job_id: string }, Error, { book_ids?: string[] }>({
+  return useMutation<BatchAnalysisResponse, Error, { book_id?: string; limit?: number }>({
     mutationFn: async (body) => {
-      const { data } = await api.post(`${API_PREFIX}/analyze`, body);
+      const { data } = await api.post(`${API_PREFIX}/analyze`, { limit: 200, ...body });
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: reviewKeys.insights() });
+      queryClient.invalidateQueries({ queryKey: reviewKeys.all });
+    },
+  });
+}
+
+/** LLM summary of recent reviews. The API answers 503 when no LLM key is configured. */
+export function useInsightSummary() {
+  return useMutation<InsightSummaryResponse, Error, { book_id?: string }>({
+    mutationFn: async (body) => {
+      const { data } = await api.post(`${API_PREFIX}/insights/summary`, body);
+      return data;
     },
   });
 }
@@ -254,6 +270,36 @@ export function useBookReviewSummaries() {
     },
   });
 }
+
+// ---------- Ingestion ----------
+
+export function useCreateReview() {
+  const queryClient = useQueryClient();
+  return useMutation<Review, Error, CreateReviewRequest>({
+    mutationFn: async (body) => {
+      const { data } = await api.post(API_PREFIX, body);
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: reviewKeys.all });
+    },
+  });
+}
+
+export function useImportReviews() {
+  const queryClient = useQueryClient();
+  return useMutation<ImportReviewsResult, Error, ImportReviewsRequest>({
+    mutationFn: async (body) => {
+      const { data } = await api.post(`${API_PREFIX}/import`, body);
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: reviewKeys.all });
+    },
+  });
+}
+
+// ---------- Acquisition (LLM features answer 503 without a key) ----------
 
 export function useOptimizeBackMatter() {
   return useMutation<BackMatterOptimizeResponse, Error, { current_text: string; book_id?: string }>({
@@ -287,14 +333,6 @@ export function useCreateARCCampaign() {
   });
 }
 
-export function useSendARCReminder() {
-  return useMutation<void, Error, string>({
-    mutationFn: async (campaignId) => {
-      await api.post(`${API_PREFIX}/arc-campaigns/${campaignId}/send-reminder`);
-    },
-  });
-}
-
 export function useGenerateEmailSequence() {
   return useMutation<EmailSequenceResponse, Error, { book_id: string; timing?: number[] }>({
     mutationFn: async (body) => {
@@ -304,11 +342,15 @@ export function useGenerateEmailSequence() {
   });
 }
 
-export function useMarkReviewRead() {
+// ---------- Review triage ----------
+
+function useReviewPatch<V>(toBody: (vars: V) => { reviewId: string; body: Record<string, unknown> }) {
   const queryClient = useQueryClient();
-  return useMutation<void, Error, { reviewId: string; read: boolean }>({
-    mutationFn: async ({ reviewId, read }) => {
-      await api.patch(`${API_PREFIX}/${reviewId}`, { read });
+  return useMutation<Review, Error, V>({
+    mutationFn: async (vars) => {
+      const { reviewId, body } = toBody(vars);
+      const { data } = await api.patch(`${API_PREFIX}/${reviewId}`, body);
+      return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: reviewKeys.all });
@@ -316,17 +358,30 @@ export function useMarkReviewRead() {
   });
 }
 
-export function useFlagReview() {
-  const queryClient = useQueryClient();
-  return useMutation<void, Error, { reviewId: string; flagged: boolean; notes?: string }>({
-    mutationFn: async ({ reviewId, flagged, notes }) => {
-      await api.patch(`${API_PREFIX}/${reviewId}`, { flagged, flag_notes: notes });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: reviewKeys.all });
-    },
-  });
+export function useMarkReviewRead() {
+  return useReviewPatch<{ reviewId: string; read: boolean }>(({ reviewId, read }) => ({
+    reviewId,
+    body: { read },
+  }));
 }
+
+export function useFlagReview() {
+  return useReviewPatch<{ reviewId: string; flagged: boolean; notes?: string }>(
+    ({ reviewId, flagged, notes }) => ({
+      reviewId,
+      body: notes === undefined ? { flagged } : { flagged, flag_notes: notes },
+    }),
+  );
+}
+
+export function usePublishReviewToWidget() {
+  return useReviewPatch<{ reviewId: string; published: boolean }>(({ reviewId, published }) => ({
+    reviewId,
+    body: { widget_published: published },
+  }));
+}
+
+// ---------- Alerts: fired alerts + rules ----------
 
 export function useAlertNotifications() {
   return useQuery<AlertNotification[]>({
@@ -338,40 +393,104 @@ export function useAlertNotifications() {
   });
 }
 
-export function useCreateReviewAlert() {
+export function useAlertRules() {
+  return useQuery<ReviewAlertRule[]>({
+    queryKey: reviewKeys.alertRules(),
+    queryFn: async () => {
+      const { data } = await api.get(`${API_PREFIX}/alerts/rules`);
+      return data;
+    },
+  });
+}
+
+export function useCreateAlertRule() {
   const queryClient = useQueryClient();
-  return useMutation<ReviewAlert, Error, CreateReviewAlertRequest>({
+  return useMutation<ReviewAlertRule, Error, CreateAlertRuleRequest>({
     mutationFn: async (body) => {
-      const { data } = await api.post(`${API_PREFIX}/alerts`, body);
+      const { data } = await api.post(`${API_PREFIX}/alerts/rules`, body);
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: reviewKeys.alerts() });
+      queryClient.invalidateQueries({ queryKey: reviewKeys.alertRules() });
     },
   });
 }
 
-export function useUpdateReviewAlert() {
+export function useUpdateAlertRule() {
   const queryClient = useQueryClient();
-  return useMutation<ReviewAlert, Error, { id: string; updates: Partial<CreateReviewAlertRequest & { active: boolean }> }>({
+  return useMutation<
+    ReviewAlertRule,
+    Error,
+    { id: string; updates: { active?: boolean; config?: Record<string, number> } }
+  >({
     mutationFn: async ({ id, updates }) => {
-      const { data } = await api.patch(`${API_PREFIX}/alerts/${id}`, updates);
+      const { data } = await api.patch(`${API_PREFIX}/alerts/rules/${id}`, updates);
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: reviewKeys.alerts() });
+      queryClient.invalidateQueries({ queryKey: reviewKeys.alertRules() });
     },
   });
 }
 
-export function useDeleteReviewAlert() {
+export function useDeleteAlertRule() {
   const queryClient = useQueryClient();
   return useMutation<void, Error, string>({
     mutationFn: async (id) => {
-      await api.delete(`${API_PREFIX}/alerts/${id}`);
+      await api.delete(`${API_PREFIX}/alerts/rules/${id}`);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: reviewKeys.alerts() });
+      queryClient.invalidateQueries({ queryKey: reviewKeys.alertRules() });
+    },
+  });
+}
+
+// ---------- Embeddable widget (author side) ----------
+
+export function useReviewWidgets() {
+  return useQuery<ReviewWidget[]>({
+    queryKey: reviewKeys.widgets(),
+    queryFn: async () => {
+      const { data } = await api.get(`${API_PREFIX}/widgets`);
+      return data;
+    },
+  });
+}
+
+export function useCreateReviewWidget() {
+  const queryClient = useQueryClient();
+  return useMutation<ReviewWidget, Error, CreateWidgetRequest>({
+    mutationFn: async (body) => {
+      const { data } = await api.post(`${API_PREFIX}/widgets`, body);
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: reviewKeys.widgets() });
+    },
+  });
+}
+
+export function useUpdateReviewWidget() {
+  const queryClient = useQueryClient();
+  return useMutation<ReviewWidget, Error, { id: string; updates: UpdateWidgetRequest }>({
+    mutationFn: async ({ id, updates }) => {
+      const { data } = await api.patch(`${API_PREFIX}/widgets/${id}`, updates);
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: reviewKeys.widgets() });
+    },
+  });
+}
+
+export function useDeleteReviewWidget() {
+  const queryClient = useQueryClient();
+  return useMutation<void, Error, string>({
+    mutationFn: async (id) => {
+      await api.delete(`${API_PREFIX}/widgets/${id}`);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: reviewKeys.widgets() });
     },
   });
 }

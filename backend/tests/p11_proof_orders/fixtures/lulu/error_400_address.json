@@ -1,0 +1,13 @@
+{
+  "_fixture": "contract fixture, not a recording: written from Lulu Print API documentation (https://api.lulu.com/docs/); replace with a real sandbox response when one is captured",
+  "shipping_address": {
+    "detail": {
+      "errors": [
+        {
+          "path": "shipping_address.postcode",
+          "message": "Postcode is not valid for the country"
+        }
+      ]
+    }
+  }
+}
