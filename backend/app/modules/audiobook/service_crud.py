@@ -535,3 +535,79 @@ async def resume_project(
         "status": project.status,
         "message": "Project generation resumed successfully",
     }
+
+
+# Cost estimate
+
+# ACX's own guidance puts finished narration at about 9,300 words per hour.
+NARRATION_WORDS_PER_MINUTE = 155
+
+
+async def estimate_project_cost(
+    db: AsyncSession,
+    project_id: uuid.UUID,
+    org_id: uuid.UUID,
+) -> dict | None:
+    """Estimate narration length and TTS cost from real project data.
+
+    Length comes from the chapters' word counts at
+    ``NARRATION_WORDS_PER_MINUTE``. Cost is the narrator voice's
+    ``cost_per_minute`` times that length. When there is no narrator, or the
+    voice carries no price, the cost is ``None`` and ``note`` says so: the
+    estimate never invents a rate.
+    """
+    from app.modules.audiobook.service_voices import get_voice
+
+    project = await get_project(db, project_id, org_id)
+    if project is None:
+        return None
+
+    chapters = sorted(
+        (ch for ch in project.chapters if ch.deleted_at is None),
+        key=lambda ch: ch.chapter_number,
+    )
+
+    voice = None
+    if project.narrator_voice_id:
+        voice = await get_voice(db, project.narrator_voice_id, org_id)
+    rate = float(voice.cost_per_minute) if voice is not None and voice.cost_per_minute is not None else None
+
+    per_chapter = []
+    total_words = 0
+    for ch in chapters:
+        words = int(ch.word_count or 0)
+        minutes = round(words / NARRATION_WORDS_PER_MINUTE, 2)
+        total_words += words
+        per_chapter.append(
+            {
+                "chapter_id": ch.id,
+                "chapter_number": ch.chapter_number,
+                "word_count": words,
+                "estimated_minutes": minutes,
+                "cost_usd": round(minutes * rate, 2) if rate is not None else None,
+            }
+        )
+
+    total_minutes = round(total_words / NARRATION_WORDS_PER_MINUTE, 2)
+
+    note = None
+    if not project.narrator_voice_id:
+        note = "No narrator voice is selected, so no cost can be estimated."
+    elif voice is None:
+        note = "The narrator voice is no longer available, so no cost can be estimated."
+    elif rate is None:
+        note = f"The voice '{voice.name}' has no per-minute price on record, so no cost can be estimated."
+
+    return {
+        "project_id": project.id,
+        "total_word_count": total_words,
+        "words_per_minute": NARRATION_WORDS_PER_MINUTE,
+        "estimated_duration_minutes": total_minutes,
+        "voice_id": voice.id if voice is not None else None,
+        "voice_name": voice.name if voice is not None else None,
+        "provider": voice.provider if voice is not None else None,
+        "cost_per_minute": rate,
+        "total_cost_usd": round(total_minutes * rate, 2) if rate is not None else None,
+        "per_chapter": per_chapter,
+        "note": note,
+    }

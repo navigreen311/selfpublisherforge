@@ -1,29 +1,19 @@
 "use client";
 
 import React, { useRef, useEffect } from "react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import type { SentenceTiming } from "../types";
 
 interface SentenceHighlighterProps {
   sentences: SentenceTiming[];
   activeSentenceIndex: number;
-  selectedSegment: number | null;
   onSentenceClick: (index: number) => void;
-  onSegmentSelect: (index: number) => void;
 }
 
 export function SentenceHighlighter({
   sentences,
   activeSentenceIndex,
-  selectedSegment,
   onSentenceClick,
-  onSegmentSelect,
 }: SentenceHighlighterProps) {
   const activeRef = useRef<HTMLSpanElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -55,7 +45,7 @@ export function SentenceHighlighter({
       aria-label="Chapter text with sentence navigation"
     >
       <p className="mb-2 text-xs font-medium text-muted-foreground">
-        Click a sentence to jump to its position. Right-click to select for regeneration.
+        Click a sentence to jump to its position.
       </p>
       <div className="leading-relaxed">
         {sentences.map((sentence, index) => (
@@ -65,9 +55,7 @@ export function SentenceHighlighter({
             sentence={sentence}
             index={index}
             isActive={index === activeSentenceIndex}
-            isSelected={index === selectedSegment}
             onClick={() => onSentenceClick(index)}
-            onSelectForRegeneration={() => onSegmentSelect(index)}
           />
         ))}
       </div>
@@ -79,19 +67,15 @@ interface SentenceSpanProps {
   sentence: SentenceTiming;
   index: number;
   isActive: boolean;
-  isSelected: boolean;
   onClick: () => void;
-  onSelectForRegeneration: () => void;
 }
 
 const SentenceSpan = React.forwardRef<HTMLSpanElement, SentenceSpanProps>(
   function SentenceSpan(
-    { sentence, index, isActive, isSelected, onClick, onSelectForRegeneration },
+    { sentence, index, isActive, onClick },
     ref
   ) {
     return (
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
           <span
             ref={ref}
             role="button"
@@ -100,11 +84,6 @@ const SentenceSpan = React.forwardRef<HTMLSpanElement, SentenceSpanProps>(
               // Left-click navigates to sentence
               e.preventDefault();
               onClick();
-            }}
-            onContextMenu={(e) => {
-              // Right-click opens the context menu via DropdownMenu
-              // Prevent browser default context menu
-              e.preventDefault();
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
@@ -118,25 +97,13 @@ const SentenceSpan = React.forwardRef<HTMLSpanElement, SentenceSpanProps>(
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               isActive &&
                 "bg-indigo-100 font-medium text-indigo-900 dark:bg-indigo-900/40 dark:text-indigo-100",
-              isSelected &&
-                "ring-2 ring-amber-400 bg-amber-50 dark:bg-amber-900/30",
-              !isActive && !isSelected && "text-foreground"
+              !isActive && "text-foreground"
             )}
             aria-label={`Sentence ${index + 1}: ${sentence.text.slice(0, 50)}${sentence.text.length > 50 ? "..." : ""}`}
             aria-current={isActive ? "true" : undefined}
           >
             {sentence.text}{" "}
           </span>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuItem onClick={onClick}>
-            Jump to this sentence
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={onSelectForRegeneration}>
-            Regenerate this segment
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
     );
   }
 );

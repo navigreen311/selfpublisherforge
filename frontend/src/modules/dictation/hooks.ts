@@ -6,7 +6,8 @@ import { useRef, useState, useCallback, useEffect } from "react";
 import type {
   DictationSession,
   DictationCommand,
-  DictationSettings,
+  DictationServerSettings,
+  DiffSegment,
   DictationServerMessage,
   SessionListResponse,
   CreateSessionRequest,
@@ -97,10 +98,26 @@ export function useUpdateDictationSession() {
 
 // ── Refinement ──────────────────────────────────────────────────
 
+interface RefineApiResponse extends Omit<RefineTextResponse, "diff"> {
+  diff?: { type: DiffSegment["type"]; original_text: string; new_text: string }[];
+}
+
+/** The API's diff segments use snake_case; the diff view uses rawText/refinedText. */
+export function toRefineResult(data: RefineApiResponse): RefineTextResponse {
+  return {
+    ...data,
+    diff: (data.diff ?? []).map((seg) => ({
+      type: seg.type,
+      rawText: seg.original_text,
+      refinedText: seg.new_text,
+    })),
+  };
+}
+
 export function useRefineSession() {
   const queryClient = useQueryClient();
   return useMutation<
-    DictationSession,
+    RefineTextResponse,
     Error,
     { id: string; request: RefineSessionRequest }
   >({
@@ -109,7 +126,7 @@ export function useRefineSession() {
         `${API_PREFIX}/sessions/${id}/refine`,
         request,
       );
-      return data;
+      return toRefineResult(data);
     },
     onSuccess: (_data, { id }) => {
       queryClient.invalidateQueries({
@@ -122,20 +139,40 @@ export function useRefineSession() {
 export function useRefineText() {
   return useMutation<RefineTextResponse, Error, RefineTextRequest>({
     mutationFn: async (request) => {
-      const { data } = await api.post(`${API_PREFIX}/refine`, request);
-      return data;
+      const { data } = await api.post(`${API_PREFIX}/refine-text`, request);
+      return toRefineResult(data);
     },
   });
 }
 
 // ── Commands ────────────────────────────────────────────────────
 
+interface CommandApiItem {
+  id: string;
+  trigger_phrase: string;
+  action: string;
+  description?: string | null;
+  is_system: boolean;
+}
+
+/** GET /commands returns {commands, total} in the API's field names. */
+export function toDictationCommand(c: CommandApiItem): DictationCommand {
+  return {
+    id: c.id,
+    phrase: c.trigger_phrase,
+    action: c.action,
+    // Commands cannot be switched off on the server; every listed one is live.
+    active: true,
+    builtIn: c.is_system,
+  };
+}
+
 export function useDictationCommands() {
   return useQuery<DictationCommand[]>({
     queryKey: dictationKeys.commands(),
     queryFn: async () => {
       const { data } = await api.get(`${API_PREFIX}/commands`);
-      return data;
+      return ((data?.commands ?? []) as CommandApiItem[]).map(toDictationCommand);
     },
   });
 }
@@ -168,7 +205,7 @@ export function useDeleteDictationCommand() {
 // ── Settings ────────────────────────────────────────────────────
 
 export function useDictationSettings() {
-  return useQuery<DictationSettings>({
+  return useQuery<DictationServerSettings>({
     queryKey: dictationKeys.settings(),
     queryFn: async () => {
       const { data } = await api.get(`${API_PREFIX}/settings`);
@@ -179,7 +216,11 @@ export function useDictationSettings() {
 
 export function useUpdateDictationSettings() {
   const queryClient = useQueryClient();
-  return useMutation<DictationSettings, Error, Partial<DictationSettings>>({
+  return useMutation<
+    DictationServerSettings,
+    Error,
+    Partial<DictationServerSettings>
+  >({
     mutationFn: async (request) => {
       const { data } = await api.patch(`${API_PREFIX}/settings`, request);
       return data;
