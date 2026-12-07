@@ -399,6 +399,8 @@ No other file outside the card's list was touched.
 
 ## `backend/app/tasks/mastering_tasks.py` still uses `s3://` placeholders (file not on the Q-02 list)
 
+**Resolved by the coordinator (2026-12-07, commit df4b0f6b on this branch):** mastering now reads chapter audio through `audiobook.storage.fetch_to_local` and uploads the master and sample with storage keys; ACX validation fails a run whose chapter audio cannot be read.
+
 **What:** `master_audiobook_task` reads chapter audio with
 `Path(ch.audio_url.replace("s3://", "/tmp/"))` and records the merged master and
 retail sample as `f"s3://{local path}"` (`# TODO: actual S3 upload`).
