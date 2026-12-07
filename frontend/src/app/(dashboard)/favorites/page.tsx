@@ -10,7 +10,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/shared/ErrorState";
 import { extractApiError } from "@/hooks/use-api";
 import { useTranslations } from "@/hooks/use-translations";
-import { PreferencesSync } from "@/modules/preferences/components/PreferencesSync";
 import { useFavorites, useRemoveFavorite, type FavoriteType } from "@/modules/preferences/hooks";
 
 const ICONS: Record<FavoriteType, typeof BookOpen> = {
@@ -35,7 +34,6 @@ export default function FavoritesPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      <PreferencesSync />
       <div>
         <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
           <Heart className="h-6 w-6" aria-hidden="true" /> {t("title")}

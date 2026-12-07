@@ -65,7 +65,7 @@ export function SentimentTrendChart({
           <div className="flex items-center gap-2">
             {/* Book filter dropdown */}
             <Select value={bookFilter} onValueChange={onBookFilterChange}>
-              <SelectTrigger className="h-8 w-[160px] text-xs">
+              <SelectTrigger className="h-8 w-[160px] text-xs" aria-label={t("charts.filterByBookLabel")}>
                 <SelectValue placeholder={t("charts.filterByBook")} />
               </SelectTrigger>
               <SelectContent>

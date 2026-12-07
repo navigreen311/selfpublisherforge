@@ -15,7 +15,27 @@
     "plan": "Plan",
     "members": "Miembros",
     "status": "Estado",
-    "noPayingOrgs": "No se encontraron organizaciones de pago"
+    "noPayingOrgs": "No se encontraron organizaciones de pago",
+    "failedToLoad": "No se pudo cargar la información de facturación. Inténtalo de nuevo.",
+    "noData": "No hay información de facturación disponible",
+    "unlimited": "ilimitado",
+    "currentPlan": "Plan actual",
+    "planLine": "{name} · ${price}/mes (precio de lista)",
+    "cancelsAtPeriodEnd": "Se cancela al final del periodo",
+    "renews": "Se renueva el {date}",
+    "noStripeCustomer": "Aún no hay cliente de Stripe",
+    "usage": "Uso",
+    "projects": "Proyectos",
+    "aiGenerationsToday": "Generaciones de IA hoy",
+    "aiTokensMonth": "Tokens de IA este mes",
+    "invoiceHistory": "Historial de facturas",
+    "noInvoices": "No hay facturas registradas",
+    "date": "Fecha",
+    "description": "Descripción",
+    "amount": "Importe",
+    "pdf": "PDF",
+    "downloadPdf": "Descargar PDF",
+    "manageSubscription": "Gestionar suscripción"
   },
   "organizations": {
     "title": "Gestión de Organizaciones",
@@ -24,5 +44,28 @@
   "users": {
     "title": "Gestión de Usuarios",
     "subtitle": "Gestionar cuentas de usuario, roles y permisos de acceso"
+  },
+  "featureFlags": {
+    "title": "Indicadores de funciones",
+    "subtitle": "Valores predeterminados globales, con excepciones por organización.",
+    "failedToLoad": "No se pudieron cargar los indicadores de funciones.",
+    "defaultNotSaved": "Valor predeterminado integrado: aún no guardado.",
+    "toggle": "Activar o desactivar {key}",
+    "overridesCount": "Excepciones ({count})",
+    "overrides": "Excepciones por organización",
+    "noOverrides": "No hay excepciones por organización.",
+    "on": "activado",
+    "off": "desactivado",
+    "clearOverride": "Quitar",
+    "organization": "Organización",
+    "chooseOrganization": "Elige una organización…",
+    "forceOn": "Forzar activado",
+    "forceOff": "Forzar desactivado",
+    "delete": "Eliminar",
+    "newKey": "clave-del-nuevo-indicador",
+    "newDescription": "Descripción (opcional)",
+    "create": "Crear indicador",
+    "invalidKey": "Las claves usan letras minúsculas, dígitos, '.', '_' o '-' (hasta 100).",
+    "createFailed": "No se pudo crear el indicador (¿ya existe la clave?)."
   }
 }

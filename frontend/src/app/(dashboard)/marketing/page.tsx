@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState } from "react";
 import { useTranslations } from "@/hooks/use-translations";
 import { useLaunchPlans, useEmailSequences, useSocialCalendar, useARCCampaigns, useRecentActivity } from "@/modules/marketing/hooks";
 import type { RecentActivityItem } from "@/modules/marketing/hooks";
@@ -10,54 +10,24 @@ import { SocialCalendar } from "@/modules/marketing/components/SocialCalendar";
 import { SocialPostGenerator } from "@/modules/marketing/components/SocialPostGenerator";
 import { SocialPostCard } from "@/modules/marketing/components/SocialPostCard";
 import { ARCCampaignWizard } from "@/modules/marketing/components/ARCCampaignWizard";
-import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { EmptyState } from "@/components/shared/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Rocket, Mail, Activity, Trash2 } from "lucide-react";
+import { Rocket, Mail, Activity } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
 
 type Tab = "overview" | "launch-plans" | "email" | "social" | "arc";
 
-interface DeleteTarget {
-  id: string;
-  name: string;
-  type: "launch-plan" | "email-sequence" | "arc-campaign";
-}
-
-// Tabs will be localized in the component
-
-const DELETE_CONFIG: Record<
-  DeleteTarget["type"],
-  { endpoint: string; queryKey: string[]; label: string }
-> = {
-  "launch-plan": {
-    endpoint: "/api/v1/marketing/launch-plans",
-    queryKey: ["marketing", "launch-plans"],
-    label: "launch plan",
-  },
-  "email-sequence": {
-    endpoint: "/api/v1/marketing/email-sequences",
-    queryKey: ["marketing", "email-sequences"],
-    label: "email sequence",
-  },
-  "arc-campaign": {
-    endpoint: "/api/v1/marketing/arc",
-    queryKey: ["marketing", "arc"],
-    label: "ARC campaign",
-  },
-};
+// Launch plans and email sequences have no delete route on the backend
+// (only PATCH), so this page offers no delete buttons for them (P-24B: the
+// old buttons called DELETE /launch-plans/{id} and /email-sequences/{id},
+// which 404'd while the error was swallowed). ARC campaigns are deleted from
+// the ARC table.
 
 export default function MarketingDashboard() {
   const t = useTranslations("marketing");
   const [activeTab, setActiveTab] = useState<Tab>("overview");
-  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
   const [arcWizardOpen, setArcWizardOpen] = useState(false);
-
-  const queryClient = useQueryClient();
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "overview", label: t("tabs.overview") },
@@ -72,56 +42,8 @@ export default function MarketingDashboard() {
   const { data: socialCalendar, isLoading: socialLoading } = useSocialCalendar();
   const { data: arcCampaigns, isLoading: arcLoading } = useARCCampaigns();
 
-  const handleDeleteRequest = useCallback((target: DeleteTarget) => {
-    setDeleteTarget(target);
-  }, []);
-
-  const handleDeleteConfirm = useCallback(async () => {
-    if (!deleteTarget) return;
-
-    const config = DELETE_CONFIG[deleteTarget.type];
-    setIsDeleting(true);
-
-    try {
-      await api.delete(`${config.endpoint}/${deleteTarget.id}`);
-      await queryClient.invalidateQueries({ queryKey: config.queryKey });
-    } catch {
-      // Error handling is managed by the global API interceptor
-    } finally {
-      setIsDeleting(false);
-      setDeleteTarget(null);
-    }
-  }, [deleteTarget, queryClient]);
-
-  const handleDeleteDialogChange = useCallback(
-    (open: boolean) => {
-      if (!open && !isDeleting) {
-        setDeleteTarget(null);
-      }
-    },
-    [isDeleting]
-  );
-
-  const deleteConfig = deleteTarget ? DELETE_CONFIG[deleteTarget.type] : null;
-
   return (
     <div className="space-y-4 sm:space-y-6 px-4 sm:px-6 lg:px-0">
-      {/* Delete Confirmation Dialog */}
-      <ConfirmDialog
-        open={!!deleteTarget}
-        onOpenChange={handleDeleteDialogChange}
-        title={t("delete.title", { type: deleteConfig?.label || "item" })}
-        description={
-          deleteTarget
-            ? `Are you sure you want to delete "${deleteTarget.name}"? This action cannot be undone.`
-            : ""
-        }
-        confirmLabel={t("delete.confirm")}
-        variant="destructive"
-        onConfirm={handleDeleteConfirm}
-        loading={isDeleting}
-      />
-
       {/* Page Header */}
       <div>
         <h1 className="text-xl sm:text-2xl font-bold">{t("title")}</h1>
@@ -164,7 +86,6 @@ export default function MarketingDashboard() {
         <LaunchPlansTab
           plans={launchPlans?.items || []}
           isLoading={plansLoading}
-          onDelete={handleDeleteRequest}
         />
       )}
 
@@ -172,7 +93,6 @@ export default function MarketingDashboard() {
         <EmailTab
           sequences={emailSequences?.items || []}
           isLoading={seqLoading}
-          onDelete={handleDeleteRequest}
         />
       )}
 
@@ -274,7 +194,7 @@ function OverviewTab({
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
         <div className="bg-card rounded-lg border p-4 sm:p-6">
-          <h3 className="text-sm sm:text-base font-semibold mb-3 sm:mb-4">{t("overview.quickActions.title")}</h3>
+          <h2 className="text-sm sm:text-base font-semibold mb-3 sm:mb-4">{t("overview.quickActions.title")}</h2>
           <div className="space-y-2">
             <Link
               href="/marketing/launch/new"
@@ -292,7 +212,7 @@ function OverviewTab({
         </div>
 
         <div className="bg-card rounded-lg border p-4 sm:p-6">
-          <h3 className="text-sm sm:text-base font-semibold mb-3 sm:mb-4">{t("overview.recentActivity.title")}</h3>
+          <h2 className="text-sm sm:text-base font-semibold mb-3 sm:mb-4">{t("overview.recentActivity.title")}</h2>
           {activityLoading ? (
             <div className="space-y-3">
               {[1, 2, 3].map((i) => (
@@ -347,7 +267,6 @@ function OverviewTab({
 function LaunchPlansTab({
   plans,
   isLoading,
-  onDelete,
 }: {
   plans: Array<{
     id: string;
@@ -358,7 +277,6 @@ function LaunchPlansTab({
     created_at: string;
   }>;
   isLoading: boolean;
-  onDelete: (target: DeleteTarget) => void;
 }) {
   const t = useTranslations("marketing");
   const router = useRouter();
@@ -438,22 +356,6 @@ function LaunchPlansTab({
                   </span>
                 </div>
               </Link>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onDelete({
-                    id: plan.id,
-                    name: plan.title,
-                    type: "launch-plan",
-                  });
-                }}
-                className="flex-shrink-0 p-1.5 sm:p-2 text-muted-foreground hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                aria-label={`Delete ${plan.title}`}
-              >
-                <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              </button>
             </div>
           ))}
         </div>
@@ -465,7 +367,6 @@ function LaunchPlansTab({
 function EmailTab({
   sequences,
   isLoading,
-  onDelete,
 }: {
   sequences: Array<{
     id: string;
@@ -476,7 +377,6 @@ function EmailTab({
     created_at: string;
   }>;
   isLoading: boolean;
-  onDelete: (target: DeleteTarget) => void;
 }) {
   const router = useRouter();
   const t = useTranslations("marketing");
@@ -547,22 +447,6 @@ function EmailTab({
                   </span>
                 </div>
               </Link>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onDelete({
-                    id: seq.id,
-                    name: seq.name,
-                    type: "email-sequence",
-                  });
-                }}
-                className="flex-shrink-0 p-2 text-muted-foreground hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                aria-label={`Delete ${seq.name}`}
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
             </div>
           ))}
         </div>

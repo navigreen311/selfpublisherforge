@@ -1,0 +1,74 @@
+{
+  "title": "Continuidad de lectura de la serie",
+  "subtitle": "Qué proporción de los lectores del libro 1 sigue leyendo cada libro posterior de la serie.",
+  "windowLabel": "Periodo",
+  "windowDays": "{days} días",
+  "loadError": "No se pudieron cargar las analíticas de la serie.",
+  "empty": {
+    "title": "Aún no hay series",
+    "description": "Las series se crean en Libros especiales. Cuando exista una serie, ordena aquí sus libros por orden de lectura para ver la continuidad de lectura."
+  },
+  "list": {
+    "heading": "Series",
+    "books": "{count} libros",
+    "headline": "Libro 1 → último libro",
+    "select": "Ver"
+  },
+  "state": {
+    "ok": "Correcto",
+    "insufficient_data": "Datos insuficientes"
+  },
+  "reason": {
+    "fewer_than_two_books": "La serie necesita al menos dos libros en orden de lectura.",
+    "no_sales_data": "No hay ventas registradas de ningún libro en este periodo.",
+    "book_one_readers_unknown": "El libro 1 tiene páginas KENP leídas pero no tiene recuento de páginas KENP, por lo que se desconocen sus lectores.",
+    "book_one_below_minimum": "El libro 1 tiene menos lectores que el mínimo ({minimum}) en este periodo.",
+    "kenp_page_count_unknown": "Se leyeron páginas KENP, pero el libro no tiene recuento de páginas KENP.",
+    "previous_book_readers_unknown": "Se desconocen los lectores del libro anterior.",
+    "previous_book_has_no_readers": "El libro anterior no tuvo lectores en este periodo."
+  },
+  "source": {
+    "sales_data": "Ventas diarias (unidades + KENP)",
+    "royalty_records": "Liquidaciones de regalías (solo unidades)",
+    "none": "Sin datos"
+  },
+  "method": {
+    "heading": "Cómo se calcula",
+    "readers": "Lectores",
+    "fromBookOne": "Continuidad desde el libro 1",
+    "fromPrevious": "Continuidad desde el libro anterior",
+    "window": "Periodo",
+    "dataSource": "Fuente de datos",
+    "minimum": "Mínimo de lectores del libro 1: {minimum}"
+  },
+  "funnel": {
+    "heading": "Embudo, de {start} a {end}",
+    "source": "Fuente: {source}",
+    "position": "Libro {position}",
+    "units": "Unidades",
+    "kenp": "Páginas KENP",
+    "readers": "Lectores",
+    "fromBookOne": "Desde el libro 1",
+    "fromPrevious": "Desde el anterior",
+    "notAvailable": "—"
+  },
+  "trend": {
+    "heading": "Tendencia",
+    "period": "Periodo",
+    "bookOneReaders": "Lectores del libro 1",
+    "seriesReadThrough": "Libro 1 → último libro",
+    "status": "Estado"
+  },
+  "books": {
+    "heading": "Libros en orden de lectura",
+    "add": "Añadir un libro",
+    "addPlaceholder": "Elige un libro",
+    "moveUp": "Subir {title}",
+    "moveDown": "Bajar {title}",
+    "remove": "Quitar {title}",
+    "save": "Guardar orden",
+    "saved": "Orden guardado",
+    "saveError": "No se pudo guardar el orden.",
+    "noPageCount": "sin recuento de páginas KENP"
+  }
+}

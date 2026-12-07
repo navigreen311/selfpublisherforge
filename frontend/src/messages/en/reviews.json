@@ -40,7 +40,8 @@
     "allTime": "All Time",
     "totalReviews": "Total: {count} reviews",
     "filterByBook": "All Books",
-    "noAnalysedReviews": "No analysed reviews in this period yet. Run analysis from Insights."
+    "noAnalysedReviews": "No analysed reviews in this period yet. Run analysis from Insights.",
+    "filterByBookLabel": "Filter the chart by book"
   },
   "books": {
     "title": "Your Books",
@@ -86,7 +87,13 @@
     "hoursAgo": "{count}h ago",
     "justNow": "Just now",
     "showOnWidget": "Show on widget",
-    "removeFromWidget": "Remove from widget"
+    "removeFromWidget": "Remove from widget",
+    "labels": {
+      "book": "Filter by book",
+      "rating": "Filter by rating",
+      "sentiment": "Filter by sentiment",
+      "sort": "Sort reviews"
+    }
   },
   "insights": {
     "title": "AI Review Insights",

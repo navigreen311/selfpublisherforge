@@ -7,7 +7,7 @@ import { extractApiError } from "@/hooks/use-api";
 import type { AddCompetitorRequest } from "@/modules/competitors/hooks";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Plus, Upload } from "lucide-react";
+import { Plus } from "lucide-react";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -67,6 +67,7 @@ export function AddCompetitor({
         <Input
           className="flex-1"
           placeholder={t("addPlaceholder")}
+          aria-label={t("addPlaceholder")}
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
           onKeyDown={handleKeyDown}
@@ -99,10 +100,8 @@ export function AddCompetitor({
             : t("noTracking")}
         </p>
 
-        <Button variant="outline" size="sm">
-          <Upload className="mr-2 h-4 w-4" />
-          {t("importFromProject")}
-        </Button>
+        {/* No "Import from Project" button: it had no handler and the backend
+            has no project-import route for competitors (P-24B). */}
       </div>
     </div>
   );

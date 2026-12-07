@@ -1,31 +1,114 @@
 {
   "title": "Panel de Control",
+  "subtitle": "¡Bienvenido de nuevo! Este es un resumen de tu actividad editorial.",
   "welcomeMessage": "¡Bienvenido de nuevo! Aquí hay una descripción general de su actividad de publicación.",
   "newProject": "Nuevo Proyecto",
   "viewProjects": "Ver Proyectos",
   "viewAnalytics": "Ver análisis",
   "viewAll": "Ver todo",
+  "stats": {
+    "totalRevenue": "Ingresos totales",
+    "unitsSold": "Unidades vendidas",
+    "avgRevenuePerUnit": "Ingreso medio/unidad",
+    "royaltyRecords": "Registros de regalías",
+    "activeProjects": "Proyectos activos",
+    "wordsWrittenToday": "Palabras hoy",
+    "booksPublished": "Libros publicados",
+    "aiCreditsUsed": "Créditos de IA usados",
+    "noKpiData": "Aún no hay datos de KPI disponibles. Importe datos de regalías para comenzar."
+  },
+  "recentActivity": {
+    "title": "Actividad Reciente",
+    "subtitle": "Su última actividad de regalías",
+    "noActivity": "No hay actividad reciente. Importe su primer informe de regalías para ver los datos aquí.",
+    "viewAll": "Ver toda la actividad",
+    "royalty": "Regalía"
+  },
   "quickActions": {
     "title": "Acciones Rápidas",
     "subtitle": "Tareas comunes de un vistazo",
     "newProject": "Nuevo Proyecto",
     "viewProjects": "Ver Proyectos",
     "aiAgents": "Agentes IA",
-    "analytics": "Análisis"
-  },
-  "recentActivity": {
-    "title": "Actividad Reciente",
-    "subtitle": "Su última actividad de regalías",
-    "noActivity": "No hay actividad reciente. Importe su primer informe de regalías para ver los datos aquí.",
-    "royalty": "Regalía"
+    "analytics": "Análisis",
+    "marketResearch": "Estudio de mercado",
+    "writingStudio": "Estudio de escritura"
   },
   "topBooks": {
     "title": "Mejores Libros",
     "subtitle": "Sus títulos de mejor rendimiento",
-    "noData": "Aún no hay datos de libros disponibles. Importe datos de regalías para ver sus mejores resultados."
+    "viewAnalytics": "Ver analíticas",
+    "noBooks": "Aún no hay libros publicados. Aquí aparecerán los que mejor funcionan.",
+    "noData": "Aún no hay datos de libros disponibles. Importe datos de regalías para ver sus mejores resultados.",
+    "revenue": "Ingresos",
+    "unitsSold": "Unidades vendidas",
+    "rating": "Valoración",
+    "bsr": "BSR"
   },
-  "stats": {
-    "noKpiData": "Aún no hay datos de KPI disponibles. Importe datos de regalías para comenzar."
+  "writingProgress": {
+    "title": "Progreso de escritura",
+    "subtitle": "Sigue tus objetivos diarios de escritura",
+    "dailyGoal": "Objetivo diario",
+    "wordsToday": "Palabras hoy",
+    "streak": "Racha de días",
+    "weeklyTotal": "Esta semana",
+    "setGoal": "Fijar objetivo",
+    "noGoal": "Fija un objetivo diario de palabras para seguir tu progreso.",
+    "words": "palabras",
+    "goalModal": {
+      "title": "Fijar objetivo diario de palabras",
+      "description": "Elige un objetivo diario de escritura para seguir tu progreso.",
+      "custom": "Personalizado",
+      "save": "Guardar objetivo",
+      "cancel": "Cancelar"
+    }
+  },
+  "upcomingDeadlines": {
+    "title": "Próximas fechas límite",
+    "subtitle": "Proyectos con fechas de entrega cercanas",
+    "noDeadlines": "No hay fechas límite próximas. Añade fechas objetivo a tus proyectos.",
+    "daysLeft": "días restantes",
+    "overdue": "Vencido",
+    "dueToday": "Vence hoy",
+    "viewCalendar": "Ver calendario"
+  },
+  "publishingPipeline": {
+    "title": "Flujo de publicación",
+    "subtitle": "Libros en curso en todas las fases",
+    "drafting": "Redacción",
+    "editing": "Edición",
+    "formatting": "Maquetación",
+    "publishing": "Publicación",
+    "published": "Publicado",
+    "noProjects": "Inicia un proyecto para ver tu flujo de publicación.",
+    "viewAll": "Ver todos los proyectos"
+  },
+  "agentActivity": {
+    "title": "Actividad de agentes de IA",
+    "subtitle": "Tareas recientes asistidas por IA",
+    "noActivity": "Aún no hay actividad de agentes. Usa agentes de IA para automatizar tareas de investigación, escritura y marketing.",
+    "viewAll": "Ver todas las tareas",
+    "running": "En ejecución",
+    "completed": "Completada",
+    "failed": "Fallida"
+  },
+  "onboarding": {
+    "title": "Primeros pasos",
+    "subtitle": "Completa estos pasos para configurar tu espacio de publicación",
+    "step1Title": "Crea tu cuenta",
+    "step1Description": "¡Ya estás aquí! Tu cuenta está configurada y lista.",
+    "step2Title": "Crea tu primer proyecto",
+    "step2Description": "Configura un proyecto de libro con su título, género y público objetivo.",
+    "step3Title": "Investiga tu mercado",
+    "step3Description": "Usa el estudio de mercado para encontrar nichos y palabras clave rentables.",
+    "step4Title": "Escribe con ayuda de la IA",
+    "step4Description": "Abre el estudio de escritura y genera el esquema de tu primer capítulo.",
+    "step5Title": "Configura tu perfil de estilo",
+    "step5Description": "Sube muestras de tu escritura para que la IA imite tu voz única.",
+    "dismiss": "Descartar",
+    "complete": "Completado",
+    "start": "Empezar",
+    "stepsComplete": "{completed} de {total} completados"
   },
   "error": {
     "title": "Error al cargar los datos del panel",

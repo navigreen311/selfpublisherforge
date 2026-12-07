@@ -110,7 +110,7 @@ export default function CoverDesignPage() {
           {/* Filter Bar */}
           <div className="flex flex-col sm:flex-row gap-4">
             <Select value={selectedProject} onValueChange={setSelectedProject}>
-              <SelectTrigger className="sm:w-[200px]">
+              <SelectTrigger className="sm:w-[200px]" aria-label="Filter by project">
                 <SelectValue placeholder="All Projects" />
               </SelectTrigger>
               <SelectContent>
@@ -119,7 +119,7 @@ export default function CoverDesignPage() {
             </Select>
 
             <Select value={selectedFormat} onValueChange={setSelectedFormat}>
-              <SelectTrigger className="sm:w-[200px]">
+              <SelectTrigger className="sm:w-[200px]" aria-label="Filter by format">
                 <SelectValue placeholder="All Formats" />
               </SelectTrigger>
               <SelectContent>
@@ -132,7 +132,7 @@ export default function CoverDesignPage() {
             </Select>
 
             <Select value={selectedSort} onValueChange={setSelectedSort}>
-              <SelectTrigger className="sm:w-[200px]">
+              <SelectTrigger className="sm:w-[200px]" aria-label="Sort covers">
                 <SelectValue placeholder="Sort by" />
               </SelectTrigger>
               <SelectContent>

@@ -15,7 +15,27 @@
     "plan": "Plan",
     "members": "Mitglieder",
     "status": "Status",
-    "noPayingOrgs": "Keine zahlenden Organisationen gefunden"
+    "noPayingOrgs": "Keine zahlenden Organisationen gefunden",
+    "failedToLoad": "Abrechnungsinformationen konnten nicht geladen werden. Bitte erneut versuchen.",
+    "noData": "Keine Abrechnungsinformationen verfügbar",
+    "unlimited": "unbegrenzt",
+    "currentPlan": "Aktueller Tarif",
+    "planLine": "{name} · ${price}/Monat (Listenpreis)",
+    "cancelsAtPeriodEnd": "Endet zum Ende des Zeitraums",
+    "renews": "Verlängert sich am {date}",
+    "noStripeCustomer": "Noch kein Stripe-Kunde",
+    "usage": "Nutzung",
+    "projects": "Projekte",
+    "aiGenerationsToday": "KI-Generierungen heute",
+    "aiTokensMonth": "KI-Tokens in diesem Monat",
+    "invoiceHistory": "Rechnungsverlauf",
+    "noInvoices": "Keine Rechnungen erfasst",
+    "date": "Datum",
+    "description": "Beschreibung",
+    "amount": "Betrag",
+    "pdf": "PDF",
+    "downloadPdf": "PDF herunterladen",
+    "manageSubscription": "Abonnement verwalten"
   },
   "organizations": {
     "title": "Organisationsverwaltung",
@@ -24,5 +44,28 @@
   "users": {
     "title": "Benutzerverwaltung",
     "subtitle": "Benutzerkonten, Rollen und Zugriffsberechtigungen verwalten"
+  },
+  "featureFlags": {
+    "title": "Feature-Flags",
+    "subtitle": "Globale Standardwerte mit Abweichungen pro Organisation.",
+    "failedToLoad": "Feature-Flags konnten nicht geladen werden.",
+    "defaultNotSaved": "Integrierter Standardwert – noch nicht gespeichert.",
+    "toggle": "{key} umschalten",
+    "overridesCount": "Abweichungen ({count})",
+    "overrides": "Abweichungen pro Organisation",
+    "noOverrides": "Keine Abweichungen pro Organisation.",
+    "on": "an",
+    "off": "aus",
+    "clearOverride": "Entfernen",
+    "organization": "Organisation",
+    "chooseOrganization": "Organisation auswählen…",
+    "forceOn": "Erzwingen: an",
+    "forceOff": "Erzwingen: aus",
+    "delete": "Löschen",
+    "newKey": "neuer-flag-schluessel",
+    "newDescription": "Beschreibung (optional)",
+    "create": "Flag erstellen",
+    "invalidKey": "Schlüssel bestehen aus Kleinbuchstaben, Ziffern, '.', '_' oder '-' (bis zu 100).",
+    "createFailed": "Das Flag konnte nicht erstellt werden (existiert der Schlüssel bereits?)."
   }
 }

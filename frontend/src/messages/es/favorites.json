@@ -1,0 +1,16 @@
+{
+  "title": "Favoritos",
+  "description": "Libros, proyectos y páginas que has fijado. Solo tú puedes ver tus favoritos.",
+  "pin": "Fijar",
+  "unpin": "Quitar",
+  "pinned": "Fijado en favoritos",
+  "unpinned": "Eliminado de favoritos",
+  "empty": "Todavía no has fijado nada. Usa el botón Fijar en un libro, proyecto o página para añadirlo aquí.",
+  "loadError": "No se pudieron cargar tus favoritos.",
+  "remove": "Quitar {label} de favoritos",
+  "types": {
+    "book": "Libro",
+    "project": "Proyecto",
+    "page": "Página"
+  }
+}

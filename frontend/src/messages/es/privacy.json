@@ -1,0 +1,57 @@
+{
+  "title": "Privacidad",
+  "description": "Descarga una copia de tus datos personales o borra tu cuenta.",
+  "loading": "Cargando tus solicitudes de privacidad...",
+  "loadError": "No se pudieron cargar tus solicitudes de privacidad.",
+  "export": {
+    "title": "Exportar tus datos",
+    "description": "Creamos un archivo ZIP con tu perfil, historial de inicios de sesión, preferencias, notificaciones, el contenido que escribiste y las acciones que realizaste. Nunca se incluyen contraseñas, secretos de claves de API ni tokens. Solo tú puedes descargar el archivo, durante {hours} horas.",
+    "request": "Solicitar exportación",
+    "requesting": "Solicitando...",
+    "requested": "Tu exportación se está preparando. Actualiza esta página en unos minutos.",
+    "download": "Descargar",
+    "refresh": "Actualizar",
+    "none": "Aún no has solicitado ninguna exportación.",
+    "expiresAt": "Disponible hasta el {date}"
+  },
+  "erasure": {
+    "title": "Borrar tu cuenta",
+    "description": "El borrado elimina tu nombre, tu dirección de correo electrónico y tu configuración personal, cierra tu sesión en todas partes y revoca tus claves de API. Los libros y demás contenido que escribiste para tu organización se quedan en la organización, sin tu nombre. El registro de auditoría de seguridad se conserva, vinculado a un identificador anónimo. El borrado se ejecuta {days} días después de solicitarlo; hasta entonces puedes cancelarlo.",
+    "lastOwnerNote": "Si eres el único propietario de una organización que tiene otros miembros, transfiere primero la propiedad.",
+    "password": "Contraseña actual",
+    "confirmLabel": "Entiendo que mi cuenta se borrará y no se podrá restaurar.",
+    "request": "Borrar mi cuenta",
+    "requesting": "Programando...",
+    "scheduled": "Tu cuenta está programada para borrarse el {date}.",
+    "cancel": "Cancelar borrado",
+    "cancelling": "Cancelando...",
+    "cancelled": "Se canceló el borrado.",
+    "blocked": "No se pudo ejecutar el borrado: {reason}"
+  },
+  "history": {
+    "title": "Historial de solicitudes",
+    "kind": {
+      "export": "Exportación",
+      "erasure": "Borrado"
+    },
+    "status": {
+      "pending": "En cola",
+      "processing": "En proceso",
+      "ready": "Lista",
+      "failed": "Fallida",
+      "expired": "Caducada",
+      "scheduled": "Programada",
+      "cancelled": "Cancelada",
+      "completed": "Completada",
+      "blocked": "Bloqueada"
+    }
+  },
+  "errors": {
+    "generic": "Algo salió mal. Inténtalo de nuevo.",
+    "wrongPassword": "La contraseña es incorrecta.",
+    "lastOwner": "Eres el único propietario de una organización que tiene otros miembros. Transfiere primero la propiedad.",
+    "inProgress": "Ya se está preparando una exportación.",
+    "expired": "Esta exportación ha caducado. Solicita una nueva.",
+    "alreadyScheduled": "Ya hay un borrado programado."
+  }
+}

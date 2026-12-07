@@ -384,31 +384,6 @@ export function useReorderStages(pipelineId: string) {
 
 // ── Task extended hooks ──────────────────────────────────────────────────
 
-export function useDeleteTask(pipelineId: string) {
-  const { user } = useAuthStore();
-  const orgId = user?.org_id;
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async (taskId: string) => {
-      await api.delete(
-        `/api/v1/pipelines/${pipelineId}/tasks/${taskId}`,
-        { params: { org_id: orgId } }
-      );
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: pipelineKeys.detail(pipelineId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: pipelineKeys.stages(pipelineId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: pipelineKeys.timeline(pipelineId),
-      });
-    },
-  });
-}
-
 export function useMoveTask(pipelineId: string) {
   const { user } = useAuthStore();
   const orgId = user?.org_id;

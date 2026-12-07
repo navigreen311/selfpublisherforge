@@ -58,5 +58,22 @@
       "manualKeyDescription": "Clave secreta MFA",
       "verifyFieldset": "Verificar configuración del autenticador"
     }
+  },
+  "layout": {
+    "title": "Configuración",
+    "description": "Gestiona tu perfil, organización, seguridad e integraciones.",
+    "tabsLabel": "Secciones de configuración",
+    "tabs": {
+      "profile": "Perfil",
+      "organization": "Organización",
+      "security": "Seguridad",
+      "billing": "Facturación",
+      "apiKeys": "Claves de API",
+      "notifications": "Notificaciones",
+      "integrations": "Integraciones",
+      "preferences": "Preferencias",
+      "webhooks": "Webhooks",
+      "privacy": "Privacidad"
+    }
   }
 }

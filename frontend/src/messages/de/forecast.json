@@ -1,0 +1,37 @@
+{
+  "title": "Umsatzprognose",
+  "subtitle": "Prognostizierte Nettotantiemen auf Basis deiner importierten Tantiemenhistorie.",
+  "controls": {
+    "currency": "Währung",
+    "window": "Verlaufszeitraum (Monate)",
+    "horizon": "Monate voraus"
+  },
+  "basis": {
+    "title": "Grundlage",
+    "method": "Methode: {method}",
+    "window": "Datenzeitraum: {start} bis {end} ({months} Monate)",
+    "noWindow": "Datenzeitraum: keiner (keine Tantiemenhistorie)",
+    "trend": "Angepasster Trend: {amount} pro Monat"
+  },
+  "portfolio": {
+    "title": "Portfolio",
+    "projectedTotal": "Prognostizierte Summe, nächste {months} Monate"
+  },
+  "books": {
+    "title": "Pro Buch",
+    "book": "Buch",
+    "status": "Prognose",
+    "window": "Zeitraum",
+    "windowEnd": "Der Zeitraum jedes Buchs endet mit {month}, dem letzten Monat mit importierten Tantiemen."
+  },
+  "columns": {
+    "month": "Monat",
+    "history": "Ist",
+    "projected": "Prognose"
+  },
+  "notEnoughData": "Zu wenige Daten",
+  "notEnoughDataShort": "Zu wenige Daten ({months} von {needed} Monaten)",
+  "otherCurrencies": "Du hast außerdem Tantiemen in: {currencies}.",
+  "loading": "Prognose wird geladen...",
+  "error": "Die Prognose konnte nicht geladen werden."
+}

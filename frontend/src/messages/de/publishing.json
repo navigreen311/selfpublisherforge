@@ -2,6 +2,19 @@
   "title": "Publishing-Operationen",
   "subtitle": "Verwalten Sie Ihre Publishing-Konten, exportieren Sie Manuskripte und verfolgen Sie Einträge.",
   "newExport": "Neuer Export",
+  "tabs": {
+    "accounts": "Konten",
+    "exports": "Exporte",
+    "listings": "Einträge",
+    "isbns": "ISBNs",
+    "pricing": "Preise"
+  },
+  "stats": {
+    "connectedAccounts": "Verbundene Konten",
+    "activeListings": "Aktive Einträge",
+    "pendingExports": "Ausstehende Exporte",
+    "totalRevenue": "Gesamtumsatz"
+  },
   "quickActions": {
     "exportManuscript": {
       "title": "Manuskript exportieren",
@@ -19,6 +32,35 @@
     "title": "Publishing-Konten",
     "connectAccount": "Konto verbinden",
     "cancel": "Abbrechen",
+    "platform": "Plattform",
+    "accountName": "Kontoname",
+    "email": "E-Mail",
+    "connect": "Verbinden",
+    "disconnect": "Trennen",
+    "manage": "Verwalten",
+    "disconnecting": "Wird getrennt...",
+    "active": "Aktiv",
+    "inactive": "Inaktiv",
+    "lastSynced": "Zuletzt synchronisiert: {date}",
+    "neverSynced": "Nie synchronisiert",
+    "disconnectTitle": "Konto trennen",
+    "disconnectConfirm": "Möchtest du \"{name}\" wirklich trennen? Die Kontoverbindung wird entfernt und Daten von {platform} werden nicht mehr synchronisiert. Du kannst es später erneut verbinden.",
+    "toast": {
+      "connected": "Konto verbunden",
+      "connectFailed": "Konto konnte nicht verbunden werden",
+      "disconnected": "Konto getrennt",
+      "disconnectFailed": "Konto konnte nicht getrennt werden"
+    },
+    "platforms": {
+      "kdp": "Amazon KDP",
+      "ingramSpark": "IngramSpark",
+      "draft2digital": "Draft2Digital",
+      "smashwords": "Smashwords",
+      "appleBooks": "Apple Books",
+      "barnesNoble": "Barnes & Noble",
+      "kobo": "Kobo",
+      "googlePlay": "Google Play Bücher"
+    },
     "empty": {
       "title": "Keine Konten verbunden",
       "description": "Verbinden Sie Ihr erstes Publishing-Plattformkonto, um zu beginnen.",
@@ -39,8 +81,234 @@
       }
     }
   },
+  "exports": {
+    "title": "Manuskript exportieren",
+    "selectBook": "Buch auswählen",
+    "formats": {
+      "epub": "EPUB",
+      "pdf": "PDF",
+      "mobi": "MOBI",
+      "docx": "DOCX",
+      "epubDescription": "Für E-Reader und digitalen Vertrieb",
+      "pdfDescription": "Druckfertig für KDP und IngramSpark",
+      "mobiDescription": "Für Kindle-Geräte",
+      "docxDescription": "Zum Bearbeiten und Prüfen"
+    },
+    "configuration": {
+      "chooseFormat": "Exportformat wählen",
+      "selectTemplate": "Formatvorlage auswählen",
+      "exportOptions": "Exportoptionen",
+      "includeToc": "Inhaltsverzeichnis einfügen",
+      "includeCover": "Coverbild einfügen",
+      "includeIsbnBarcode": "ISBN-Barcode einfügen",
+      "trimSize": "Beschnittformat",
+      "isbn": "ISBN",
+      "isbnPlaceholder": "978-0-123456-47-2",
+      "isbnHint": "10 oder 13 Ziffern, optional mit Bindestrichen",
+      "isbnInvalid": "Ungültiges ISBN-Format. Es muss eine gültige ISBN-10 oder ISBN-13 sein."
+    },
+    "preview": "Vorschau",
+    "export": "Exportieren",
+    "generate": "{format} erstellen",
+    "generating": "Wird erstellt...",
+    "reviewAndGenerate": "Prüfen und erstellen",
+    "history": "Exportverlauf",
+    "steps": {
+      "format": "Format",
+      "template": "Vorlage",
+      "options": "Optionen",
+      "review": "Prüfung"
+    },
+    "review": {
+      "format": "Format",
+      "chapters": "Kapitel",
+      "tableOfContents": "Inhaltsverzeichnis",
+      "trimSize": "Beschnittformat",
+      "isbn": "ISBN",
+      "template": "Vorlage",
+      "yes": "Ja",
+      "no": "Nein"
+    },
+    "result": {
+      "title": "Export abgeschlossen",
+      "file": "Datei",
+      "size": "Größe"
+    },
+    "toast": {
+      "exportCompleted": "{format}-Export abgeschlossen!",
+      "exportFailed": "{format} konnte nicht erstellt werden",
+      "isbnInvalid": "Ungültiges ISBN-Format"
+    },
+    "back": "Zurück",
+    "next": "Weiter"
+  },
   "listings": {
-    "title": "Einträge"
+    "title": "Einträge",
+    "columns": {
+      "book": "Buch",
+      "platform": "Plattform",
+      "status": "Status",
+      "price": "Preis",
+      "rank": "Rang",
+      "reviews": "Rezensionen",
+      "lastSynced": "Zuletzt synchronisiert",
+      "actions": "Aktionen"
+    },
+    "status": {
+      "active": "Aktiv",
+      "inactive": "Inaktiv",
+      "draft": "Entwurf",
+      "pending": "Ausstehend",
+      "review": "In Prüfung",
+      "suspended": "Gesperrt",
+      "archived": "Archiviert"
+    },
+    "actions": {
+      "sync": "Synchronisieren",
+      "view": "Ansehen",
+      "edit": "Bearbeiten",
+      "unpublish": "Zurückziehen",
+      "republish": "Erneut veröffentlichen"
+    },
+    "untitled": "Ohne Titel",
+    "never": "Nie",
+    "noMatch": "Keine Einträge entsprechen deinen Filtern",
+    "loading": "Einträge werden geladen",
+    "empty": {
+      "title": "Noch keine Einträge",
+      "description": "Exportiere dein Buch und veröffentliche es auf einer Plattform, um hier Einträge zu sehen."
+    },
+    "error": {
+      "failedToLoad": "Einträge konnten nicht geladen werden. Bitte erneut versuchen."
+    },
+    "toast": {
+      "syncStarted": "Synchronisierung gestartet",
+      "syncFailed": "Synchronisierung konnte nicht gestartet werden"
+    }
+  },
+  "isbns": {
+    "title": "ISBN-Verwaltung",
+    "addIsbn": "ISBN hinzufügen",
+    "fields": {
+      "isbn": "ISBN",
+      "isbn10": "ISBN-10",
+      "isbn13": "ISBN-13",
+      "asin": "ASIN",
+      "format": "Format",
+      "assignedTo": "Zugewiesen an",
+      "publisher": "Verlag",
+      "registrationDate": "Registrierungsdatum",
+      "status": "Status",
+      "notes": "Notizen"
+    },
+    "status": {
+      "available": "Verfügbar",
+      "assigned": "Zugewiesen",
+      "used": "Verwendet",
+      "reserved": "Reserviert",
+      "expired": "Abgelaufen"
+    },
+    "barcode": {
+      "title": "ISBN-Barcode",
+      "generate": "Barcode erstellen",
+      "download": "Barcode herunterladen",
+      "preview": "Barcode-Vorschau",
+      "format": "Barcode-Format",
+      "ean13": "EAN-13",
+      "withPrice": "Mit Preiserweiterung"
+    },
+    "validation": {
+      "invalidIsbn10": "Ungültiges ISBN-10-Format",
+      "invalidIsbn13": "Ungültiges ISBN-13-Format",
+      "invalidAsin": "Ungültiges ASIN-Format. Es müssen 10 alphanumerische Zeichen sein.",
+      "isbnRequired": "Die ISBN ist erforderlich",
+      "isbnHint": "10 oder 13 Ziffern, optional mit Bindestrichen",
+      "asinHint": "10 alphanumerische Zeichen (z. B. B0XXXXXXXXX)"
+    },
+    "empty": {
+      "title": "Keine ISBNs registriert",
+      "description": "Füge deine erste ISBN hinzu, um die Kennungen deiner Bücher zu verwalten."
+    },
+    "toast": {
+      "added": "ISBN erfolgreich hinzugefügt",
+      "addFailed": "ISBN konnte nicht hinzugefügt werden",
+      "deleted": "ISBN entfernt",
+      "deleteFailed": "ISBN konnte nicht entfernt werden"
+    }
+  },
+  "pricing": {
+    "title": "Preise",
+    "royaltyCalculator": "Tantiemenrechner",
+    "fields": {
+      "currency": "Währung",
+      "listPrice": "Listenpreis",
+      "salePrice": "Aktionspreis",
+      "salePricePlaceholder": "Optional",
+      "printCost": "Druckkosten",
+      "deliveryCost": "Lieferkosten",
+      "royaltyRate": "Tantiemensatz",
+      "estimatedRoyalty": "Geschätzte Tantieme",
+      "netRevenue": "Nettoumsatz",
+      "pricePerPage": "Preis pro Seite"
+    },
+    "currencies": {
+      "usd": "USD",
+      "eur": "EUR",
+      "gbp": "GBP",
+      "cad": "CAD",
+      "aud": "AUD"
+    },
+    "competitorComparison": "Konkurrenzvergleich",
+    "competitorFields": {
+      "title": "Titel des Konkurrenten",
+      "price": "Preis",
+      "rating": "Bewertung",
+      "reviews": "Rezensionen",
+      "rank": "Rang"
+    },
+    "buttons": {
+      "calculate": "Tantieme berechnen",
+      "recalculate": "Neu berechnen",
+      "comparePrice": "Preise vergleichen",
+      "savePrice": "Preis speichern",
+      "resetPrice": "Zurücksetzen"
+    },
+    "sections": {
+      "basicInfo": "Grundinformationen",
+      "discoverability": "Auffindbarkeit",
+      "identifiers": "Kennungen",
+      "series": "Reihe",
+      "pricing": "Preise",
+      "additionalDetails": "Weitere Angaben"
+    },
+    "metadata": {
+      "titleLabel": "Titel",
+      "titleRequired": "Titel *",
+      "subtitle": "Untertitel",
+      "description": "Beschreibung",
+      "authors": "Autoren (kommagetrennt)",
+      "authorsPlaceholder": "Erika Mustermann, Max Mustermann",
+      "language": "Sprache",
+      "publisher": "Verlag",
+      "keywords": "Keywords (kommagetrennt, max. {max})",
+      "keywordsPlaceholder": "Thriller, Spannung, Krimi, Detektiv",
+      "categories": "Kategorien (kommagetrennt, max. {max})",
+      "categoriesPlaceholder": "Belletristik > Thriller, Belletristik > Krimi",
+      "seriesName": "Name der Reihe",
+      "bookNumber": "Bandnummer",
+      "pageCount": "Seitenzahl",
+      "ageRange": "Altersgruppe",
+      "ageRangePlaceholder": "z. B. 12-18"
+    },
+    "toast": {
+      "metadataSaved": "Metadaten erfolgreich gespeichert",
+      "metadataFailed": "Metadaten konnten nicht gespeichert werden",
+      "priceSaved": "Preis gespeichert",
+      "priceFailed": "Preis konnte nicht gespeichert werden"
+    },
+    "loading": "Metadaten werden geladen...",
+    "saving": "Wird gespeichert...",
+    "saveMetadata": "Metadaten speichern"
   },
   "export": {
     "breadcrumb": {
@@ -53,7 +321,8 @@
     "loading": "Bücher werden geladen...",
     "error": {
       "failedToLoad": "Fehler beim Laden der Bücher",
-      "unexpectedError": "Ein unerwarteter Fehler ist aufgetreten."
+      "unexpectedError": "Ein unerwarteter Fehler ist aufgetreten.",
+      "failedToLoadChapters": "Kapitel konnten nicht geladen werden"
     },
     "empty": {
       "noBooksTitle": "Keine Bücher gefunden",
@@ -83,6 +352,30 @@
     "title": "KDP-Validierung",
     "subtitle": "Vorabvalidierung für Amazon KDP Druck- und E-Book-Anforderungen",
     "selectBook": "Buch zur Validierung auswählen",
+    "preFlightTitle": "KDP-Vorabprüfung",
+    "preFlightDescription": "Prüfe dein Manuskript vor der Veröffentlichung anhand der KDP-Anforderungen",
+    "runValidation": "Prüfung starten",
+    "running": "Läuft...",
+    "overallStatus": "Gesamtstatus",
+    "lastChecked": "Zuletzt geprüft: {date}",
+    "readinessScore": "Bereitschaftswert",
+    "errors": "Fehler",
+    "warnings": "Warnungen",
+    "status": {
+      "passed": "Bestanden",
+      "failed": "Fehlgeschlagen",
+      "warnings": "Warnungen",
+      "pending": "Ausstehend"
+    },
+    "empty": {
+      "title": "Keine Prüfergebnisse",
+      "description": "Starte eine Prüfung, um zu sehen, ob dein Buch die KDP-Anforderungen erfüllt",
+      "action": "Erste Prüfung starten"
+    },
+    "loading": {
+      "title": "Prüfung läuft...",
+      "description": "Druckspezifikationen, E-Book-Format, Cover und Richtlinien werden geprüft"
+    },
     "toast": {
       "validationComplete": "Validierung abgeschlossen",
       "validationFailed": "Validierung fehlgeschlagen",

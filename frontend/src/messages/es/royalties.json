@@ -1,0 +1,62 @@
+{
+  "title": "Regalías",
+  "subtitle": "Importa los informes de regalías de los distribuidores y consulta los ingresos por libro y por plataforma.",
+  "import": {
+    "title": "Importar un informe de regalías",
+    "description": "Sube el informe CSV de Amazon KDP, IngramSpark o Draft2Digital. Importar de nuevo el mismo informe no cambia nada.",
+    "platformLabel": "Distribuidor",
+    "fileLabel": "Archivo CSV",
+    "submit": "Importar informe",
+    "importing": "Importando...",
+    "platforms": {
+      "auto": "Detectar a partir del archivo",
+      "kdp": "Amazon KDP",
+      "ingram_spark": "IngramSpark",
+      "draft2digital": "Draft2Digital"
+    },
+    "result": "Se leyeron {rows} filas: {created} nuevas, {updated} actualizadas, {unchanged} sin cambios, {skipped} omitidas.",
+    "skippedRows": "Filas que no se importaron",
+    "failed": "La importación falló: {message}",
+    "readFailed": "No se pudo leer el archivo."
+  },
+  "window": {
+    "start": "Desde",
+    "end": "Hasta",
+    "basis": "Las fechas son los periodos de venta que informaron los distribuidores."
+  },
+  "summary": {
+    "title": "Totales",
+    "byCurrency": "Los importes en monedas distintas se muestran por separado y nunca se suman.",
+    "monthly": "Por mes"
+  },
+  "platforms": {
+    "title": "Por plataforma",
+    "platform": "Plataforma",
+    "books": "Libros",
+    "records": "Registros"
+  },
+  "books": {
+    "title": "Por libro",
+    "book": "Libro",
+    "platforms": "Plataformas",
+    "unlinked": "No vinculado a un libro de tu catálogo"
+  },
+  "columns": {
+    "currency": "Moneda",
+    "net": "Regalías netas",
+    "gross": "Bruto",
+    "units": "Unidades netas",
+    "month": "Mes"
+  },
+  "platformNames": {
+    "kdp": "Amazon KDP",
+    "ingram_spark": "IngramSpark",
+    "draft2digital": "Draft2Digital"
+  },
+  "empty": {
+    "title": "Aún no hay datos de regalías",
+    "description": "Importa un informe de regalías arriba para ver tus ingresos por libro y por plataforma."
+  },
+  "loading": "Cargando regalías...",
+  "error": "No se pudieron cargar las regalías."
+}

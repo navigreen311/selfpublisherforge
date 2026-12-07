@@ -93,6 +93,7 @@ export function AccountCard({
               account.is_active ? "bg-green-500" : "bg-red-500"
             }`}
             title={account.is_active ? "Active" : "Inactive"}
+            role="img"
             aria-label={account.is_active ? "Active" : "Inactive"}
           />
           <span className="text-xs font-medium text-gray-500">

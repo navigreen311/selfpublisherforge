@@ -1,19 +1,23 @@
 {
-  "title": "Wissens-Tresor",
+  "title": "Titel",
+  "searchPlaceholder": "Durchsuche deinen Wissensspeicher...",
   "import": "Importieren",
   "importLabel": "Wissenseintrag aus URL oder Datei importieren",
   "newEntry": "Neuer Eintrag",
   "newEntryLabel": "Neuen Wissenseintrag erstellen",
+  "noEntries": "Noch keine Einträge",
+  "createFirst": "Lege deinen ersten Rechercheeintrag an oder importiere aus einer URL oder Datei.",
+  "importFiles": "Dateien importieren",
   "searchResults": "Suchergebnisse ({count})",
   "clearSearch": "Suche löschen",
   "clearSearchLabel": "Suchergebnisse löschen",
+  "basicSearchNotice": "Es werden einfache Suchergebnisse angezeigt: Die Volltextsuche ist vorübergehend nicht verfügbar, daher kann die Reihenfolge abweichen.",
   "viewEntry": "Eintrag anzeigen: {title}",
   "deleteEntry": "Eintrag löschen: {title}",
   "entries": "Einträge",
   "noEntriesTitle": "Noch keine Einträge",
   "noEntriesMessage": "Erstellen Sie Ihren ersten Recherche-Eintrag oder importieren Sie von einer URL oder Datei.",
   "newKnowledgeEntry": "Neuer Wissenseintrag",
-  "title": "Titel",
   "content": "Inhalt",
   "cancel": "Abbrechen",
   "cancelLabel": "Erstellung des Eintrags abbrechen",
@@ -26,6 +30,29 @@
   "deleteButton": "Löschen",
   "cancelButton": "Abbrechen",
   "relevance": "Relevanz: {score}",
+  "categories": {
+    "all": "Alle",
+    "notes": "Notizen",
+    "research": "Recherche",
+    "characters": "Figuren",
+    "worldBuilding": "Weltenbau",
+    "references": "Referenzen",
+    "outlines": "Gliederungen"
+  },
+  "editor": {
+    "title": "Titel",
+    "category": "Kategorie",
+    "tags": "Tags",
+    "linkedProject": "Verknüpftes Projekt",
+    "attachments": "Anhänge",
+    "addAttachment": "Anhang hinzufügen"
+  },
+  "importOptions": {
+    "uploadFiles": "Dateien hochladen",
+    "fromUrl": "Aus URL",
+    "pasteClipboard": "Aus der Zwischenablage einfügen",
+    "fromManuscript": "Aus Manuskript"
+  },
   "detail": {
     "invalidId": "Ungültige Eintrags-ID",
     "notFound": "Eintrag nicht gefunden",
@@ -42,6 +69,32 @@
     "suggestedTags": "Vorgeschlagene Tags",
     "metadata": "Metadaten",
     "deleteConfirmTitle": "Eintrag löschen",
-    "deleteConfirmMessage": "Sind Sie sicher, dass Sie diesen Eintrag löschen möchten? Diese Aktion kann nicht rückgängig gemacht werden."
-  }
+    "deleteConfirmMessage": "Sind Sie sicher, dass Sie diesen Eintrag löschen möchten? Diese Aktion kann nicht rückgängig gemacht werden.",
+    "editor": {
+      "save": "Speichern",
+      "saving": "Wird gespeichert...",
+      "saveSuccess": "Eintrag erfolgreich gespeichert",
+      "saveError": "Eintrag konnte nicht gespeichert werden",
+      "deleteSuccess": "Eintrag erfolgreich gelöscht",
+      "moreActions": "Weitere Aktionen",
+      "titleLabel": "Titel",
+      "titlePlaceholder": "Titel des Eintrags",
+      "titleRequired": "Der Titel ist erforderlich",
+      "categoryLabel": "Kategorie",
+      "categoryPlaceholder": "z. B. Recherche, Notizen, Referenz",
+      "linkedProjectLabel": "Verknüpftes Projekt",
+      "linkedProjectPlaceholder": "Projektname oder ID",
+      "tagsLabel": "Tags",
+      "tagPlaceholder": "Tag hinzufügen...",
+      "addTag": "Hinzufügen",
+      "contentLabel": "Inhalt",
+      "contentPlaceholder": "Schreibe hier den Inhalt des Eintrags...",
+      "attachments": "Anhänge",
+      "addAttachment": "Anhang hinzufügen",
+      "noAttachments": "Noch keine Anhänge",
+      "createdAt": "Erstellt",
+      "updatedAt": "Aktualisiert"
+    }
+  },
+  "titleLabel": "Titel"
 }

@@ -1,0 +1,55 @@
+{
+  "title": "Pseudonyme",
+  "subtitle": "Die Autorenidentitäten, unter denen deine Bücher erscheinen",
+  "new": "Neues Pseudonym",
+  "error": {
+    "title": "Pseudonyme konnten nicht geladen werden",
+    "fallback": "Etwas ist schiefgelaufen. Bitte erneut versuchen."
+  },
+  "empty": {
+    "title": "Noch keine Pseudonyme",
+    "description": "Lege eine Autorenidentität mit eigener Biografie, eigenem Foto und eigener Website an und weise sie dann Projekten zu.",
+    "action": "Pseudonym erstellen"
+  },
+  "card": {
+    "default": "Standard",
+    "photoAlt": "Foto von {name}",
+    "projects": "Projekte",
+    "books": "Bücher",
+    "revenue": "Umsatz",
+    "noRevenue": "Nichts erfasst"
+  },
+  "actions": {
+    "edit": "Bearbeiten",
+    "editNamed": "{name} bearbeiten",
+    "makeDefault": "Als Standard festlegen",
+    "unsetDefault": "Standard entfernen",
+    "delete": "Löschen",
+    "deleteNamed": "{name} löschen"
+  },
+  "revenueBasis": "So wird der Umsatz gezählt: {basis}",
+  "form": {
+    "createTitle": "Neues Pseudonym",
+    "editTitle": "Pseudonym bearbeiten",
+    "description": "Neue Projekte ohne Pseudonym erhalten das Standardpseudonym.",
+    "name": "Name",
+    "bio": "Biografie",
+    "photoUrl": "Foto-URL",
+    "website": "Website",
+    "isDefault": "Als Standard für neue Projekte verwenden",
+    "nameRequired": "Der Name ist erforderlich.",
+    "cancel": "Abbrechen",
+    "save": "Speichern"
+  },
+  "delete": {
+    "title": "{name} löschen?",
+    "description": "Das Pseudonym wird entfernt. Die Projekte behalten ihren Inhalt.",
+    "inUse": "{count} Projekt(e) verwenden dieses Pseudonym. Verschiebe sie zu einem anderen Pseudonym oder lass sie ohne.",
+    "reassignLabel": "Projekte verschieben zu",
+    "reassignPlaceholder": "Pseudonym auswählen…",
+    "reassign": "Verschieben und löschen",
+    "unassign": "Zuordnung aufheben und löschen",
+    "confirm": "Löschen",
+    "cancel": "Abbrechen"
+  }
+}

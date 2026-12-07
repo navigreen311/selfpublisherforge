@@ -483,6 +483,41 @@ Until a package creates its page, the link 404s.
 
 Pages live under `frontend/src/app/(dashboard)/<path>/page.tsx`.
 
+### Platform sprint merge log
+
+One coordinator merged one PR at a time (`--match-head-commit`), each brought up to date with main and green on every check first. Coverage is the Backend Tests CI total for the merged head ("—" = not captured).
+
+| Order | PR | Package | Merge commit | Backend coverage (CI) | Notes |
+|---|---|---|---|---|---|
+| 1 | #37 | P-00 platform backbone | `da8ab1f` | 69.49% | tenant guard (D-6), append-only audit log, event outbox, safe fetch; slot 033 |
+| 2 | #40 | coord: i18n namespaces | `6ad3ec5` | — | 14 en namespaces registered; gate 65 → 69 |
+| 3 | #43 | P-01 auth, API keys, WS auth | `2a2a97e` | 69.79% | CodeQL #19–#21 dismissed (verified false positives) |
+| 4 | #41 | P-04 orgs & team | `6d6b9ac` | — | handed back once: 3 tests retargeted to /api/v1/team after P-01 |
+| 5 | #44 | P-02 agents on the real executor | `ffc81f8` | — |  |
+| 6 | #46 | P-03 exports, honest sync, KDP pre-flight | `2fdfea7` | — |  |
+| 7 | #42 | P-05 royalties, tax, forecast | `687583c` | — | idempotent royalty import |
+| 8 | #39 | P-06 signed webhooks | `89d591c` | 71.92% |  |
+| 9 | #45 | P-07 review widget, review intelligence | `0a17984` | — |  |
+| 10 | #38 | P-20 infra provisioning | `63110a6` | — | squash-merged (script merge call raced; manual) |
+| 11 | #48 | P-08 notification preferences (D-8) | `bda929a` | 72.54% |  |
+| 12 | #47 | P-10 series analytics | `b92247a` | 72.69% |  |
+| 13 | #49 | P-12 privacy export & erasure | `54a39ac` | 72.89% | coordinator fix: 5 new users FKs (P-04/P-06/P-10) classified; erasure test expects P-01's auth.login_failed. Two CI runs cancelled by the coordinator's cancel script (empty-branch bug), fixed |
+| 14 | #50 | P-14 cover design | `0561f18` | 73.35% | replaced vote/[token] page that shipped hard-coded admin credentials |
+| 15 | #51 | P-15 knowledge vault | `916941d` | 73.57% |  |
+| 16 | #52 | P-09 pen names, bulk ops | `3ff6750` | 73.86% |  |
+| 17 | #53 | P-11 proof orders | `6a8a005` | 74.16% |  |
+| 18 | #54 | P-13 specialty books | `b24855e` | — | coordinator fix: TS type in a test; Integration Tests timeout 30 → 45 (suite at 92% at 29 min, no hang) |
+| 19 | #55 | P-16 audiobook & dictation | `4a9219f` | 75.51% |  |
+| 20 | #56 | P-21 LLM callers via the factory | `2625470` | 75.71% | coordinator fix: fixtures patched a stale settings object after another test cleared the cache |
+| 21 | #57 | P-22 favorites, preferences, integrations | `f292ac3` | 75.90% | coordinator fix: 3 users FKs classified for erasure; CodeQL #2 dismissed (HMAC request signing) |
+| 22 | #58 | P-18 competitors, marketing ARC | `b63fdd0` | 76.16% |  |
+| 23 | #59 | P-19 tier gating, Stripe idempotency, admin | `e607554` | 76.46% | coordinator fix: billing notifications built with CreateNotification (ad-hoc objects broke on P-08's event_type) |
+| 24 | #60 | P-17 market data honesty | `58fd6fd` | 77.08% | coordinator fix: not_connected treated as no market source (P-17 × P-18); ruff format |
+| 25 | #61 | P-23 Celery reliability | `a996fe9` | 77.39% | critical path, 1 failure: registry test saw another test's probe task; fixed |
+| 26 | #62 | P-24B frontend finisher | `99559c3` | 77.39% | es/de parity, axe a11y, real E2E smoke specs, contract check 10 → 0 findings, jest floor 30/23/26/31 |
+
+Still to merge: P-24A (backend finisher: end-to-end proof, contract check enforcing, coverage gate to the measured floor).
+
 ---
 
 ## Status
@@ -492,8 +527,9 @@ Pages live under `frontend/src/app/(dashboard)/<path>/page.tsx`.
 | P-00 Phase A+B | merged, PR #28 | — | `ai-feature/p00-green-ci` |
 | FX-01 … FX-07 | merged, PRs #29–#35 | — | `ai-feature/fx-0N-*` |
 | P-18 … P-26 (April specs) | superseded by the platform sprint packages | — | — |
-| Platform sprint P-00 | PR open | — | `ai-feature/p-00-platform-backbone` |
-| Platform sprint P-01 … P-24 | waiting for P-00 | — | `ai-feature/p-NN-*` |
+| Platform sprint P-00 … P-23 | merged, PRs #37–#61 (see the merge log) | — | `ai-feature/p-NN-*` |
+| Platform sprint P-24B | merged, PR #62 | — | `ai-feature/p-24b-finisher-frontend` |
+| Platform sprint P-24A | in progress | — | `ai-feature/p-24a-finisher-backend` |
 
 ### Coverage gate — ratchet (decided 2026-12-02)
 

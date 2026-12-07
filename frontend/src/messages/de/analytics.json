@@ -125,6 +125,11 @@
     "chartFilterEnd": " bis {date}",
     "chartDataPoints": "Zeigt {count} Datenpunkte an.",
     "chartNoData": "Keine Datenpunkte verfügbar.",
-    "revenueByBook": "Umsatz nach Buch"
+    "revenueByBook": "Umsatz nach Buch",
+    "summary": "Zusammenfassende Umsatzstatistiken",
+    "filterStartDate": "Nach Startdatum filtern",
+    "filterEndDate": "Nach Enddatum filtern",
+    "filterPlatform": "Nach Veröffentlichungsplattform filtern",
+    "filterAggregation": "Aggregationszeitraum der Daten auswählen"
   }
 }
