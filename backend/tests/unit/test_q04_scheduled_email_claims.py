@@ -163,7 +163,8 @@ def test_claim_keys_hold_no_email_address(world, redis):
     _run(world)
     keys = [k.decode() for k in redis.keys("*")]
     assert len(keys) == 3
-    assert not any("@" in k or "example.com" in k for k in keys)
+    assert not any("@" in k for k in keys)
+    assert not any(r.strip().lower() in k.lower() for r in RECIPIENTS for k in keys)
     # Case and whitespace do not make a recipient "new".
     assert marketing.recipient_claim_key("s", "e", " Ada@Example.com ") == marketing.recipient_claim_key(
         "s", "e", "ada@example.com"
