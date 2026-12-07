@@ -28,6 +28,12 @@ from app.modules.agent_system.models import (
 )
 from tests.conftest import TestingSessionLocal
 from tests.conftest import engine as test_engine
+from tests.tenant_helpers import as_tenant_user
+
+# Q-01: these tables are tenant tables now; the module calls services and
+# reads rows directly with explicit org ids, outside any request.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
 
 TestSessionLocal = TestingSessionLocal
 
@@ -81,7 +87,7 @@ async def client(db: AsyncSession, admin_user: dict) -> AsyncClient:
         return admin_user
 
     app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_current_user] = override_get_current_user
+    app.dependency_overrides[get_current_user] = as_tenant_user(override_get_current_user)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -100,7 +106,7 @@ async def viewer_client(db: AsyncSession, viewer_user: dict) -> AsyncClient:
         return viewer_user
 
     app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_current_user] = override_get_current_user
+    app.dependency_overrides[get_current_user] = as_tenant_user(override_get_current_user)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

@@ -31,7 +31,7 @@ from app.core.audit import record_audit
 from app.core.exceptions import AppException
 from app.core.security import hash_password, verify_password
 from app.core.tenant import tenant_bypass, tenant_context
-from app.database import TenantModel
+from app.database import TenantScoped
 from app.models.organization import Invitation
 from app.models.platform import PlatformAuditLog
 from app.models.user import User, UserRole
@@ -486,7 +486,7 @@ async def due_erasure_ids(db: AsyncSession, *, now: datetime | None = None) -> l
 async def _apply_entry(db: AsyncSession, entry: InventoryEntry, user: User, now: datetime) -> int:
     model = entry.model
     where = [getattr(model, entry.user_column) == user.id]
-    if isinstance(model, type) and issubclass(model, TenantModel):
+    if isinstance(model, type) and issubclass(model, TenantScoped):
         where.append(model.org_id == user.org_id)
 
     if entry.on_erasure == "delete":
@@ -571,11 +571,14 @@ async def execute_erasure(
             counts[entry.key] = await _apply_entry(db, entry, user, now)
 
         original_email = await _pseudonymise_user(db, user, now)
-        removed = await db.execute(
-            delete(Invitation)
-            .where(func.lower(Invitation.email) == original_email.lower())
-            .execution_options(synchronize_session=False)
-        )
+        # Invitations addressed to this person may come from any org, and
+        # ``invitations`` is a tenant table (Q-01): cross orgs explicitly.
+        with tenant_bypass("privacy erase: invitations addressed to the erased e-mail, in any org"):
+            removed = await db.execute(
+                delete(Invitation)
+                .where(func.lower(Invitation.email) == original_email.lower())
+                .execution_options(synchronize_session=False)
+            )
         counts["invitations_received"] = int(getattr(removed, "rowcount", 0) or 0)
 
         # Stored export bundles are personal data too.

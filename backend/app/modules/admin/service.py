@@ -224,22 +224,24 @@ async def get_platform_stats(db: AsyncSession) -> PlatformStatsResponse:
     books = await db.scalar(select(func.count()).select_from(Book)) or 0
 
     since = _month_start()
-    ai_tasks_month = (
-        await db.scalar(
-            select(func.count())
-            .select_from(AgentTask)
-            .where(AgentTask.created_at >= since, AgentTask.tokens_used > 0, AgentTask.deleted_at.is_(None))
-        )
-        or 0
-    )
-    tokens_month = (
-        await db.scalar(
-            select(func.coalesce(func.sum(AgentTask.tokens_used), 0)).where(
-                AgentTask.created_at >= since, AgentTask.deleted_at.is_(None)
+    # agent_tasks is a tenant table (Q-01); these are platform-wide totals.
+    with tenant_bypass("platform admin: platform-wide agent task totals"):
+        ai_tasks_month = (
+            await db.scalar(
+                select(func.count())
+                .select_from(AgentTask)
+                .where(AgentTask.created_at >= since, AgentTask.tokens_used > 0, AgentTask.deleted_at.is_(None))
             )
+            or 0
         )
-        or 0
-    )
+        tokens_month = (
+            await db.scalar(
+                select(func.coalesce(func.sum(AgentTask.tokens_used), 0)).where(
+                    AgentTask.created_at >= since, AgentTask.deleted_at.is_(None)
+                )
+            )
+            or 0
+        )
 
     tier_rows = (
         await db.execute(
@@ -678,15 +680,17 @@ async def _usage(db: AsyncSession, org_id: UUID, tier: PlanTier) -> dict[str, An
 
 async def list_org_invoices(db: AsyncSession, org_id: UUID, limit: int = 24) -> list[dict[str, Any]]:
     """Invoices recorded for the org in the ``invoices`` table, newest first."""
-    rows = (
-        (
-            await db.execute(
-                select(Invoice).where(Invoice.org_id == org_id).order_by(Invoice.created_at.desc()).limit(limit)
+    # invoices is a tenant table (Q-01); a platform admin reads another org's.
+    with tenant_context(org_id):
+        rows = (
+            (
+                await db.execute(
+                    select(Invoice).where(Invoice.org_id == org_id).order_by(Invoice.created_at.desc()).limit(limit)
+                )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
     return [
         {
             "id": str(inv.id),

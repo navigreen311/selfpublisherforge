@@ -47,6 +47,11 @@ from app.modules.agent_system.service import create_task, create_workflow
 from app.modules.agent_system.workflow_engine import WorkflowEngine
 from tests.conftest import TestingSessionLocal
 
+# Q-01: these tables are tenant tables now; the module calls services and
+# reads rows directly with explicit org ids, outside any request.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
+
 OTHER_ORG = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 _CALL_LLM = "app.modules.agent_system.executor._call_llm"
 _LONG_TEXT = (

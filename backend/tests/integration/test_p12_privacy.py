@@ -21,6 +21,7 @@ from sqlalchemy import select
 
 from app.core.audit import record_audit, verify_chain
 from app.core.security import create_access_token, hash_password
+from app.core.tenant import tenant_bypass
 from app.models.content import Chapter, ChapterVersion, ContentType, Manuscript
 from app.models.platform import PlatformAuditLog
 from app.models.project import Book, Project
@@ -485,10 +486,11 @@ async def test_erasure_pseudonymises_me_preserves_audit_and_spares_everyone_else
     assert sessions and all(
         s.revoked_at is not None and s.ip_address is None and s.user_agent is None for s in sessions
     )
-    keys = (await db_session.execute(select(ApiKey).where(ApiKey.created_by == me.id))).scalars().all()
-    assert keys and not any(k.is_active for k in keys)
-    assert (await db_session.execute(select(OAuthAccount).where(OAuthAccount.user_id == me.id))).first() is None
-    assert (await db_session.execute(select(Notification).where(Notification.user_id == me.id))).first() is None
+    with tenant_bypass("test: read rows after erasure (api_keys, notifications are tenant tables, Q-01)"):
+        keys = (await db_session.execute(select(ApiKey).where(ApiKey.created_by == me.id))).scalars().all()
+        assert keys and not any(k.is_active for k in keys)
+        assert (await db_session.execute(select(OAuthAccount).where(OAuthAccount.user_id == me.id))).first() is None
+        assert (await db_session.execute(select(Notification).where(Notification.user_id == me.id))).first() is None
 
     # Org-owned content stays, without my name on it.
     cv = (await db_session.execute(select(ChapterVersion).where(ChapterVersion.id == my_cv))).scalar_one()
@@ -517,11 +519,14 @@ async def test_erasure_pseudonymises_me_preserves_audit_and_spares_everyone_else
         row = (await db_session.execute(select(User).where(User.id == person.id))).scalar_one()
         assert row.email == email and row.is_active and row.name == "Ada Lovelace"
         assert (await client.get("/api/v1/privacy/requests", headers=person.headers)).status_code == 200
-        notes = (
-            (await db_session.execute(select(Notification).where(Notification.user_id == person.id))).scalars().all()
-        )
+        with tenant_bypass("test: read rows after erasure (api_keys, notifications are tenant tables, Q-01)"):
+            notes = (
+                (await db_session.execute(select(Notification).where(Notification.user_id == person.id)))
+                .scalars()
+                .all()
+            )
+            keys = (await db_session.execute(select(ApiKey).where(ApiKey.created_by == person.id))).scalars().all()
         assert len(notes) == 1
-        keys = (await db_session.execute(select(ApiKey).where(ApiKey.created_by == person.id))).scalars().all()
         assert keys and all(k.is_active for k in keys)
     cv = (await db_session.execute(select(ChapterVersion).where(ChapterVersion.id == col_cv))).scalar_one()
     assert cv.created_by == colleague.id

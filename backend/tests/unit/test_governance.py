@@ -30,6 +30,11 @@ from app.modules.agent_system.models import (
     WorkflowStatus,
 )
 
+# Q-01: these tables are tenant tables now; the module calls services and
+# reads rows directly with explicit org ids, outside any request.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
+
 # ---------------------------------------------------------------------------
 # Permission checks
 # ---------------------------------------------------------------------------

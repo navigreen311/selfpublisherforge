@@ -40,6 +40,12 @@ from app.modules.llm_orchestration.router_config import ProviderName
 from app.tasks import agent_system as agent_tasks
 from tests.conftest import TestingSessionLocal
 from tests.conftest import engine as test_engine
+from tests.tenant_helpers import as_tenant_user
+
+# Q-01: these tables are tenant tables now; the module calls services and
+# reads rows directly with explicit org ids, outside any request.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
 
 ORG = uuid.UUID("00000000-0000-0000-0000-00000000f401")
 OTHER_ORG = uuid.UUID("00000000-0000-0000-0000-00000000f402")
@@ -130,7 +136,9 @@ def test_no_agent_route_repeats_the_prefix(openapi_paths: dict):
 @pytest.mark.parametrize(("method", "url"), OLD_DOUBLE_PREFIX)
 async def test_old_double_prefix_path_404s_over_http(method: str, url: str):
     app = create_app()
-    app.dependency_overrides[get_current_user] = lambda: {"user_id": USER, "org_id": ORG, "role": "admin"}
+    app.dependency_overrides[get_current_user] = as_tenant_user(
+        lambda: {"user_id": USER, "org_id": ORG, "role": "admin"}
+    )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         resp = await c.request(method, url, json={})
     assert resp.status_code in (404, 405), resp.text
@@ -202,7 +210,9 @@ def _client_factory(db: AsyncSession):
             yield db
 
         app.dependency_overrides[get_db] = override_get_db
-        app.dependency_overrides[get_current_user] = lambda: {"user_id": USER, "org_id": org_id, "role": role}
+        app.dependency_overrides[get_current_user] = as_tenant_user(
+            lambda: {"user_id": USER, "org_id": org_id, "role": role}
+        )
         return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
     return make
