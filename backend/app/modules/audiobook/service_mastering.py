@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from uuid import UUID
@@ -201,16 +202,16 @@ async def get_mastering_status(
 
 
 def _local_audio_path(audio_url: str):
-    """Map a stored chapter audio URL to the local file the worker wrote.
+    """Return a local file holding a chapter's stored audio.
 
-    Workers store ``s3://<local path>`` until real storage is wired (see
-    tasks/audiobook_tasks.py), so stripping the scheme gives the file the
-    worker produced. A plain path is used as is.
+    A storage key (``audiobooks/...``) is read from the platform storage into a
+    temporary file. A pre-storage ``s3://<local path>`` row is used in place
+    when that file exists on this machine, and otherwise raises a clear
+    ``LegacyAudioUnavailableError`` (see ``audiobook/storage.py``).
     """
-    from pathlib import Path
+    from app.modules.audiobook.storage import fetch_to_local
 
-    prefix = "s3://"
-    return Path(audio_url[len(prefix) :] if audio_url.startswith(prefix) else audio_url)
+    return fetch_to_local(audio_url)
 
 
 def _check_issue(check: dict) -> str:
@@ -236,22 +237,31 @@ def _measure_chapter(ch) -> dict:
             "issues": ["No audio file available for validation."],
         }
 
+    from app.modules.audiobook.storage import LegacyAudioUnavailableError, is_storage_key
+
+    audio_path = None
     try:
         from app.services.voiceforge.audio_processor import AudioProcessor
 
         audio_path = _local_audio_path(ch.audio_url)
-        if not audio_path.is_file():
-            raise FileNotFoundError(str(audio_path))
         acx_result = AudioProcessor().validate_acx(audio_path)
     except Exception as exc:  # any read/decode failure means "not measured"
         logger.warning("ACX validation could not read audio for chapter %s: %s", ch.id, exc)
+        reason = (
+            str(exc)
+            if isinstance(exc, LegacyAudioUnavailableError)
+            else "the chapter's audio file could not be read, so it was not measured."
+        )
         return {
             **base,
             "passed": False,
             "validated": False,
             "status": "not_validated",
-            "issues": ["Not validated: the chapter's audio file could not be read, so it was not measured."],
+            "issues": [f"Not validated: {reason}"],
         }
+    finally:
+        if audio_path is not None and is_storage_key(ch.audio_url):
+            audio_path.unlink(missing_ok=True)  # the temporary copy read from storage
 
     checks = getattr(acx_result, "checks", None) or []
     issues = [_check_issue(c) for c in checks if not c.get("passed", False)]
@@ -306,7 +316,8 @@ async def validate_acx(
             message="Project has no chapters to validate.",
         )
 
-    chapter_results = [_measure_chapter(ch) for ch in chapters]
+    # Reading stored audio is blocking I/O (storage + decode): keep it off the loop.
+    chapter_results = [await asyncio.to_thread(_measure_chapter, ch) for ch in chapters]
 
     total_count = len(chapter_results)
     passed_count = sum(1 for r in chapter_results if r["passed"])

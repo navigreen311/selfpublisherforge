@@ -19,10 +19,15 @@ Time limit strategy
 """
 
 import asyncio
+import concurrent.futures
+import contextvars
 import json
 import logging
+import shutil
+import tempfile
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import or_, select
@@ -36,6 +41,7 @@ from app.models.audiobook import (
     AudiobookProject,
     AudiobookVoice,
 )
+from app.modules.audiobook import storage as ab_storage
 from app.services.voiceforge.audio_processor import AudioProcessor
 from app.services.voiceforge.tts_engine import TTSEngine
 from app.tasks import celery_app
@@ -156,6 +162,8 @@ async def _load_voice(db, voice_id, org_id):
 @celery_app.task(
     name="app.tasks.audiobook_tasks.generate_chapter_audio",
     base=OrgScopedTask,
+    # A storage outage while uploading the chapter is worth retrying.
+    transient_errors=("app.modules.publishing_ops.storage.ExportStorageError",),
     bind=True,
     max_retries=3,
     soft_time_limit=600,
@@ -168,7 +176,7 @@ def generate_chapter_audio(self, job_id: str, chapter_id: str, org_id: str | Non
     1. Load chapter text from DB
     2. Generate TTS via provider (Coqui XTTS, ElevenLabs, etc.)
     3. Post-process audio (normalize, noise gate, room tone, format convert)
-    4. Upload to S3 (placeholder — wired via storage service)
+    4. Upload through the platform storage service (chapter.audio_url = storage key)
     5. Generate waveform peaks for UI visualisation
     6. Update DB records (chapter + job)
     7. Emit completion event
@@ -285,8 +293,14 @@ async def _generate_chapter_in_org(task, job_id: str, chapter_id: str, org_id: s
                     "eta_seconds": 15,
                 },
             )
-            # TODO: Upload via StorageService once wired (VF06)
-            audio_url = f"s3://{processed.audio_path}"  # placeholder
+            audio_format = (project.output_format or "mp3").lower()
+            audio_url = ab_storage.chapter_audio_key(org_id, project.id, chapter.id, audio_format)
+            await asyncio.to_thread(
+                ab_storage.store_file,
+                audio_url,
+                Path(processed.audio_path),
+                ab_storage.content_type_for(audio_format),
+            )
 
             # ------------------------------------------------------------------
             # Step 6: Generate waveform data for UI
@@ -473,6 +487,229 @@ async def _generate_all_in_org(project_id: str, parallel: bool, org_id: str):
             await db.rollback()
             logger.error("Batch chapter queuing failed for project %s: %s", project_id, e)
             raise
+
+
+# ---------------------------------------------------------------------------
+# Task: Export an audiobook (assemble chapter audio -> one file in storage)
+# ---------------------------------------------------------------------------
+# Container/codec settings handed to pydub (ffmpeg) per ExportFormat. WAV is
+# written natively; MP3, M4B (AAC in an MPEG-4 "ipod" container) and FLAC need
+# ffmpeg on the worker, and a missing encoder fails the export with a message.
+_EXPORT_ENCODINGS: dict[str, dict] = {
+    "mp3": {"format": "mp3", "bitrate": "192k"},
+    "m4b": {"format": "ipod", "codec": "aac", "bitrate": "128k", "parameters": ["-brand", "M4B "]},
+    "flac": {"format": "flac"},
+    "wav": {"format": "wav"},
+}
+
+
+class ExportInputError(RuntimeError):
+    """The export cannot be assembled from what the project has (permanent)."""
+
+
+def _run_in_fresh_loop(coro):
+    """Run *coro* on a fresh event loop, also when called from inside one.
+
+    In a worker there is no running loop. Under an eager Celery inside an
+    async caller (the API route in tests) there is, so the coroutine runs on a
+    helper thread with a copy of this context (the task's tenant scope).
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return _run_async(coro)
+    ctx = contextvars.copy_context()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(ctx.run, _run_async, coro).result()
+
+
+def _assemble_export(audio_urls: list[str], fmt: str) -> bytes:
+    """Concatenate the chapters' stored audio, in order, into one *fmt* file."""
+    from pydub import AudioSegment
+
+    encoding = _EXPORT_ENCODINGS.get(fmt)
+    if encoding is None:
+        raise ExportInputError(f"Unsupported export format: {fmt}")
+    workdir = Path(tempfile.mkdtemp(prefix="ab_export_"))
+    try:
+        combined = AudioSegment.empty()
+        for value in audio_urls:
+            combined += AudioSegment.from_file(str(ab_storage.fetch_to_local(value, temp_dir=workdir)))
+        if len(combined) == 0:
+            raise ExportInputError("The chapter audio is empty; there is nothing to export.")
+        out = workdir / f"export.{fmt}"
+        combined.export(str(out), **encoding)
+        data = out.read_bytes()
+        if not data:
+            raise ExportInputError(f"The {fmt.upper()} encoder produced an empty file.")
+        return data
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+async def _load_export(db, export_id, org_id):
+    """Return (export, audiobook) only if the export's audiobook belongs to ``org_id``."""
+    from app.modules.audiobook.models import Audiobook, AudiobookExport
+
+    export_uuid, org_uuid = _as_uuid(export_id), _as_uuid(org_id)
+    if export_uuid is None or org_uuid is None:
+        return None
+    row = (
+        await db.execute(
+            select(AudiobookExport, Audiobook)
+            .join(Audiobook, Audiobook.id == AudiobookExport.audiobook_id)
+            .where(
+                AudiobookExport.id == export_uuid,
+                AudiobookExport.deleted_at.is_(None),
+                Audiobook.org_id == org_uuid,
+            )
+        )
+    ).first()
+    return None if row is None else (row[0], row[1])
+
+
+async def _export_chapter_audio(db, project) -> list[str]:
+    """The storage locations of every chapter, in order; refuse an incomplete book."""
+    chapters = (
+        (
+            await db.execute(
+                select(AudiobookChapter)
+                .where(
+                    AudiobookChapter.audiobook_project_id == project.id,
+                    AudiobookChapter.deleted_at.is_(None),
+                )
+                .order_by(AudiobookChapter.chapter_number)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not chapters:
+        raise ExportInputError("The audiobook has no chapters to export.")
+    missing = [ch.chapter_number for ch in chapters if ch.status != "approved" or not ch.audio_url]
+    if missing:
+        listed = ", ".join(str(n) for n in missing)
+        raise ExportInputError(f"Every chapter needs approved audio before export; not ready: chapter(s) {listed}.")
+    return [ch.audio_url for ch in chapters]
+
+
+@celery_app.task(
+    name="app.tasks.audiobook_tasks.export_audiobook",
+    base=OrgScopedTask,
+    # Storage outages ("bucket unreachable") are worth retrying.
+    transient_errors=("app.modules.publishing_ops.storage.ExportStorageError",),
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    acks_late=True,
+    soft_time_limit=1800,
+    time_limit=3600,
+)
+def export_audiobook(self, export_id: str, org_id: str | None = None) -> dict:
+    """Assemble an AudiobookExport and store it. Safe to redeliver.
+
+    QUEUED -> PROCESSING -> COMPLETED (``file_url`` = storage key,
+    ``file_size_bytes``, ``celery_task_id``) or FAILED with ``error_message``.
+    A completed export is never rebuilt or uploaded again; the storage key is
+    deterministic per export, so a retry after a lost commit overwrites the
+    same object.
+    """
+    from app.modules.publishing_ops.storage import ExportStorageError
+
+    if not org_id:
+        logger.error("export_audiobook refused: no org_id (export=%s)", export_id)
+        return {"export_id": export_id, "status": "refused"}
+    retries_left = (self.request.retries or 0) < (self.max_retries or 0)
+    try:
+        result: dict = _run_in_fresh_loop(_export_async(export_id, org_id, self.request.id, retries_left))
+        return result
+    except ExportStorageError as exc:
+        raise self.retry(exc=exc) from exc
+    except SoftTimeLimitExceeded:
+        logger.warning("export_audiobook hit the soft time limit (export=%s)", export_id)
+        _run_in_fresh_loop(_mark_export_failed(export_id, org_id, "The export took too long and was stopped."))
+        raise
+
+
+async def _export_async(export_id: str, org_id: str, task_id: str | None, retries_left: bool) -> dict:
+    with tenant_context(org_id):
+        return await _export_in_org(export_id, org_id, task_id, retries_left)
+
+
+async def _export_in_org(export_id: str, org_id: str, task_id: str | None, retries_left: bool) -> dict:
+    from app.modules.audiobook.models import ExportStatus
+    from app.modules.publishing_ops.storage import ExportStorageError
+
+    async with async_session() as db:
+        loaded = await _load_export(db, export_id, org_id)
+        if loaded is None:
+            logger.warning("export_audiobook: export %s not found in org %s; nothing to do", export_id, org_id)
+            return {"export_id": export_id, "status": "not_found"}
+        export, audiobook = loaded
+
+        if export.status == ExportStatus.COMPLETED and export.file_url:
+            # Already built and stored (a redelivery or a repeat enqueue).
+            return {"export_id": export_id, "status": "completed", "file_url": export.file_url, "skipped": True}
+
+        export.status = ExportStatus.PROCESSING
+        export.celery_task_id = task_id or export.celery_task_id
+        export.error_message = None
+        await db.commit()
+
+        fmt = export.format.value
+        try:
+            # The export-side Audiobook row shares its id with the AudiobookProject
+            # it was started for (see service_export.resolve_audiobook_for_export).
+            project = await _load_project(db, audiobook.id, org_id)
+            if project is None:
+                raise ExportInputError("This export is not linked to an audiobook project with chapter audio.")
+            audio_urls = await _export_chapter_audio(db, project)
+            data = await asyncio.to_thread(_assemble_export, audio_urls, fmt)
+            key = ab_storage.export_key(org_id, project.id, export.id, fmt)
+            size = await asyncio.to_thread(ab_storage.store_bytes, key, data, ab_storage.content_type_for(fmt))
+        except SoftTimeLimitExceeded:
+            raise
+        except SQLAlchemyError:
+            await db.rollback()
+            raise
+        except ExportStorageError as exc:
+            if retries_left:
+                export.error_message = f"File storage was unavailable; retrying. ({exc})"
+                await db.commit()
+                raise
+            return await _fail_export(db, export, f"File storage was unavailable: {exc}")
+        except ab_storage.LegacyAudioUnavailableError as exc:
+            return await _fail_export(db, export, str(exc))
+        except ExportInputError as exc:
+            return await _fail_export(db, export, str(exc))
+        except Exception as exc:  # decode/encode failures, missing ffmpeg, unreadable audio
+            logger.warning("export_audiobook %s failed to assemble: %s", export_id, exc, exc_info=True)
+            return await _fail_export(db, export, f"Assembling the {fmt.upper()} file failed: {exc}")
+
+        export.status = ExportStatus.COMPLETED
+        export.file_url = key
+        export.file_size_bytes = size
+        export.error_message = None
+        await db.commit()
+        logger.info("Audiobook export %s stored at %s (%d bytes)", export_id, key, size)
+        return {"export_id": export_id, "status": "completed", "file_url": key, "file_size_bytes": size}
+
+
+async def _fail_export(db, export, message: str) -> dict:
+    from app.modules.audiobook.models import ExportStatus
+
+    export.status = ExportStatus.FAILED
+    export.error_message = message[:2000]
+    await db.commit()
+    return {"export_id": str(export.id), "status": "failed", "error": export.error_message}
+
+
+async def _mark_export_failed(export_id: str, org_id: str, message: str) -> None:
+    with tenant_context(org_id):
+        async with async_session() as db:
+            loaded = await _load_export(db, export_id, org_id)
+            if loaded is not None:
+                await _fail_export(db, loaded[0], message)
 
 
 # ─── Periodic Task Schedule ──────────────────────────────────────────────────

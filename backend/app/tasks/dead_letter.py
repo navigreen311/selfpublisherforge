@@ -9,6 +9,7 @@ in-memory stand-in under ``ENVIRONMENT=test``).
 
 from __future__ import annotations
 
+import builtins
 import json
 import logging
 import time
@@ -22,6 +23,7 @@ logger = logging.getLogger(__name__)
 # Redis key namespace
 DLQ_KEY = "spf:dead_letter_queue"
 DLQ_DETAIL_PREFIX = "spf:dlq:detail:"
+DLQ_RESOLVE_PREFIX = "spf:dlq:resolve:"
 
 
 @dataclass
@@ -40,6 +42,11 @@ class DeadLetter:
     org_id: str | None = None
     correlation_id: str | None = None
     status: str = "pending"  # pending | retried | discarded
+    # Set when a platform admin resolves the entry (Q-04): who, when, and for
+    # a replay the id of the new task message.
+    resolved_by: str | None = None
+    resolved_at: float | None = None
+    replay_task_id: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -99,6 +106,24 @@ class DeadLetterQueue:
             results.append(dl)
         return results
 
+    def page(
+        self, offset: int = 0, limit: int = 50, status: str | None = None
+    ) -> tuple[builtins.list[DeadLetter], int]:
+        """One page of dead letters, newest first, and the total that match.
+
+        Unlike :meth:`list`, the status filter is applied *before* paging, so
+        a page is always full while matching entries remain.
+        """
+        if status is None:
+            return self.list(offset=offset, limit=limit), self.count()
+        ids = self._redis.zrevrange(DLQ_KEY, 0, -1)  # type: ignore[arg-type]
+        matching: builtins.list[DeadLetter] = []
+        for dl_id in ids:  # type: ignore[union-attr]
+            dl = self.get(dl_id if isinstance(dl_id, str) else dl_id.decode())
+            if dl is not None and dl.status == status:
+                matching.append(dl)
+        return matching[offset : offset + limit], len(matching)
+
     def count(self) -> int:
         """Return total number of dead letters."""
         result = self._redis.zcard(DLQ_KEY)  # type: ignore[assignment]
@@ -114,6 +139,37 @@ class DeadLetterQueue:
     def mark_discarded(self, dl_id: str) -> bool:
         """Mark a dead letter as discarded.  Returns ``True`` on success."""
         return self._update_status(dl_id, "discarded")
+
+    def claim_resolution(self, dl_id: str, ttl_seconds: int = 300) -> bool:
+        """Take the exclusive right to resolve (replay or discard) one entry.
+
+        ``SET NX``: of two admins pressing "replay" at once, one wins and the
+        other is refused, so a task is never re-enqueued twice from one entry.
+        """
+        return bool(self._redis.set(f"{DLQ_RESOLVE_PREFIX}{dl_id}", b"1", nx=True, ex=ttl_seconds))
+
+    def release_resolution(self, dl_id: str) -> None:
+        """Give the claim back (the resolution failed and may be tried again)."""
+        self._redis.delete(f"{DLQ_RESOLVE_PREFIX}{dl_id}")
+
+    def resolve(
+        self,
+        dl_id: str,
+        *,
+        status: str,
+        resolved_by: str | None,
+        replay_task_id: str | None = None,
+    ) -> DeadLetter | None:
+        """Record how an entry was resolved (``retried`` or ``discarded``)."""
+        dl = self.get(dl_id)
+        if dl is None:
+            return None
+        dl.status = status
+        dl.resolved_by = resolved_by
+        dl.resolved_at = time.time()
+        dl.replay_task_id = replay_task_id
+        self._redis.set(f"{DLQ_DETAIL_PREFIX}{dl_id}", json.dumps(dl.to_dict()))
+        return dl
 
     def remove(self, dl_id: str) -> bool:
         """Permanently remove a dead letter from the queue."""

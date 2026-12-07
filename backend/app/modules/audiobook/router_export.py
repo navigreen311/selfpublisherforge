@@ -30,8 +30,9 @@ router = APIRouter()
     summary="Start audiobook export",
     description=(
         "Start an audiobook export in the specified format and platform. "
-        "Returns immediately with a job ID (HTTP 202). Poll the export "
-        "status endpoint to track progress."
+        "A worker assembles the approved chapter audio into one file and "
+        "stores it. Returns immediately with the job (HTTP 202); poll the "
+        "export status endpoint until it is completed or failed."
     ),
 )
 async def export_audiobook(
@@ -40,10 +41,11 @@ async def export_audiobook(
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    audiobook = await service_export._get_audiobook_for_org(
+    org_id = current_user["org_id"]
+    audiobook = await service_export.resolve_audiobook_for_export(
         db,
         project_id=project_id,
-        org_id=current_user["org_id"],
+        org_id=org_id,
     )
     if not audiobook:
         raise HTTPException(
@@ -51,12 +53,13 @@ async def export_audiobook(
             detail="Audiobook not found for this project.",
         )
 
-    return await service_export.create_export(
+    export = await service_export.create_export(
         db,
         audiobook_id=audiobook.id,
         format_=body.format,
         platform=body.platform,
     )
+    return await service_export.enqueue_export(db, export, org_id)
 
 
 @router.get(
@@ -167,4 +170,7 @@ async def download_export(
             detail="Export file not available.",
         )
 
-    return await service_export.generate_download_url(export)
+    try:
+        return await service_export.generate_download_url(export)
+    except service_export.ExportDownloadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
