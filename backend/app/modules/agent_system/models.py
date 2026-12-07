@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.config import get_settings
-from app.database import Base, TenantModel
+from app.database import Base, TenantModel, TenantScoped
 
 
 def default_llm_model() -> str:
@@ -117,7 +117,7 @@ class AuditAction(str, enum.Enum):
 # ---------------------------------------------------------------------------
 
 
-class Agent(Base):
+class Agent(TenantModel):
     """Agent type definition and configuration for an organization."""
 
     __tablename__ = "agents"
@@ -187,7 +187,7 @@ class Agent(Base):
     )
 
 
-class AgentTask(Base):
+class AgentTask(TenantModel):
     """An individual task assigned to an agent."""
 
     __tablename__ = "agent_tasks"
@@ -279,7 +279,7 @@ class AgentTask(Base):
     )
 
 
-class AgentWorkflow(Base):
+class AgentWorkflow(TenantModel):
     """Multi-step workflow that orchestrates multiple agent tasks."""
 
     __tablename__ = "agent_workflows"
@@ -342,7 +342,7 @@ class AgentWorkflow(Base):
     )
 
 
-class AgentBudget(Base):
+class AgentBudget(TenantModel):
     """Budget tracking and limits for an agent within an organization."""
 
     __tablename__ = "agent_budgets"
@@ -408,7 +408,7 @@ class AgentBudget(Base):
     )
 
 
-class AuditTrail(Base):
+class AuditTrail(TenantModel):
     """Immutable audit log for every agent action."""
 
     __tablename__ = "audit_trail"
@@ -466,8 +466,11 @@ class AuditTrail(Base):
     )
 
 
-class AgentOrgControl(Base):
+class AgentOrgControl(TenantScoped, Base):
     """Per-organization kill switch for the agent system.
+
+    Tenant-scoped (Q-01) through the ``TenantScoped`` marker: ``org_id`` is
+    the primary key, so it cannot take ``TenantModel``'s ``id``.
 
     One row per organization, created the first time that organization hits
     the emergency stop. While ``emergency_stop_active`` is true, running work

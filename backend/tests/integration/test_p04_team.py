@@ -411,7 +411,9 @@ async def test_removed_member_loses_access_on_the_next_request(client, db_sessio
         )
     ).scalar_one()
     assert session_row.revoked_at is not None
-    assert (await db_session.execute(select(ApiKey.is_active).where(ApiKey.id == key_id))).scalar_one() is False
+    with tenant_bypass("test: read the removed member's key (api_keys is a tenant table, Q-01)"):
+        key_active = (await db_session.execute(select(ApiKey.is_active).where(ApiKey.id == key_id))).scalar_one()
+    assert key_active is False
 
     # They keep an account, in a workspace of their own, and are gone from the list.
     removed = await _user(db_session, writer.user.id)

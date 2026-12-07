@@ -1,6 +1,7 @@
 """Tenant isolation guard (decision D-6).
 
-Every ``TenantModel`` row belongs to one organization. Before this module,
+Every ``TenantScoped`` row (every ``TenantModel``, plus the few older
+tables that carry the marker directly) belongs to one organization. Before this module,
 isolation rested entirely on each query remembering ``.where(Model.org_id ==
 current_user["org_id"])`` -- about 470 call sites, and the audits kept finding
 the ones that forgot. This module adds a second, automatic layer underneath
@@ -15,7 +16,7 @@ How it works
 * A ``do_orm_execute`` listener on every ``Session`` (installed by
   ``app.database``) then:
 
-  - adds ``with_loader_criteria(TenantModel, org_id == <context>)`` to every
+  - adds ``with_loader_criteria(TenantScoped, org_id == <context>)`` to every
     ORM ``SELECT`` -- joins, aliases (``include_aliases=True``) and the lazy /
     eager relationship loads issued from those rows included;
   - refuses an ORM-enabled ``UPDATE`` or ``DELETE`` statement against a tenant
@@ -39,11 +40,14 @@ org: ``User`` is a plain ``BaseModel``, not a ``TenantModel``.
 
 What counts as a tenant table
 -----------------------------
-Exactly the subclasses of ``app.database.TenantModel``. Models that carry an
-``org_id`` column but derive from ``BaseModel`` (agents, billing, activity,
-notifications, users, ...) are NOT covered by this layer; they keep relying on
-their explicit filters. Moving one onto ``TenantModel`` is a one-line change
-for the package that owns it.
+Exactly the subclasses of ``app.database.TenantScoped``: every
+``TenantModel``, plus older org-owned tables whose columns do not match
+``TenantModel`` (no ``updated_at``/``deleted_at``, or ``org_id`` as the
+primary key) and carry the marker directly.
+
+A mapped table with an ``org_id`` column that is NOT scoped must be named in
+:data:`UNSCOPED_ORG_TABLES` with the reason (Q-01). A test introspects the
+registry, so a new table cannot silently escape the guard.
 
 Nesting
 -------
@@ -63,6 +67,41 @@ from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Tables with an org_id that the guard deliberately does NOT scope (Q-01).
+# Keyed by table name. tests/unit/test_q01_tenant_coverage.py asserts that
+# every mapped class with an org_id column is TenantScoped or listed here,
+# and that every entry here still names a real, unscoped table.
+# ---------------------------------------------------------------------------
+_SHARED_CATALOGUE = (
+    "nullable org_id: a NULL row is the shared catalogue every org reads "
+    "(readers filter org_id == :org OR org_id IS NULL); scoping would hide it"
+)
+
+UNSCOPED_ORG_TABLES: dict[str, str] = {
+    "users": (
+        "User: login, token refresh, password reset and principal resolution "
+        "look a user up before any org context exists"
+    ),
+    "platform_audit_log": (
+        "PlatformAuditLog: written across orgs by the platform (org_id is "
+        "nullable for platform-level actions); readers filter explicitly"
+    ),
+    "platform_events": (
+        "PlatformEvent: an outbox written for every org and drained across "
+        "orgs by the platform dispatcher; readers filter explicitly"
+    ),
+    "competitor_books": "CompetitorBook: " + _SHARED_CATALOGUE,
+    "market_categories": "MarketCategory: " + _SHARED_CATALOGUE,
+    "market_keywords": "MarketKeyword: " + _SHARED_CATALOGUE,
+    "market_snapshots": "MarketSnapshot: " + _SHARED_CATALOGUE,
+    "dictation_commands": (
+        "DictationCommand: system commands (is_system, org_id NULL) are "
+        "visible to every org; readers filter is_system OR org_id == :org"
+    ),
+}
 
 
 class TenantGuardError(RuntimeError):
@@ -217,10 +256,10 @@ class TenantContextMiddleware:
 
 def _tenant_tables() -> dict[Any, Any]:
     """Map each tenant ``Table`` to its mapped class (computed lazily)."""
-    from app.database import TenantModel
+    from app.database import TenantScoped
 
     found: dict[Any, Any] = {}
-    stack = list(TenantModel.__subclasses__())
+    stack = list(TenantScoped.__subclasses__())
     while stack:
         cls = stack.pop()
         stack.extend(cls.__subclasses__())
@@ -235,11 +274,11 @@ _TENANT_CLASS_COUNT = -1
 
 
 def tenant_tables() -> dict[Any, Any]:
-    """Tenant tables, recomputed when a new TenantModel subclass appears."""
+    """Tenant tables, recomputed when a new TenantScoped subclass appears."""
     global _TENANT_TABLES_CACHE, _TENANT_CLASS_COUNT
-    from app.database import TenantModel
+    from app.database import TenantScoped
 
-    count = _count_subclasses(TenantModel)
+    count = _count_subclasses(TenantScoped)
     if _TENANT_TABLES_CACHE is None or count != _TENANT_CLASS_COUNT:
         _TENANT_TABLES_CACHE = _tenant_tables()
         _TENANT_CLASS_COUNT = count
@@ -321,7 +360,7 @@ def guard_orm_execute(execute_state: Any) -> None:
     """``do_orm_execute`` hook: scope SELECTs, refuse unscoped UPDATE/DELETE."""
     from sqlalchemy.orm import with_loader_criteria
 
-    from app.database import TenantModel
+    from app.database import TenantScoped
 
     state = _state.get()
 
@@ -345,7 +384,7 @@ def guard_orm_execute(execute_state: Any) -> None:
             )
         execute_state.statement = execute_state.statement.options(
             with_loader_criteria(
-                TenantModel,
+                TenantScoped,
                 lambda cls: cls.org_id == org_id,
                 include_aliases=True,
             )
@@ -368,6 +407,7 @@ def guard_orm_execute(execute_state: Any) -> None:
 
 
 __all__ = [
+    "UNSCOPED_ORG_TABLES",
     "TenantContextMiddleware",
     "TenantContextMissingError",
     "TenantGuardError",

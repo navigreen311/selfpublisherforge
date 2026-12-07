@@ -17,6 +17,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
+from app.core.tenant import get_current_org
 from app.modules.notifications.delivery import (
     USER_SETTINGS_CATEGORY,
     load_policy,
@@ -408,11 +409,14 @@ async def mark_all_as_read(db: AsyncSession, user_id: UUID) -> int:
 
     Returns the number of notifications that were updated.
     """
-    result = await db.execute(
-        update(Notification)
-        .where(Notification.user_id == user_id, Notification.read_at.is_(None))
-        .values(read_at=datetime.now(UTC))
-    )
+    stmt = update(Notification).where(Notification.user_id == user_id, Notification.read_at.is_(None))
+    # Notification is a tenant table (Q-01): a bulk UPDATE must name org_id.
+    # Inside a request the org is the caller's; with no context and no bypass
+    # the guard refuses the statement rather than touching every org.
+    org_id = get_current_org()
+    if org_id is not None:
+        stmt = stmt.where(Notification.org_id == org_id)
+    result = await db.execute(stmt.values(read_at=datetime.now(UTC)))
     return result.rowcount  # type: ignore[return-value]
 
 

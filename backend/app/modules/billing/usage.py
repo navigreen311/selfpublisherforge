@@ -49,27 +49,34 @@ async def count_projects(db: AsyncSession, org_id: UUID) -> int:
 
 
 async def count_ai_generations_today(db: AsyncSession, org_id: UUID, *, now: datetime | None = None) -> int:
-    """AI generations ``org_id`` ran since midnight UTC (see module docstring)."""
-    total = await db.scalar(
-        select(func.count())
-        .select_from(AgentTask)
-        .where(
-            AgentTask.org_id == org_id,
-            AgentTask.tokens_used > 0,
-            AgentTask.created_at >= utc_day_start(now),
-            AgentTask.deleted_at.is_(None),
+    """AI generations ``org_id`` ran since midnight UTC (see module docstring).
+
+    ``agent_tasks`` is a tenant table (Q-01): like ``count_projects``, the
+    count runs in ``org_id``'s context, so a platform admin or a webhook
+    counting another org gets that org's number, not their own org's.
+    """
+    with tenant_context(org_id):
+        total = await db.scalar(
+            select(func.count())
+            .select_from(AgentTask)
+            .where(
+                AgentTask.org_id == org_id,
+                AgentTask.tokens_used > 0,
+                AgentTask.created_at >= utc_day_start(now),
+                AgentTask.deleted_at.is_(None),
+            )
         )
-    )
     return int(total or 0)
 
 
 async def count_ai_tokens_since(db: AsyncSession, org_id: UUID, since: datetime) -> int:
     """LLM tokens ``org_id``'s agent tasks consumed since ``since``."""
-    total = await db.scalar(
-        select(func.coalesce(func.sum(AgentTask.tokens_used), 0)).where(
-            AgentTask.org_id == org_id,
-            AgentTask.created_at >= since,
-            AgentTask.deleted_at.is_(None),
+    with tenant_context(org_id):
+        total = await db.scalar(
+            select(func.coalesce(func.sum(AgentTask.tokens_used), 0)).where(
+                AgentTask.org_id == org_id,
+                AgentTask.created_at >= since,
+                AgentTask.deleted_at.is_(None),
+            )
         )
-    )
     return int(total or 0)

@@ -193,9 +193,10 @@ async def _agent(db: AsyncSession, org_id: uuid.UUID, **overrides: Any) -> Agent
 
 
 async def _task_row(db: AsyncSession, task_id: str | uuid.UUID) -> AgentTask:
-    result = await db.execute(
-        select(AgentTask).where(AgentTask.id == uuid.UUID(str(task_id))).execution_options(populate_existing=True)
-    )
+    with tenant_bypass("test: read a task row by id (agent_tasks is a tenant table, Q-01)"):
+        result = await db.execute(
+            select(AgentTask).where(AgentTask.id == uuid.UUID(str(task_id))).execution_options(populate_existing=True)
+        )
     return result.scalar_one()
 
 
@@ -344,7 +345,8 @@ class TestQueueAndKillSwitch:
 
         # The broker delivers the message anyway (a revoke can lose the race):
         # the worker finds the row cancelled and never calls the LLM.
-        await agent_tasks._execute_agent_task_async(task_id, "writer", str(org_a.org_id))
+        with tenant_context(org_a.org_id):  # as OrgScopedTask runs it
+            await agent_tasks._execute_agent_task_async(task_id, "writer", str(org_a.org_id))
         assert (await _task_row(db_session, task_id)).status == TaskStatus.CANCELLED
         assert fake_provider.requests == []
 
@@ -398,7 +400,8 @@ class TestQueueAndKillSwitch:
         async with _client(db_session, org_a, "writer") as c:
             resp = await c.post(f"{API}/{agent.id}/tasks", json=_run_body())
         assert resp.status_code == 503, resp.text
-        tasks = (await db_session.execute(select(AgentTask))).scalars().all()
+        with tenant_bypass("test: every task row (agent_tasks is a tenant table, Q-01)"):
+            tasks = (await db_session.execute(select(AgentTask))).scalars().all()
         assert [t.status for t in tasks] == [TaskStatus.FAILED]
 
 

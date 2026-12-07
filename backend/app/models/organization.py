@@ -9,7 +9,7 @@ from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.database import BaseModel
+from app.database import BaseModel, TenantModel
 
 
 class PlanTier(str, enum.Enum):
@@ -187,7 +187,7 @@ class Organization(BaseModel):
     )
 
 
-class Invitation(BaseModel):
+class Invitation(TenantModel):
     """Pending invitation for someone to join an organization.
 
     UserService.invite_member has always INSERTed into `invitations`, but no

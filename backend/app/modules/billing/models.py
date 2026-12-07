@@ -22,10 +22,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.database import Base, TenantModel
+from app.database import Base, TenantModel, TenantScoped
 
 
-class BillingEvent(Base):
+class BillingEvent(TenantScoped, Base):
     """Billing event record for audit trail and idempotency.
 
     Tracks all billing-related events from Stripe webhooks including
@@ -84,7 +84,7 @@ class BillingEvent(Base):
     )
 
 
-class Invoice(Base):
+class Invoice(TenantScoped, Base):
     """A billing invoice row.
 
     Created by migration 018 and never declared in the model layer; the admin
@@ -109,7 +109,7 @@ class Invoice(Base):
     )
 
 
-class Webhook(Base):
+class Webhook(TenantScoped, Base):
     """An outbound webhook subscription.
 
     Created by migration 018. `settings/router.py` exposes /webhooks endpoints

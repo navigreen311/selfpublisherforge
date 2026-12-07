@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
 from app.core.exceptions import AppException
+from app.core.tenant import tenant_bypass
 from app.models.user import ApiKey, User, UserRole
 
 API_KEY_PREFIX = "spf_"
@@ -263,13 +264,16 @@ async def authenticate_api_key(db: AsyncSession, raw_key: str) -> dict[str, Any]
     if not looks_like_api_key(raw_key) or len(raw_key) > 200:
         raise ApiKeyAuthError("Invalid API key")
 
-    row = (
-        await db.execute(
-            select(ApiKey, User.org_id, User.role, User.is_active, User.deleted_at)
-            .join(User, User.id == ApiKey.created_by)
-            .where(ApiKey.key_hash == hash_api_key(raw_key))
-        )
-    ).first()
+    # The key is how we learn the org: there is no org context yet. ApiKey is
+    # a tenant table (Q-01), so the lookup by hash crosses orgs explicitly.
+    with tenant_bypass("api key auth: resolve a presented key to its org"):
+        row = (
+            await db.execute(
+                select(ApiKey, User.org_id, User.role, User.is_active, User.deleted_at)
+                .join(User, User.id == ApiKey.created_by)
+                .where(ApiKey.key_hash == hash_api_key(raw_key))
+            )
+        ).first()
     if row is None:
         raise ApiKeyAuthError("Invalid API key")
     key, owner_org_id, owner_role, owner_active, owner_deleted_at = row

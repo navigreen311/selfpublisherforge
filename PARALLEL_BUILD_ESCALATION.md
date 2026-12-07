@@ -395,6 +395,35 @@ No other file outside the card's list was touched.
   endpoint (it only echoed the body). Scheduling the checker and any user-defined rules
   belong to P-23 (tasks/**).
 
+# Q-01 escalation (tenant guard covers every org-owned table)
+
+Putting 14 more tables under the guard turned four call sites in files outside
+Q-01's named list into crashes or silently wrong answers. Each is fixed on the
+Q-01 branch with the smallest change, because leaving them meant shipping a
+broken privacy erasure and wrong admin billing numbers. The coordinator should
+check them against Q-04, which also edits `admin/**` and `privacy/**`.
+
+1. `backend/app/modules/privacy/service.py` (Q-04 territory)
+   - `_apply_entry` added the org filter only for `TenantModel`; now it keys on
+     `TenantScoped`, so `DELETE FROM notifications WHERE user_id = ...` names
+     org_id. Without it, every erasure raised `UnscopedTenantWriteError`.
+   - The delete of legacy `invitations` addressed to the erased e-mail crosses
+     orgs on purpose; it now runs inside `tenant_bypass(reason=...)`.
+2. `backend/app/modules/admin/service.py` (Q-04 territory)
+   - `get_platform_stats`: platform-wide agent task totals run in
+     `tenant_bypass` (otherwise they silently counted only the admin's org).
+   - `list_org_invoices`: runs in `tenant_context(org_id)`, so a platform admin
+     sees the target org's invoices (test_p19_admin caught it returning none).
+3. `backend/app/modules/billing/usage.py`: `count_ai_generations_today` and
+   `count_ai_tokens_since` run in `tenant_context(org_id)`, as `count_projects`
+   already did (otherwise a webhook raised and an admin got their own org's count).
+4. `backend/app/modules/notifications/service.py`: `mark_all_as_read` adds
+   `Notification.org_id == <current org>` (the route `POST /notifications/read-all`
+   would otherwise raise `UnscopedTenantWriteError`).
+
+Stale comments, not touched (outside the list): `app/tasks/agent_system.py:189`
+and `tests/integration/test_p23_task_org_scope.py:49` still say AgentTask is not
+a TenantModel.
 
 # Q-03 escalations
 

@@ -40,6 +40,11 @@ from app.modules.billing.models import BillingEvent
 from app.modules.notifications.models import Notification
 from app.schemas.common import PlanTier
 
+# Q-01: these tables are tenant tables now; the module calls services and
+# reads rows directly with explicit org ids, outside any request.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
+
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "stripe"
 SECRET = "whsec_p19_contract_test_secret"
 CUSTOMER = "cus_P19ContractTest"
