@@ -44,8 +44,8 @@ try:
     )
     from reportlab.lib.units import inch as rl_inch  # noqa: F401  # optional dependency availability probe
     from reportlab.lib.units import mm
-    from reportlab.pdfbase import pdfmetrics  # noqa: F401  # optional dependency availability probe
-    from reportlab.pdfbase.ttfonts import TTFont  # noqa: F401  # optional dependency availability probe
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.platypus import (
         BaseDocTemplate,
         Frame,
@@ -235,45 +235,53 @@ def render_isbn_barcode(isbn: str) -> bytes:
 # ---------- ReportLab PDF rendering helpers ----------
 
 
-def _get_font_name(requested_font: str) -> str:
-    """Map a requested font family to a ReportLab built-in font name.
+# Every font in a print PDF must be embedded: KDP rejects an interior that
+# relies on the reader's copy of the PDF base-14 fonts (Times, Helvetica,
+# Courier), which ReportLab never embeds. So the interior is set in a TrueType
+# family that ships inside the reportlab package itself (Bitstream Vera, in
+# reportlab/fonts) and is embedded -- subset -- in every file. A serif book
+# face is a product decision (a font file to vendor and license); until one is
+# chosen, every requested family maps to this one.
+EMBEDDED_FONT_FAMILY = "SPFVera"
+_EMBEDDED_FONT_FILES = {
+    "SPFVera": "Vera.ttf",
+    "SPFVera-Bold": "VeraBd.ttf",
+    "SPFVera-Italic": "VeraIt.ttf",
+    "SPFVera-BoldItalic": "VeraBI.ttf",
+}
+_fonts_registered = False
 
-    ReportLab ships with a limited set of built-in fonts.  We map common
-    font family names to their closest built-in equivalents.
-    """
-    font_map = {
-        "georgia": "Times-Roman",
-        "times": "Times-Roman",
-        "times new roman": "Times-Roman",
-        "serif": "Times-Roman",
-        "arial": "Helvetica",
-        "helvetica": "Helvetica",
-        "sans-serif": "Helvetica",
-        "courier": "Courier",
-        "courier new": "Courier",
-        "monospace": "Courier",
-    }
-    return font_map.get(requested_font.lower(), "Times-Roman")
+
+def register_embedded_fonts() -> None:
+    """Register the embedded TrueType family with ReportLab (once)."""
+    global _fonts_registered
+    if _fonts_registered:
+        return
+    for name, filename in _EMBEDDED_FONT_FILES.items():
+        pdfmetrics.registerFont(TTFont(name, filename))
+    pdfmetrics.registerFontFamily(
+        EMBEDDED_FONT_FAMILY,
+        normal="SPFVera",
+        bold="SPFVera-Bold",
+        italic="SPFVera-Italic",
+        boldItalic="SPFVera-BoldItalic",
+    )
+    _fonts_registered = True
+
+
+def _get_font_name(requested_font: str) -> str:
+    """The embedded font used for a requested family (see EMBEDDED_FONT_FAMILY)."""
+    return EMBEDDED_FONT_FAMILY
 
 
 def _get_bold_font_name(base_font: str) -> str:
-    """Return the bold variant of a ReportLab built-in font."""
-    bold_map = {
-        "Times-Roman": "Times-Bold",
-        "Helvetica": "Helvetica-Bold",
-        "Courier": "Courier-Bold",
-    }
-    return bold_map.get(base_font, "Times-Bold")
+    """Return the bold variant of an embedded font."""
+    return f"{EMBEDDED_FONT_FAMILY}-Bold"
 
 
 def _get_italic_font_name(base_font: str) -> str:
-    """Return the italic variant of a ReportLab built-in font."""
-    italic_map = {
-        "Times-Roman": "Times-Italic",
-        "Helvetica": "Helvetica-Oblique",
-        "Courier": "Courier-Oblique",
-    }
-    return italic_map.get(base_font, "Times-Italic")
+    """Return the italic variant of an embedded font."""
+    return f"{EMBEDDED_FONT_FAMILY}-Italic"
 
 
 class _PageNumberCanvas:
@@ -334,6 +342,7 @@ def _build_isbn_barcode_flowable(isbn: str, page_width: float) -> list:
                 value=cleaned,
                 barHeight=25 * mm,
                 barWidth=0.33 * mm,
+                fontName=EMBEDDED_FONT_FAMILY,
             )
             bounds = barcode_widget.getBounds()
             widget_width = bounds[2] - bounds[0]
@@ -352,7 +361,7 @@ def _build_isbn_barcode_flowable(isbn: str, page_width: float) -> list:
             flowables.append(Spacer(1, 8))
             isbn_style = ParagraphStyle(
                 "ISBNText",
-                fontName="Helvetica-Bold",
+                fontName=_get_bold_font_name(EMBEDDED_FONT_FAMILY),
                 fontSize=11,
                 alignment=TA_CENTER,
             )
@@ -367,7 +376,7 @@ def _build_isbn_barcode_flowable(isbn: str, page_width: float) -> list:
     # Fallback: draw a placeholder box with ISBN text
     isbn_style = ParagraphStyle(
         "ISBNPlaceholder",
-        fontName="Helvetica-Bold",
+        fontName=_get_bold_font_name(EMBEDDED_FONT_FAMILY),
         fontSize=14,
         alignment=TA_CENTER,
         borderWidth=2,
@@ -378,13 +387,32 @@ def _build_isbn_barcode_flowable(isbn: str, page_width: float) -> list:
     flowables.append(Spacer(1, 6))
     note_style = ParagraphStyle(
         "ISBNNote",
-        fontName="Helvetica",
+        fontName=EMBEDDED_FONT_FAMILY,
         fontSize=9,
         alignment=TA_CENTER,
         textColor=gray,
     )
     flowables.append(Paragraph("[Barcode rendered at print time]", note_style))
     return flowables
+
+
+# No margin below this, whatever the template asks for.
+MIN_PRINT_MARGIN_IN = 0.75
+
+
+def effective_print_margins(style: TemplateStyleSettings) -> dict[str, float]:
+    """The margins (inches) the PDF is actually laid out with for ``style``.
+
+    One definition for the renderer and for anything that has to state the
+    margins of a produced file (KDP pre-flight): the template's values,
+    raised to ``MIN_PRINT_MARGIN_IN``.
+    """
+    return {
+        "top": max(style.margin_top_in, MIN_PRINT_MARGIN_IN),
+        "bottom": max(style.margin_bottom_in, MIN_PRINT_MARGIN_IN),
+        "inner": max(style.margin_inner_in, MIN_PRINT_MARGIN_IN),
+        "outer": max(style.margin_outer_in, MIN_PRINT_MARGIN_IN),
+    }
 
 
 def _render_pdf(
@@ -427,10 +455,12 @@ def _render_pdf(
     page_height = trim_size[1] * inch
     pagesize = (page_width, page_height)
 
-    margin_top = max(style.margin_top_in, 0.75) * inch
-    margin_bottom = max(style.margin_bottom_in, 0.75) * inch
-    margin_inner = max(style.margin_inner_in, 0.75) * inch
-    margin_outer = max(style.margin_outer_in, 0.75) * inch
+    register_embedded_fonts()
+    margins = effective_print_margins(style)
+    margin_top = margins["top"] * inch
+    margin_bottom = margins["bottom"] * inch
+    margin_inner = margins["inner"] * inch
+    margin_outer = margins["outer"] * inch
 
     base_font = _get_font_name(style.font_family)
     _get_bold_font_name(base_font)
@@ -530,6 +560,8 @@ def _render_pdf(
         rightMargin=margin_outer,
         title=title,
         author=", ".join(authors),
+        # The canvas otherwise starts every page in (unembedded) Helvetica.
+        initialFontName=base_font,
     )
     doc.addPageTemplates([title_template, body_template])
 

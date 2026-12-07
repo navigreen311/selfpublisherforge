@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -106,7 +107,15 @@ class CompetitorBook(BaseModel):
     analyses = relationship("CompetitorAnalysis", back_populates="book", lazy="selectin")
 
     __table_args__ = (
-        UniqueConstraint("asin", name="competitor_books_asin_key"),
+        # Each organisation tracks a book at most once (migration 046); rows
+        # with no organisation (the shared catalogue) stay one per ASIN.
+        UniqueConstraint("org_id", "asin", name="uq_competitor_books_org_asin"),
+        Index(
+            "uq_competitor_books_asin_no_org",
+            "asin",
+            unique=True,
+            postgresql_where=text("org_id IS NULL"),
+        ),
         Index("ix_competitor_books_bsr_current", "bsr_current"),
         Index("ix_competitor_books_bsr_history_gin", "bsr_history", postgresql_using="gin"),
         Index("ix_competitor_books_category_ids_gin", "category_ids", postgresql_using="gin"),

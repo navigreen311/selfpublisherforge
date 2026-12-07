@@ -1670,6 +1670,7 @@ async def create_book(db: AsyncSession, org_id: _uuid.UUID, data) -> dict:
     """
     from app.models.project import Book, BookFormat, BookStatus, Project, ProjectStatus, ProjectType
 
+    book_id = _uuid.uuid4()
     if data.project_id is not None:
         project = await _require_project(db, org_id, data.project_id)
     else:
@@ -1683,6 +1684,11 @@ async def create_book(db: AsyncSession, org_id: _uuid.UUID, data) -> dict:
             genre=data.genre,
             target_word_count=data.target_word_count or None,
         )
+        # Tell projects this project exists only to hold this book, so it is
+        # cleaned up with the book (see delete_book).
+        from app.modules.projects.service import mark_auto_created
+
+        mark_auto_created(project, book_id)
         db.add(project)
         await db.flush()
 
@@ -1693,7 +1699,7 @@ async def create_book(db: AsyncSession, org_id: _uuid.UUID, data) -> dict:
         metadata["target_word_count"] = data.target_word_count
 
     book = Book(
-        id=_uuid.uuid4(),
+        id=book_id,
         project_id=project.id,
         title=data.title,
         subtitle=data.subtitle,
@@ -1775,6 +1781,11 @@ async def delete_book(db: AsyncSession, org_id: _uuid.UUID, book_id: _uuid.UUID)
         update(Manuscript).where(Manuscript.book_id == book.id, Manuscript.deleted_at.is_(None)).values(deleted_at=now)
     )
     await db.flush()
+    # A project ai_writing created only for this book goes with it (projects
+    # decides; a project the author made, or one with other live books, stays).
+    from app.modules.projects.service import on_book_deleted
+
+    await on_book_deleted(db, org_id, book.project_id)
     return {"id": book.id, "deleted_at": now.isoformat()}
 
 

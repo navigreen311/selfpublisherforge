@@ -118,6 +118,7 @@ def _build_content_opf(
     manifest_items = [
         '<item id="style" href="style.css" media-type="text/css"/>',
         '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+        '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>',
     ]
     spine_refs = []
 
@@ -149,10 +150,37 @@ def _build_content_opf(
         "  <manifest>\n"
         f"    {manifest_str}\n"
         "  </manifest>\n"
-        f'  <spine toc="nav">\n'
+        # spine@toc names the NCX (EPUB 2 navigation, which KDP requires); the
+        # EPUB 3 nav document is the manifest item with properties="nav".
+        '  <spine toc="ncx">\n'
         f"    {spine_str}\n"
         "  </spine>\n"
         "</package>"
+    )
+
+
+def _build_toc_ncx(book_id: uuid.UUID, title: str, chapters: list[ChapterInput]) -> str:
+    """The NCX table of contents (EPUB 2 navigation; KDP requires one)."""
+    points = []
+    for i, ch in enumerate(chapters):
+        points.append(
+            f'    <navPoint id="navpoint-{i + 1}" playOrder="{i + 1}">\n'
+            f"      <navLabel><text>{xml_escape(ch.title)}</text></navLabel>\n"
+            f'      <content src="chapters/chapter{i + 1}.xhtml"/>\n'
+            "    </navPoint>"
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">\n'
+        "  <head>\n"
+        f'    <meta name="dtb:uid" content="urn:uuid:{book_id}"/>\n'
+        '    <meta name="dtb:depth" content="1"/>\n'
+        '    <meta name="dtb:totalPageCount" content="0"/>\n'
+        '    <meta name="dtb:maxPageNumber" content="0"/>\n'
+        "  </head>\n"
+        f"  <docTitle><text>{xml_escape(title)}</text></docTitle>\n"
+        "  <navMap>\n" + "\n".join(points) + "\n  </navMap>\n"
+        "</ncx>"
     )
 
 
@@ -235,6 +263,10 @@ def generate_epub(
         else:
             # Minimal nav required by EPUB 3
             zf.writestr("OEBPS/nav.xhtml", _build_nav_xhtml([]))
+        zf.writestr(
+            "OEBPS/toc.ncx",
+            _build_toc_ncx(request.book_id, title, chapters if request.include_toc else []),
+        )
 
         # 7. OPF package document
         opf = _build_content_opf(

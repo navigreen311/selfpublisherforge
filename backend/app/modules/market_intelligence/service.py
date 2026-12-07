@@ -302,8 +302,11 @@ class MarketIntelligenceService:
             CompetitorBook.asin == request.asin,
             CompetitorBook.deleted_at.is_(None),
         )
+        # One row per (org, ASIN); with no org, the shared row (org_id IS NULL).
         if org_id is not None:
             existing_query = existing_query.where(CompetitorBook.org_id == org_id)
+        else:
+            existing_query = existing_query.where(CompetitorBook.org_id.is_(None))
         result = await db.execute(existing_query)
         existing = result.scalar_one_or_none()
         if existing is not None:

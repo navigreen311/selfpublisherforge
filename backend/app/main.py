@@ -171,6 +171,12 @@ def create_app() -> FastAPI:
             "X-RateLimit-Limit",
             "X-RateLimit-Remaining",
             "X-RateLimit-Reset",
+            # Downloads: the browser needs the server's filename.
+            "Content-Disposition",
+            # bulk_ops export: how many projects were exported / skipped.
+            "X-Bulk-Exported",
+            "X-Bulk-Failed",
+            "X-Bulk-Failed-Ids",
         ],
     )
 

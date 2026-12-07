@@ -143,7 +143,9 @@ async def get_quick_research(
 
         # --- Competitor tracking data (CompetitorBook) -----------------
         try:
+            # This org's own tracked row (one per org and ASIN since migration 046).
             comp_stmt = select(CompetitorBook).where(
+                CompetitorBook.org_id == org_id,
                 CompetitorBook.asin == query.asin,
                 CompetitorBook.deleted_at.is_(None),
             )

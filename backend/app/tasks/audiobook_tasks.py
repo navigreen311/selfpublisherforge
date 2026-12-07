@@ -71,7 +71,9 @@ def _publish_event(project_id: str, event_type: str, data: dict):
 
     settings = get_settings()
     r = redis.from_url(settings.REDIS_URL)
-    channel = f"audiobook:{project_id}:events"
+    from app.modules.audiobook.websocket import progress_channel
+
+    channel = progress_channel(project_id)
     message = json.dumps({"type": event_type, **data})
     r.publish(channel, message)
     r.close()

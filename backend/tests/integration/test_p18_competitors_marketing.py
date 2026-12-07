@@ -185,11 +185,15 @@ async def test_duplicate_and_cross_org_asin(client, org_a, org_b, no_market_cred
     payload = {"identifier": "B0DUP00001", "type": "asin"}
     assert (await client.post(C, json=payload, headers=org_a.headers)).status_code == 201
     assert (await client.post(C, json=payload, headers=org_a.headers)).status_code == 409
-    # competitor_books.asin is globally unique (escalated): org B is refused,
-    # and org A's row is untouched.
+    # Unique per (org_id, asin) since migration 046 (P-24): org B tracks the
+    # same book in its own row, and org A's row is untouched.
+    b_resp = await client.post(C, json=payload, headers=org_b.headers)
+    assert b_resp.status_code == 201, b_resp.text
     assert (await client.post(C, json=payload, headers=org_b.headers)).status_code == 409
-    assert (await client.get(C, headers=org_b.headers)).json()["total"] == 0
-    assert (await client.get(C, headers=org_a.headers)).json()["total"] == 1
+    a_list = (await client.get(C, headers=org_a.headers)).json()
+    b_list = (await client.get(C, headers=org_b.headers)).json()
+    assert a_list["total"] == 1 and b_list["total"] == 1
+    assert a_list["competitors"][0]["id"] != b_list["competitors"][0]["id"]
 
 
 @pytest.mark.asyncio
