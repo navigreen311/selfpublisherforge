@@ -370,3 +370,27 @@ member>` and `org_id = get_current_org()`. P-04 additionally records its own
 `member.removed` / `member.left` row with the real actor, so nothing is lost,
 but P-01 may want an `actor_user_id` parameter on that function.
 No other file outside the card's list was touched.
+
+
+# P-18 escalations
+
+## E-1: `competitor_books.asin` is unique across all organisations
+
+- **What:** migration 001 created `competitor_books` with `UniqueConstraint("asin")`
+  (and `models/market.py` declares `competitor_books_asin_key`). Tracked competitors are
+  per-org rows (`org_id` set), so a second organisation cannot track an ASIN that another
+  organisation already tracks.
+- **What P-18 does meanwhile:** `POST /api/v1/competitors` answers 409
+  `ASIN_NOT_TRACKABLE` ("cannot be tracked right now") for that case and leaves the other
+  org's row untouched (test: `test_duplicate_and_cross_org_asin`). The 409 itself tells the
+  caller that *some* org tracks the ASIN; no data of that org is returned.
+- **Needs:** a migration slot (P-18 has none) to replace the constraint with
+  `UNIQUE (org_id, asin)` and the matching change in `app/models/market.py` (not a P-18 file).
+  After that, drop the 409 branch in `competitor_finder/tracking.py::add_competitor`.
+
+## E-2: custom alert rules have no evaluator (follow-up, not blocking)
+
+- Alerts come only from `tasks/competitor_finder.check_competitor_alerts` (fixed thresholds),
+  which is not in the beat schedule (`tasks/config.py`). P-18 removed the rule-creation
+  endpoint (it only echoed the body). Scheduling the checker and any user-defined rules
+  belong to P-23 (tasks/**).

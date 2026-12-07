@@ -1,6 +1,7 @@
 "use client";
 
 import type { ARCCampaign, ARCRecipient } from "../hooks";
+import { useSendARCCopies } from "../hooks";
 
 interface ARCTableProps {
   campaigns: ARCCampaign[];
@@ -33,6 +34,14 @@ export function ARCTable({
   onSendCopies,
   onViewCampaign,
 }: ARCTableProps) {
+  // "Send" emails the copies (POST /arc/{id}/send); the toast reports what the
+  // mail server accepted, and the server answers 503 when email is not set up.
+  const sendCopies = useSendARCCopies();
+  const handleSend = (campaignId: string) => {
+    if (onSendCopies) onSendCopies(campaignId);
+    else sendCopies.mutate({ campaign_id: campaignId });
+  };
+
   const formatDate = (dateStr?: string) => {
     if (!dateStr) return "--";
     return new Date(dateStr).toLocaleDateString("en-US", {
@@ -132,9 +141,11 @@ export function ARCTable({
                     </td>
                     <td className="p-3">
                       <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
-                        {campaign.status === "draft" && (
+                        {(campaign.status === "draft" || campaign.status === "active") &&
+                          campaign.sent_copies < campaign.total_copies && (
                           <button
-                            onClick={() => onSendCopies?.(campaign.id)}
+                            onClick={() => handleSend(campaign.id)}
+                            disabled={sendCopies.isPending}
                             aria-label={`Send copies for ${campaign.name}`}
                             className="text-sm px-3 py-1 bg-green-100 text-green-700 rounded hover:bg-green-200 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-1"
                           >
