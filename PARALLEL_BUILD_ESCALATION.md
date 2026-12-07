@@ -394,3 +394,27 @@ No other file outside the card's list was touched.
   which is not in the beat schedule (`tasks/config.py`). P-18 removed the rule-creation
   endpoint (it only echoed the body). Scheduling the checker and any user-defined rules
   belong to P-23 (tasks/**).
+
+# Q-02 escalation (audiobook export and chapter audio storage)
+
+## `backend/app/tasks/mastering_tasks.py` still uses `s3://` placeholders (file not on the Q-02 list)
+
+**What:** `master_audiobook_task` reads chapter audio with
+`Path(ch.audio_url.replace("s3://", "/tmp/"))` and records the merged master and
+retail sample as `f"s3://{local path}"` (`# TODO: actual S3 upload`).
+`validate_audiobook_task` does the same `/tmp/` rewrite.
+
+**Why it matters:** after Q-02 the generation worker stores chapter audio under
+storage keys (`audiobooks/<org>/<project>/chapters/<chapter>.<ext>`), so the
+mastering worker's `/tmp/` rewrite finds no file and the mastering job fails
+(it already could not work for multi-host workers before Q-02). The export
+(Q-02) does not depend on mastering: it assembles the approved chapters'
+stored audio directly.
+
+**Suggested fix (owner: whoever owns tasks/mastering_tasks.py):** use the
+helpers Q-02 added in `app/modules/audiobook/storage.py`:
+`fetch_to_local(ch.audio_url, temp_dir=...)` to read each chapter (handles
+keys, and legacy `s3://` rows with a clear `LegacyAudioUnavailableError`), and
+`store_file(key, path, content_type_for(fmt))` to upload the master/sample
+under e.g. `audiobooks/<org>/<project>/master.<ext>` and
+`.../sample.mp3`, storing the key in `master_audio_url` / `cover_audio_url`.
