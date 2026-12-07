@@ -22,7 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.database import BaseModel
+from app.database import BaseModel, TenantModel
 
 
 class UserRole(str, enum.Enum):
@@ -125,7 +125,7 @@ class OAuthAccount(BaseModel):
     )
 
 
-class ApiKey(BaseModel):
+class ApiKey(TenantModel):
     __tablename__ = "api_keys"
 
     org_id: Mapped[uuid.UUID] = mapped_column(

@@ -193,7 +193,7 @@ class StyleProfile(TenantModel):
     )
 
 
-class WritingSession(BaseModel):
+class WritingSession(TenantModel):
     __tablename__ = "writing_sessions"
 
     org_id: Mapped[uuid.UUID] = mapped_column(

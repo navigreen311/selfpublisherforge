@@ -162,7 +162,7 @@ async def transition_task(
     await db.flush()
     result = await db.execute(
         update(AgentTask)
-        .where(AgentTask.id == task.id, AgentTask.status.in_(allowed))
+        .where(AgentTask.id == task.id, AgentTask.org_id == task.org_id, AgentTask.status.in_(allowed))
         .values(status=new_status, **values)
         .execution_options(synchronize_session=False)
     )
@@ -212,7 +212,11 @@ async def transition_workflow(
     await db.flush()
     result = await db.execute(
         update(AgentWorkflow)
-        .where(AgentWorkflow.id == workflow.id, AgentWorkflow.status.in_(allowed))
+        .where(
+            AgentWorkflow.id == workflow.id,
+            AgentWorkflow.org_id == workflow.org_id,
+            AgentWorkflow.status.in_(allowed),
+        )
         .values(status=new_status, **values)
         .execution_options(synchronize_session=False)
     )
