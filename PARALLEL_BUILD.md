@@ -532,7 +532,7 @@ All packages P-00 … P-24 are merged (2026-12-07). Every package was merged by 
 | P-18 … P-26 (April specs) | superseded by the platform sprint packages | — | — |
 | Platform sprint P-00 … P-23 | merged, PRs #37–#61 (see the merge log) | — | `ai-feature/p-NN-*` |
 | Platform sprint P-24B | merged, PR #62 | — | `ai-feature/p-24b-finisher-frontend` |
-| Platform sprint P-24A | merged | #64 `6e9c707` | `ai-feature/p-24a-finisher-backend` |
+| Platform sprint P-24A | merged, PR #64 | — | `ai-feature/p-24a-finisher-backend` |
 
 ### Coverage gate — ratchet (decided 2026-12-02)
 
