@@ -145,6 +145,8 @@ jobs:
       # Raised to 69 on 2026-12-03: measured 69.49% on main after P-00 (PR #37).
       # Raised to 77 on 2026-12-07: measured 77.48% (43267/55845 lines,
       # sysmon, 7279 passed) on the P-24A branch with P-00..P-23 merged.
+      # Raised to 80 on 2026-12-07: measured 80.04% on main 7f12f60 after the
+      # closing wave Q-01..Q-05 (PRs #66-#70).
       # -n auto (pytest-xdist): one worker per core. pytest-cov combines the
       # workers' coverage before --cov-fail-under is checked, so the gate
       # still applies to the whole suite. Each worker uses its own in-memory
@@ -158,7 +160,7 @@ jobs:
             --cov=app \
             --cov-report=xml:coverage.xml \
             --cov-report=term-missing \
-            --cov-fail-under=77 \
+            --cov-fail-under=80 \
             --junitxml=junit.xml \
             -x
 
