@@ -1,4 +1,10 @@
 {
+  "home": {
+    "title": "SelfPublisherForge",
+    "subtitle": "KI-gestützte Self-Publishing-Plattform",
+    "signIn": "Anmelden",
+    "getStarted": "Loslegen"
+  },
   "common": {
     "appName": "SelfPublisherForge",
     "save": "Speichern",

@@ -1,0 +1,37 @@
+{
+  "title": "Diktat",
+  "subtitle": "Sprich deinen Entwurf und verfeinere das Transkript anschließend zu Prosa",
+  "sessions": {
+    "heading": "Sitzungen",
+    "new": "Neue Sitzung",
+    "untitled": "Unbenannte Sitzung",
+    "empty": "Noch keine Diktatsitzungen. Starte eine, um mit dem Diktieren zu beginnen.",
+    "loading": "Sitzungen werden geladen…",
+    "loadError": "Sitzungen konnten nicht geladen werden.",
+    "words": "{count} Wörter",
+    "refined": "Verfeinert"
+  },
+  "workspace": {
+    "selectPrompt": "Wähle eine Sitzung aus oder starte eine neue.",
+    "connecting": "Verbindung zum Diktatdienst wird hergestellt…",
+    "disconnected": "Nicht mit dem Diktatdienst verbunden.",
+    "ended": "Diese Sitzung ist beendet. Du kannst ihr Transkript weiterhin verfeinern.",
+    "transcript": "Transkript",
+    "noTranscript": "Noch nichts diktiert.",
+    "saved": "Transkript gespeichert.",
+    "commands": "Sprachbefehle",
+    "refine": "Transkript verfeinern",
+    "refining": "Wird verfeinert…",
+    "refineNeedsTranscript": "Diktiere oder speichere ein Transkript, bevor du es verfeinerst.",
+    "accepted": "Verfeinerter Text",
+    "copy": "Kopieren",
+    "copied": "In die Zwischenablage kopiert"
+  },
+  "refine": {
+    "aiRefined": "Mit KI verfeinert.",
+    "basicOnly": "Nur einfache Bereinigung.",
+    "quickHeading": "Beliebigen Text verfeinern",
+    "quickPlaceholder": "Diktierten Text zum Bereinigen einfügen…",
+    "quickButton": "Text verfeinern"
+  }
+}

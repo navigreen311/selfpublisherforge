@@ -1,0 +1,37 @@
+{
+  "title": "Dictado",
+  "subtitle": "Dicta tu borrador y luego convierte la transcripción en prosa",
+  "sessions": {
+    "heading": "Sesiones",
+    "new": "Nueva sesión",
+    "untitled": "Sesión sin título",
+    "empty": "Aún no hay sesiones de dictado. Inicia una para empezar a dictar.",
+    "loading": "Cargando sesiones…",
+    "loadError": "No se pudieron cargar las sesiones.",
+    "words": "{count} palabras",
+    "refined": "Refinada"
+  },
+  "workspace": {
+    "selectPrompt": "Selecciona una sesión o inicia una nueva.",
+    "connecting": "Conectando con el servicio de dictado…",
+    "disconnected": "Sin conexión con el servicio de dictado.",
+    "ended": "Esta sesión ha terminado. Aún puedes refinar su transcripción.",
+    "transcript": "Transcripción",
+    "noTranscript": "Todavía no se ha dictado nada.",
+    "saved": "Transcripción guardada.",
+    "commands": "Comandos de voz",
+    "refine": "Refinar transcripción",
+    "refining": "Refinando…",
+    "refineNeedsTranscript": "Dicta o guarda una transcripción antes de refinarla.",
+    "accepted": "Texto refinado",
+    "copy": "Copiar",
+    "copied": "Copiado al portapapeles"
+  },
+  "refine": {
+    "aiRefined": "Refinado con IA.",
+    "basicOnly": "Solo limpieza básica.",
+    "quickHeading": "Refinar cualquier texto",
+    "quickPlaceholder": "Pega texto dictado para limpiarlo…",
+    "quickButton": "Refinar texto"
+  }
+}

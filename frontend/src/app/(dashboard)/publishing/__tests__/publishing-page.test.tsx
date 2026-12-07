@@ -1,3 +1,4 @@
+import { axe, toHaveNoViolations } from "jest-axe";
 import React from "react";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -185,6 +186,8 @@ function statValue(label: string): string {
   if (!labelNode) throw new Error(`no stat card labelled ${label}`);
   return labelNode.nextElementSibling!.textContent ?? "";
 }
+
+expect.extend(toHaveNoViolations);
 
 describe("PublishingDashboardPage", () => {
   beforeEach(() => {
@@ -377,4 +380,9 @@ describe("PublishingDashboardPage", () => {
     expect(statValue("Accounts")).toBe("0");
   });
 
+  // P-24B (T-054): axe over the rendered page with data loaded.
+  it("has no axe accessibility violations", async () => {
+    const { container } = renderWithProviders(<PublishingDashboardPage />);
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });

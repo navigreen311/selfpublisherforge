@@ -31,7 +31,7 @@ export default defineConfig({
 
   /* Shared settings for all projects below */
   use: {
-    baseURL: "http://localhost:3000",
+    baseURL: process.env.PLAYWRIGHT_BASE_URL || "http://localhost:3000",
 
     /* Capture screenshot only on failure */
     screenshot: "only-on-failure",

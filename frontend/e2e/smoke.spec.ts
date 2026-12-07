@@ -1,116 +1,60 @@
 import { test, expect } from "@playwright/test";
+import { API_URL, BROKEN_PAGE, expectNoSeriousA11yViolations, registerAccount, signIn } from "./helpers";
 
 /**
  * Smoke Tests (@smoke)
  *
- * Lightweight end-to-end checks that verify the core surfaces of the app are
- * reachable and not returning server errors. These run on every CI push after
- * unit tests pass, acting as a fast gate before heavier E2E suites.
- *
- * Each test targets a different critical path:
- *   - API health endpoint (backend is alive)
- *   - Login page (primary entry point for users)
- *   - Registration page (onboarding funnel)
- *   - Dashboard page (authenticated landing, may redirect to login)
+ * Fast end-to-end checks of the core surfaces, run on every CI push. Each one
+ * asserts what the user actually sees (P-24B: these used to accept any status
+ * below 500, so a blank page, a 404 page or a redirect loop all passed).
  */
 test.describe("Smoke Tests @smoke", () => {
-  // ---------------------------------------------------------------------------
-  // API health check
-  // ---------------------------------------------------------------------------
-
-  test("API health check endpoint responds", async ({ request }) => {
-    // The backend health endpoint may live at different paths depending on
-    // configuration. Try all known variants with retry logic to tolerate slow
-    // startup in CI environments.
-    let response;
-    let lastError: unknown;
-
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        response = await request.get("http://localhost:8000/api/health");
-        if (response.ok()) break;
-
-        response = await request.get("http://localhost:8000/health");
-        if (response.ok()) break;
-
-        response = await request.get("http://localhost:8000/docs");
-        if (response.ok()) break;
-      } catch (e) {
-        lastError = e;
-      }
-
-      if (attempt < 3) {
-        console.log(
-          `Health check attempt ${attempt}/3 failed, retrying in 5s...`
-        );
-        await new Promise((r) => setTimeout(r, 5000));
-      }
-    }
-
-    expect(response).toBeDefined();
-    expect(response!.status()).toBeLessThan(500);
+  test("API health reports healthy", async ({ request }) => {
+    const response = await request.get(`${API_URL}/health`);
+    expect(response.status()).toBe(200);
+    const body = await response.json();
+    expect(body.status).toBe("healthy");
+    expect(typeof body.version).toBe("string");
   });
 
-  // ---------------------------------------------------------------------------
-  // Login page
-  // ---------------------------------------------------------------------------
-
-  test("Login page loads", async ({ page }) => {
-    // Verify the login page returns a successful HTTP status and the URL
-    // resolves to /login (no unexpected redirect).
-    const response = await page.goto("http://localhost:3000/login", {
-      waitUntil: "domcontentloaded",
-      timeout: 30_000,
-    });
-
-    expect(response).not.toBeNull();
-    expect(response!.status()).toBeLessThan(400);
-    await expect(page).toHaveURL(/login/);
-
-    await page.screenshot({ path: "test-results/login-page.png" });
+  test("Login page shows the sign-in form", async ({ page }) => {
+    const response = await page.goto("/login");
+    expect(response?.status()).toBe(200);
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByText("Welcome back")).toBeVisible();
+    await expect(page.getByLabel("Email")).toBeVisible();
+    await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign in" })).toBeEnabled();
+    await expectNoSeriousA11yViolations(page);
   });
 
-  // ---------------------------------------------------------------------------
-  // Registration page
-  // ---------------------------------------------------------------------------
-
-  test("Registration page loads", async ({ page }) => {
-    // Verify the registration page returns a successful HTTP status and the
-    // URL resolves to /register.
-    const response = await page.goto("http://localhost:3000/register", {
-      waitUntil: "domcontentloaded",
-      timeout: 30_000,
-    });
-
-    expect(response).not.toBeNull();
-    expect(response!.status()).toBeLessThan(400);
-    await expect(page).toHaveURL(/register/);
-
-    await page.screenshot({ path: "test-results/register-page.png" });
+  test("Registration page shows the sign-up form", async ({ page }) => {
+    const response = await page.goto("/register");
+    expect(response?.status()).toBe(200);
+    await expect(page).toHaveURL(/\/register/);
+    await expect(page.getByText("Create your account")).toBeVisible();
+    await expect(page.getByPlaceholder("you@example.com")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Create account" })).toBeVisible();
+    await expectNoSeriousA11yViolations(page);
   });
 
-  // ---------------------------------------------------------------------------
-  // Dashboard page
-  // ---------------------------------------------------------------------------
+  test("Dashboard without a session redirects to the login form", async ({ page }) => {
+    await page.goto("/dashboard");
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+  });
 
-  test("Dashboard page loads (redirects to auth if needed)", async ({
-    page,
-  }) => {
-    // The dashboard is behind authentication. A successful smoke test means
-    // the page either renders the dashboard or redirects to /login -- both
-    // indicate the app is functioning. A 5xx would signal a real problem.
-    const response = await page.goto("http://localhost:3000/dashboard", {
-      waitUntil: "domcontentloaded",
-      timeout: 30_000,
-    });
+  test("A signed-in author lands on their dashboard", async ({ page, request, baseURL }) => {
+    const account = await registerAccount(request, "dashboard");
+    await signIn(page, account, baseURL!);
 
-    expect(response).not.toBeNull();
-    expect(response!.status()).toBeLessThan(500);
-
-    // Dashboard should either load or redirect to login -- both are valid
-    const url = page.url();
-    expect(url).toMatch(/\/(dashboard|login)/);
-
-    await page.screenshot({ path: "test-results/dashboard-page.png" });
+    await page.goto("/dashboard");
+    await expect(page).toHaveURL(/\/dashboard/);
+    const main = page.locator("main#main-content");
+    await expect(main.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+    await expect(main).not.toContainText(BROKEN_PAGE);
+    // The sidebar is the authenticated shell, not the login page.
+    await expect(page.getByRole("navigation", { name: "Main navigation" })).toBeVisible();
+    await expectNoSeriousA11yViolations(page);
   });
 });

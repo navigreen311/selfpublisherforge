@@ -21,12 +21,12 @@ export default function AuthLayout({
             <br />
             command center.
           </h1>
-          <p className="text-base xl:text-lg text-primary-foreground/80 max-w-md">
+          <p className="text-base xl:text-lg text-primary-foreground max-w-md">
             AI-powered tools to research, write, publish, and market your books
             -- all in one platform.
           </p>
         </div>
-        <p className="text-xs xl:text-sm text-primary-foreground/60">
+        <p className="text-xs xl:text-sm text-primary-foreground">
           Trusted by 10,000+ self-published authors worldwide
         </p>
       </div>

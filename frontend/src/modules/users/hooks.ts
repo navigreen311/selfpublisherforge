@@ -68,10 +68,20 @@ export function useUpdatePreferences() {
   });
 }
 
+/**
+ * Account deletion goes through the privacy module: POST /privacy/erasure
+ * re-checks the password and schedules the erasure after a grace period, which
+ * the user can cancel from Settings > Privacy. (This used to POST to
+ * /users/me/delete, a route the backend never had, so every attempt 404'd.)
+ */
 export function useDeleteAccount() {
   return useMutation({
     mutationFn: async (password: string) => {
-      await api.post("/api/v1/users/me/delete", { password });
+      const { data } = await api.post<{ id: string; scheduled_for: string | null }>(
+        "/api/v1/privacy/erasure",
+        { password, confirm: true }
+      );
+      return data;
     },
   });
 }

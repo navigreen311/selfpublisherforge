@@ -2,6 +2,19 @@
   "title": "Operaciones de Publicación",
   "subtitle": "Administre sus cuentas de publicación, exporte manuscritos y rastree listados.",
   "newExport": "Nueva Exportación",
+  "tabs": {
+    "accounts": "Cuentas",
+    "exports": "Exportaciones",
+    "listings": "Fichas",
+    "isbns": "ISBN",
+    "pricing": "Precios"
+  },
+  "stats": {
+    "connectedAccounts": "Cuentas conectadas",
+    "activeListings": "Fichas activas",
+    "pendingExports": "Exportaciones pendientes",
+    "totalRevenue": "Ingresos totales"
+  },
   "quickActions": {
     "exportManuscript": {
       "title": "Exportar Manuscrito",
@@ -19,6 +32,35 @@
     "title": "Cuentas de Publicación",
     "connectAccount": "Conectar Cuenta",
     "cancel": "Cancelar",
+    "platform": "Plataforma",
+    "accountName": "Nombre de la cuenta",
+    "email": "Correo electrónico",
+    "connect": "Conectar",
+    "disconnect": "Desconectar",
+    "manage": "Gestionar",
+    "disconnecting": "Desconectando...",
+    "active": "Activa",
+    "inactive": "Inactiva",
+    "lastSynced": "Última sincronización: {date}",
+    "neverSynced": "Nunca sincronizada",
+    "disconnectTitle": "Desconectar cuenta",
+    "disconnectConfirm": "¿Seguro que quieres desconectar \"{name}\"? Se eliminará la conexión de la cuenta y dejarán de sincronizarse los datos de {platform}. Puedes volver a conectarla más adelante.",
+    "toast": {
+      "connected": "Cuenta conectada",
+      "connectFailed": "No se pudo conectar la cuenta",
+      "disconnected": "Cuenta desconectada",
+      "disconnectFailed": "No se pudo desconectar la cuenta"
+    },
+    "platforms": {
+      "kdp": "Amazon KDP",
+      "ingramSpark": "IngramSpark",
+      "draft2digital": "Draft2Digital",
+      "smashwords": "Smashwords",
+      "appleBooks": "Apple Books",
+      "barnesNoble": "Barnes & Noble",
+      "kobo": "Kobo",
+      "googlePlay": "Google Play Libros"
+    },
     "empty": {
       "title": "No hay cuentas conectadas",
       "description": "Conecte su primera cuenta de plataforma de publicación para comenzar.",
@@ -39,8 +81,234 @@
       }
     }
   },
+  "exports": {
+    "title": "Exportar manuscrito",
+    "selectBook": "Selecciona un libro",
+    "formats": {
+      "epub": "EPUB",
+      "pdf": "PDF",
+      "mobi": "MOBI",
+      "docx": "DOCX",
+      "epubDescription": "Para lectores electrónicos y distribución digital",
+      "pdfDescription": "Listo para imprenta en KDP e IngramSpark",
+      "mobiDescription": "Para dispositivos Kindle",
+      "docxDescription": "Para edición y revisión"
+    },
+    "configuration": {
+      "chooseFormat": "Elige el formato de exportación",
+      "selectTemplate": "Selecciona la plantilla de maquetación",
+      "exportOptions": "Opciones de exportación",
+      "includeToc": "Incluir índice",
+      "includeCover": "Incluir imagen de portada",
+      "includeIsbnBarcode": "Incluir código de barras del ISBN",
+      "trimSize": "Tamaño de corte",
+      "isbn": "ISBN",
+      "isbnPlaceholder": "978-0-123456-47-2",
+      "isbnHint": "10 o 13 dígitos, con guiones opcionales",
+      "isbnInvalid": "Formato de ISBN no válido. Debe ser un ISBN-10 o ISBN-13 válido."
+    },
+    "preview": "Vista previa",
+    "export": "Exportar",
+    "generate": "Generar {format}",
+    "generating": "Generando...",
+    "reviewAndGenerate": "Revisar y generar",
+    "history": "Historial de exportaciones",
+    "steps": {
+      "format": "Formato",
+      "template": "Plantilla",
+      "options": "Opciones",
+      "review": "Revisión"
+    },
+    "review": {
+      "format": "Formato",
+      "chapters": "Capítulos",
+      "tableOfContents": "Índice",
+      "trimSize": "Tamaño de corte",
+      "isbn": "ISBN",
+      "template": "Plantilla",
+      "yes": "Sí",
+      "no": "No"
+    },
+    "result": {
+      "title": "Exportación completada",
+      "file": "Archivo",
+      "size": "Tamaño"
+    },
+    "toast": {
+      "exportCompleted": "¡Exportación {format} completada!",
+      "exportFailed": "No se pudo generar {format}",
+      "isbnInvalid": "Formato de ISBN no válido"
+    },
+    "back": "Atrás",
+    "next": "Siguiente"
+  },
   "listings": {
-    "title": "Listados"
+    "title": "Listados",
+    "columns": {
+      "book": "Libro",
+      "platform": "Plataforma",
+      "status": "Estado",
+      "price": "Precio",
+      "rank": "Clasificación",
+      "reviews": "Reseñas",
+      "lastSynced": "Última sincronización",
+      "actions": "Acciones"
+    },
+    "status": {
+      "active": "Activa",
+      "inactive": "Inactiva",
+      "draft": "Borrador",
+      "pending": "Pendiente",
+      "review": "En revisión",
+      "suspended": "Suspendida",
+      "archived": "Archivada"
+    },
+    "actions": {
+      "sync": "Sincronizar",
+      "view": "Ver",
+      "edit": "Editar",
+      "unpublish": "Retirar",
+      "republish": "Volver a publicar"
+    },
+    "untitled": "Sin título",
+    "never": "Nunca",
+    "noMatch": "Ninguna ficha coincide con tus filtros",
+    "loading": "Cargando fichas",
+    "empty": {
+      "title": "Aún no hay fichas",
+      "description": "Exporta tu libro y publícalo en una plataforma para ver aquí sus fichas."
+    },
+    "error": {
+      "failedToLoad": "No se pudieron cargar las fichas. Inténtalo de nuevo."
+    },
+    "toast": {
+      "syncStarted": "Sincronización iniciada",
+      "syncFailed": "No se pudo iniciar la sincronización"
+    }
+  },
+  "isbns": {
+    "title": "Gestión de ISBN",
+    "addIsbn": "Añadir ISBN",
+    "fields": {
+      "isbn": "ISBN",
+      "isbn10": "ISBN-10",
+      "isbn13": "ISBN-13",
+      "asin": "ASIN",
+      "format": "Formato",
+      "assignedTo": "Asignado a",
+      "publisher": "Editorial",
+      "registrationDate": "Fecha de registro",
+      "status": "Estado",
+      "notes": "Notas"
+    },
+    "status": {
+      "available": "Disponible",
+      "assigned": "Asignado",
+      "used": "Usado",
+      "reserved": "Reservado",
+      "expired": "Caducado"
+    },
+    "barcode": {
+      "title": "Código de barras del ISBN",
+      "generate": "Generar código de barras",
+      "download": "Descargar código de barras",
+      "preview": "Vista previa del código de barras",
+      "format": "Formato del código de barras",
+      "ean13": "EAN-13",
+      "withPrice": "Con extensión de precio"
+    },
+    "validation": {
+      "invalidIsbn10": "Formato de ISBN-10 no válido",
+      "invalidIsbn13": "Formato de ISBN-13 no válido",
+      "invalidAsin": "Formato de ASIN no válido. Debe tener 10 caracteres alfanuméricos.",
+      "isbnRequired": "El ISBN es obligatorio",
+      "isbnHint": "10 o 13 dígitos, con guiones opcionales",
+      "asinHint": "10 caracteres alfanuméricos (p. ej., B0XXXXXXXXX)"
+    },
+    "empty": {
+      "title": "No hay ISBN registrados",
+      "description": "Añade tu primer ISBN para empezar a gestionar los identificadores de tus libros."
+    },
+    "toast": {
+      "added": "ISBN añadido correctamente",
+      "addFailed": "No se pudo añadir el ISBN",
+      "deleted": "ISBN eliminado",
+      "deleteFailed": "No se pudo eliminar el ISBN"
+    }
+  },
+  "pricing": {
+    "title": "Precios",
+    "royaltyCalculator": "Calculadora de regalías",
+    "fields": {
+      "currency": "Moneda",
+      "listPrice": "Precio de lista",
+      "salePrice": "Precio de oferta",
+      "salePricePlaceholder": "Opcional",
+      "printCost": "Coste de impresión",
+      "deliveryCost": "Coste de entrega",
+      "royaltyRate": "Porcentaje de regalías",
+      "estimatedRoyalty": "Regalía estimada",
+      "netRevenue": "Ingresos netos",
+      "pricePerPage": "Precio por página"
+    },
+    "currencies": {
+      "usd": "USD",
+      "eur": "EUR",
+      "gbp": "GBP",
+      "cad": "CAD",
+      "aud": "AUD"
+    },
+    "competitorComparison": "Comparación con la competencia",
+    "competitorFields": {
+      "title": "Título del competidor",
+      "price": "Precio",
+      "rating": "Valoración",
+      "reviews": "Reseñas",
+      "rank": "Clasificación"
+    },
+    "buttons": {
+      "calculate": "Calcular regalías",
+      "recalculate": "Volver a calcular",
+      "comparePrice": "Comparar precios",
+      "savePrice": "Guardar precio",
+      "resetPrice": "Restablecer"
+    },
+    "sections": {
+      "basicInfo": "Información básica",
+      "discoverability": "Visibilidad",
+      "identifiers": "Identificadores",
+      "series": "Serie",
+      "pricing": "Precios",
+      "additionalDetails": "Detalles adicionales"
+    },
+    "metadata": {
+      "titleLabel": "Título",
+      "titleRequired": "Título *",
+      "subtitle": "Subtítulo",
+      "description": "Descripción",
+      "authors": "Autores (separados por comas)",
+      "authorsPlaceholder": "Ana Pérez, Juan García",
+      "language": "Idioma",
+      "publisher": "Editorial",
+      "keywords": "Palabras clave (separadas por comas, máx. {max})",
+      "keywordsPlaceholder": "thriller, suspense, misterio, detective",
+      "categories": "Categorías (separadas por comas, máx. {max})",
+      "categoriesPlaceholder": "Ficción > Thriller, Ficción > Misterio",
+      "seriesName": "Nombre de la serie",
+      "bookNumber": "Número del libro",
+      "pageCount": "Número de páginas",
+      "ageRange": "Rango de edad",
+      "ageRangePlaceholder": "p. ej., 12-18"
+    },
+    "toast": {
+      "metadataSaved": "Metadatos guardados correctamente",
+      "metadataFailed": "No se pudieron guardar los metadatos",
+      "priceSaved": "Precio guardado",
+      "priceFailed": "No se pudo guardar el precio"
+    },
+    "loading": "Cargando metadatos...",
+    "saving": "Guardando...",
+    "saveMetadata": "Guardar metadatos"
   },
   "export": {
     "breadcrumb": {
@@ -53,7 +321,8 @@
     "loading": "Cargando libros...",
     "error": {
       "failedToLoad": "Error al cargar libros",
-      "unexpectedError": "Ocurrió un error inesperado."
+      "unexpectedError": "Ocurrió un error inesperado.",
+      "failedToLoadChapters": "No se pudieron cargar los capítulos"
     },
     "empty": {
       "noBooksTitle": "No se encontraron libros",
@@ -83,6 +352,30 @@
     "title": "Validación KDP",
     "subtitle": "Validación previa al vuelo para requisitos de impresión y libro electrónico de Amazon KDP",
     "selectBook": "Seleccione Libro para Validar",
+    "preFlightTitle": "Validación previa de KDP",
+    "preFlightDescription": "Comprueba tu manuscrito frente a los requisitos de KDP antes de publicar",
+    "runValidation": "Ejecutar validación",
+    "running": "Ejecutando...",
+    "overallStatus": "Estado general",
+    "lastChecked": "Última comprobación: {date}",
+    "readinessScore": "Puntuación de preparación",
+    "errors": "Errores",
+    "warnings": "Advertencias",
+    "status": {
+      "passed": "Superada",
+      "failed": "Fallida",
+      "warnings": "Advertencias",
+      "pending": "Pendiente"
+    },
+    "empty": {
+      "title": "No hay resultados de validación",
+      "description": "Ejecuta una comprobación de validación para ver si tu libro cumple los requisitos de KDP",
+      "action": "Ejecutar la primera validación"
+    },
+    "loading": {
+      "title": "Ejecutando validación...",
+      "description": "Comprobando especificaciones de impresión, formato de libro electrónico, portada y cumplimiento"
+    },
     "toast": {
       "validationComplete": "Validación completada",
       "validationFailed": "Validación fallida",

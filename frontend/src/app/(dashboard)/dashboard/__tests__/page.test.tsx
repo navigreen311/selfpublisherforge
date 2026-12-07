@@ -1,3 +1,4 @@
+import { axe, toHaveNoViolations } from "jest-axe";
 import React from "react";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -199,6 +200,8 @@ const fullDashboardData = {
 };
 
 // ── Tests ────────────────────────────────────────────────────────────────
+
+expect.extend(toHaveNoViolations);
 
 describe("DashboardPage", () => {
   beforeEach(() => {
@@ -538,5 +541,17 @@ describe("DashboardPage", () => {
     expect(screen.getByText("Active Projects")).toBeInTheDocument();
     expect(screen.getByText("Books Published")).toBeInTheDocument();
     expect(screen.getAllByText("0").length).toBeGreaterThanOrEqual(3);
+  });
+
+  // P-24B (T-054): axe over the rendered page with data loaded.
+  it("has no axe accessibility violations", async () => {
+    (useDashboard as jest.Mock).mockReturnValue({
+      data: fullDashboardData,
+      isLoading: false,
+      error: null,
+      refetch: mockRefetch,
+    });
+    const { container } = renderWithProviders(<DashboardPage />);
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

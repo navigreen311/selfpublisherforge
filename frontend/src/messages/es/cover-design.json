@@ -14,12 +14,11 @@
   },
   "generator": {
     "title": "Generador de Portadas",
-    "subtitle": "Genera portadas de libros personalizadas con IA",
+    "subtitle": "Subtítulo",
     "aiGenerator": "Generador IA",
     "templates": "Plantillas",
     "linkToProject": "Vincular a Proyecto",
     "bookTitle": "Título del Libro",
-    "subtitle": "Subtítulo",
     "authorName": "Nombre del Autor",
     "genre": "Género",
     "mood": "Ambiente",
@@ -66,7 +65,11 @@
     "font": "Fuente",
     "size": "Tamaño",
     "color": "Color",
-    "position": "Posición"
+    "position": "Posición",
+    "saving": "Guardando...",
+    "saved": "Guardado",
+    "saveFailed": "No se pudo guardar",
+    "exportFailed": "No se pudo exportar"
   },
   "abTest": {
     "title": "Prueba A/B",
@@ -105,5 +108,44 @@
     "aiGenerator": "Generador IA",
     "templates": "Plantillas",
     "templatesDescription": "Explora y selecciona entre nuestras plantillas diseñadas profesionalmente. Puedes personalizarlas después de la selección."
+  },
+  "competitor": {
+    "keywordsPlaceholder": "Introduce palabras clave (p. ej., suspense romántico, fantasía oscura)...",
+    "imageUrlsLabel": "URL de imágenes de portadas de la competencia (una por línea)",
+    "imageUrlsPlaceholder": "https://example.com/cover.jpg",
+    "analyze": "Analizar",
+    "analyzing": "Analizando...",
+    "help": "Pega las URL de las imágenes de portadas de la competencia para medir sus colores, brillo y ambiente.",
+    "visionUnavailable": "El análisis de tipografía, composición y estilo de imagen necesita un modelo de visión y aún no está disponible.",
+    "keyInsights": "Conclusiones clave",
+    "mood": "Ambiente",
+    "colors": "Colores",
+    "score": "Puntuación",
+    "typography": "Tipografía",
+    "layout": "Composición",
+    "imageryStyle": "Estilo de imagen",
+    "unavailable": "No disponible",
+    "noCovers": "No se analizaron portadas de la competencia. Añade URL de imágenes para analizar portadas concretas.",
+    "empty": "Introduce palabras clave para analizar las portadas de la competencia en tu nicho.",
+    "analyzedOne": "{count} portada de la competencia analizada",
+    "analyzedMany": "{count} portadas de la competencia analizadas"
+  },
+  "vote": {
+    "loading": "Cargando",
+    "notFoundTitle": "Este enlace de votación no es válido",
+    "notFoundBody": "Es posible que la prueba de portadas se haya eliminado o que el enlace se copiara mal.",
+    "errorTitle": "Algo salió mal",
+    "errorBody": "No pudimos cargar esta prueba de portadas. Inténtalo de nuevo más tarde.",
+    "prompt": "¿Qué portada elegirías? Toca una para votar.",
+    "closed": "Esta prueba de portadas ha terminado. Gracias por tu interés.",
+    "thanks": "¡Gracias por votar!",
+    "voteFailed": "No se pudo registrar tu voto. Inténtalo de nuevo.",
+    "coverAlt": "Opción de portada {index}: {title}",
+    "option": "Opción {index}",
+    "sending": "Enviando...",
+    "voteFor": "Votar por la opción {index}",
+    "percent": "({percent}%)",
+    "voteOne": "{count} voto",
+    "voteMany": "{count} votos"
   }
 }

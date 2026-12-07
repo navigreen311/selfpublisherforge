@@ -1,0 +1,78 @@
+{
+  "title": "Webhooks",
+  "subtitle": "Sende signierte HTTP-Benachrichtigungen an deine eigenen Systeme, wenn in deiner Organisation etwas passiert.",
+  "docsHint": "Jede Anfrage enthält einen X-SPF-Signature-Header (HMAC-SHA256 aus Zeitstempel und Body). Prüfe ihn mit dem Geheimnis deines Endpunkts.",
+  "loading": "Webhooks werden geladen…",
+  "loadError": "Webhooks konnten nicht geladen werden. Du brauchst die Rolle Eigentümer oder Administrator.",
+  "empty": "Noch keine Endpunkte. Füge einen hinzu, um Ereignisse zu empfangen.",
+  "create": {
+    "heading": "Endpunkt hinzufügen",
+    "url": "Endpunkt-URL",
+    "urlPlaceholder": "https://example.com/webhooks/spf",
+    "description": "Beschreibung (optional)",
+    "events": "Ereignisse",
+    "allEvents": "Alle Ereignisse (*)",
+    "submit": "Endpunkt hinzufügen",
+    "submitting": "Wird hinzugefügt…",
+    "urlRequired": "Gib die URL ein, an die Ereignisse gesendet werden sollen.",
+    "eventsRequired": "Wähle mindestens ein Ereignis.",
+    "failed": "Der Endpunkt konnte nicht hinzugefügt werden: {error}"
+  },
+  "secret": {
+    "createdTitle": "Endpunkt hinzugefügt – kopiere jetzt sein Signaturgeheimnis",
+    "rotatedTitle": "Neues Signaturgeheimnis – jetzt kopieren",
+    "warning": "Das Geheimnis wird nur dieses eine Mal angezeigt. Bewahre es in deinem Secret-Manager auf.",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "dismiss": "Ich habe es gespeichert"
+  },
+  "table": {
+    "url": "URL",
+    "events": "Ereignisse",
+    "status": "Status",
+    "lastDelivery": "Letzte Zustellung",
+    "actions": "Aktionen",
+    "never": "Nie"
+  },
+  "status": {
+    "active": "Aktiv",
+    "inactive": "Aus",
+    "disabled": "Deaktiviert"
+  },
+  "disabledReason": "Automatisch ausgeschaltet: {reason}. Schalte ihn wieder ein, um fortzufahren.",
+  "actions": {
+    "toggle": "Aktiviert",
+    "sendTest": "Testereignis senden",
+    "testQueued": "Testereignis eingereiht – das Ergebnis steht im Zustellungsprotokoll.",
+    "rotate": "Geheimnis rotieren",
+    "rotateConfirm": "Ein neues Geheimnis ausstellen? Das alte signiert 24 Stunden lang zusätzlich zum neuen.",
+    "deliveries": "Zustellungen",
+    "hideDeliveries": "Zustellungen ausblenden",
+    "delete": "Löschen",
+    "deleteConfirm": "Diesen Endpunkt und sein Zustellungsprotokoll löschen?"
+  },
+  "deliveries": {
+    "heading": "Zustellungsprotokoll",
+    "empty": "Noch keine Zustellungen.",
+    "event": "Ereignis",
+    "status": "Status",
+    "attempts": "Versuche",
+    "code": "HTTP",
+    "created": "Erstellt",
+    "view": "Details",
+    "test": "Test",
+    "nextAttempt": "Nächster Versuch {time}",
+    "filterAll": "Alle",
+    "attemptHeading": "Versuche",
+    "latency": "{ms} ms",
+    "noResponse": "Keine Antwort",
+    "payload": "Nutzlast",
+    "close": "Schließen"
+  },
+  "deliveryStatus": {
+    "pending": "Ausstehend",
+    "succeeded": "Zugestellt",
+    "failed": "Fehlgeschlagen",
+    "cancelled": "Abgebrochen"
+  }
+}

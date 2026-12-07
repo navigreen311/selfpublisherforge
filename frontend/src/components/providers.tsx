@@ -2,8 +2,11 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { NextIntlClientProvider, type AbstractIntlMessages } from "next-intl";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
+import type { Locale } from "@/i18n/config";
+import { loadLocaleMessages } from "@/lib/locale-messages";
+import { useUIStore } from "@/lib/store";
 
 // Base messages (flat structure)
 import baseMessages from "@/messages/en.json";
@@ -100,8 +103,39 @@ export function Providers({ children }: { children: React.ReactNode }) {
       })
   );
 
+  // The saved interface language (Settings > Preferences, synced on login by
+  // PreferencesSync). The first render is always English, matching the server
+  // render; another locale's messages load on demand and then replace it.
+  const locale = useUIStore((s) => s.locale) ?? "en";
+  const [active, setActive] = useState<{ locale: Locale; messages: Record<string, unknown> }>({
+    locale: "en",
+    messages,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    loadLocaleMessages(locale, messages)
+      .then((loaded) => {
+        if (!cancelled) setActive({ locale: loaded === messages ? "en" : locale, messages: loaded });
+      })
+      .catch(() => {
+        if (!cancelled) setActive({ locale: "en", messages });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [locale]);
+
+  useEffect(() => {
+    if (typeof document !== "undefined") document.documentElement.lang = active.locale;
+  }, [active.locale]);
+
   return (
-    <NextIntlClientProvider locale="en" timeZone="America/New_York" messages={messages as AbstractIntlMessages}>
+    <NextIntlClientProvider
+      locale={active.locale}
+      timeZone="America/New_York"
+      messages={active.messages as AbstractIntlMessages}
+    >
       <QueryClientProvider client={queryClient}>
         {children}
         <Toaster position="top-right" />

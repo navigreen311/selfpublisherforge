@@ -1,0 +1,74 @@
+{
+  "title": "Read-through der Reihe",
+  "subtitle": "Welcher Anteil der Leser von Band 1 jeden späteren Band der Reihe weiterliest.",
+  "windowLabel": "Zeitraum",
+  "windowDays": "{days} Tage",
+  "loadError": "Reihenanalysen konnten nicht geladen werden.",
+  "empty": {
+    "title": "Noch keine Reihen",
+    "description": "Reihen werden unter „Spezialbücher“ angelegt. Sobald eine Reihe existiert, ordne hier ihre Bücher in Lesereihenfolge, um den Read-through zu sehen."
+  },
+  "list": {
+    "heading": "Reihen",
+    "books": "{count} Bücher",
+    "headline": "Band 1 → letzter Band",
+    "select": "Ansehen"
+  },
+  "state": {
+    "ok": "OK",
+    "insufficient_data": "Zu wenige Daten"
+  },
+  "reason": {
+    "fewer_than_two_books": "Die Reihe braucht mindestens zwei Bücher in Lesereihenfolge.",
+    "no_sales_data": "In diesem Zeitraum wurden für kein Buch Verkäufe erfasst.",
+    "book_one_readers_unknown": "Band 1 hat gelesene KENP-Seiten, aber keine KENP-Seitenzahl, daher sind seine Leser unbekannt.",
+    "book_one_below_minimum": "Band 1 hat in diesem Zeitraum weniger Leser als das Minimum ({minimum}).",
+    "kenp_page_count_unknown": "Es wurden KENP-Seiten gelesen, aber das Buch hat keine KENP-Seitenzahl.",
+    "previous_book_readers_unknown": "Die Leser des vorherigen Bands sind unbekannt.",
+    "previous_book_has_no_readers": "Der vorherige Band hatte in diesem Zeitraum keine Leser."
+  },
+  "source": {
+    "sales_data": "Tägliche Verkäufe (Einheiten + KENP)",
+    "royalty_records": "Tantiemenabrechnungen (nur Einheiten)",
+    "none": "Keine Daten"
+  },
+  "method": {
+    "heading": "So wird berechnet",
+    "readers": "Leser",
+    "fromBookOne": "Read-through ab Band 1",
+    "fromPrevious": "Read-through ab dem vorherigen Band",
+    "window": "Zeitraum",
+    "dataSource": "Datenquelle",
+    "minimum": "Mindestzahl Leser von Band 1: {minimum}"
+  },
+  "funnel": {
+    "heading": "Trichter, {start} bis {end}",
+    "source": "Quelle: {source}",
+    "position": "Band {position}",
+    "units": "Einheiten",
+    "kenp": "KENP-Seiten",
+    "readers": "Leser",
+    "fromBookOne": "Ab Band 1",
+    "fromPrevious": "Ab vorherigem",
+    "notAvailable": "—"
+  },
+  "trend": {
+    "heading": "Trend",
+    "period": "Zeitraum",
+    "bookOneReaders": "Leser von Band 1",
+    "seriesReadThrough": "Band 1 → letzter Band",
+    "status": "Status"
+  },
+  "books": {
+    "heading": "Bücher in Lesereihenfolge",
+    "add": "Buch hinzufügen",
+    "addPlaceholder": "Buch auswählen",
+    "moveUp": "{title} nach oben verschieben",
+    "moveDown": "{title} nach unten verschieben",
+    "remove": "{title} entfernen",
+    "save": "Reihenfolge speichern",
+    "saved": "Reihenfolge gespeichert",
+    "saveError": "Die Reihenfolge konnte nicht gespeichert werden.",
+    "noPageCount": "keine KENP-Seitenzahl"
+  }
+}

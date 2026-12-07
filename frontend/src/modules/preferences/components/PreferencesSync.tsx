@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { api } from "@/lib/api";
 import { useAuthStore, useUIStore } from "@/lib/store";
+import { isValidLocale } from "@/i18n/config";
 import { PREFERENCES_URL, type Preferences, type Theme } from "../hooks";
 
 /** sessionStorage flag: the landing-page redirect already ran for this login. */
@@ -28,11 +29,11 @@ function sessionFlag(get: boolean, value?: string): string | null {
  *   but has a non-default local theme, that local choice is uploaded once.
  * - Afterwards, any theme change made anywhere (the header toggle, the
  *   preferences tab) is saved to the server.
+ * - The saved interface language is applied (providers.tsx loads its messages).
  * - Once per login, a visit to /dashboard is redirected to the user's default
  *   landing page.
  *
- * Renders nothing. Mount it once in the dashboard layout (escalated: the
- * layout is a shared file); the P-22 pages mount it themselves meanwhile.
+ * Renders nothing. Mounted once in the dashboard layout (P-24B).
  */
 export function PreferencesSync() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -69,6 +70,11 @@ export function PreferencesSync() {
         } else {
           serverTheme.current = data.theme;
           if (local !== data.theme) setTheme(data.theme);
+        }
+        // The saved interface language follows the user to every device.
+        if (typeof data.language === "string" && isValidLocale(data.language)) {
+          const ui = useUIStore.getState();
+          if (typeof ui.setLocale === "function" && ui.locale !== data.language) ui.setLocale(data.language);
         }
 
         if (

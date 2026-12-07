@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { User } from "@/types";
+import type { Locale } from "@/i18n/config";
 
 interface Notification {
   id: string;
@@ -29,11 +30,14 @@ interface UIState {
   sidebarCollapsed: boolean;
   sidebarMobileOpen: boolean;
   theme: "light" | "dark" | "system";
+  /** Interface language; synced from the user's saved preferences on login. */
+  locale: Locale;
   notifications: Notification[];
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setSidebarMobileOpen: (open: boolean) => void;
   setTheme: (theme: "light" | "dark" | "system") => void;
+  setLocale: (locale: Locale) => void;
   addNotification: (notification: Omit<Notification, "id" | "read" | "createdAt">) => void;
   markNotificationRead: (id: string) => void;
   clearNotifications: () => void;
@@ -84,12 +88,14 @@ export const useUIStore = create<UIState>()(
       sidebarCollapsed: false,
       sidebarMobileOpen: false,
       theme: "system",
+      locale: "en",
       notifications: [],
       toggleSidebar: () =>
         set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
       setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
       setSidebarMobileOpen: (sidebarMobileOpen) => set({ sidebarMobileOpen }),
       setTheme: (theme) => set({ theme }),
+      setLocale: (locale) => set({ locale }),
       addNotification: (notification) =>
         set((state) => ({
           notifications: [
@@ -116,6 +122,7 @@ export const useUIStore = create<UIState>()(
       partialize: (state) => ({
         sidebarCollapsed: state.sidebarCollapsed,
         theme: state.theme,
+        locale: state.locale,
       }),
     }
   )

@@ -97,5 +97,14 @@
     "loadingWorkflows": "Cargando flujos de trabajo...",
     "noWorkflows": "Aún no se han creado flujos de trabajo. Haga clic en \"Nuevo Flujo de Trabajo\" para comenzar.",
     "stepsCount": "{count} pasos"
-  }
+  },
+  "createAgent": "Nuevo agente",
+  "emergencyStopActiveTitle": "Los agentes están detenidos",
+  "emergencyStopActiveSince": "La parada de emergencia está activa desde {time}.",
+  "emergencyStopActiveBody": "El trabajo de agentes en curso se canceló y se rechazan nuevas tareas de agentes hasta que un propietario o administrador los reanude.",
+  "resumeAgents": "Reanudar agentes",
+  "resumeAgentsLabel": "Desactivar la parada de emergencia y permitir nuevo trabajo de agentes",
+  "resuming": "Reanudando...",
+  "resumeAskAdmin": "Solo un propietario o administrador puede reanudar los agentes.",
+  "resumeFailed": "No se pudieron reanudar los agentes. Inténtalo de nuevo."
 }

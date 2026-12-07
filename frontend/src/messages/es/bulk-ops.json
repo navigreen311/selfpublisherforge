@@ -1,0 +1,55 @@
+{
+  "toolbar": {
+    "label": "Acciones masivas",
+    "selected": "{count} seleccionados",
+    "selectAll": "Seleccionar todo",
+    "clear": "Borrar selección",
+    "working": "Procesando"
+  },
+  "select": {
+    "project": "Seleccionar el proyecto {title}",
+    "mode": "Seleccionar",
+    "done": "Listo"
+  },
+  "actions": {
+    "status": "Cambiar estado",
+    "statusPlaceholder": "Cambiar estado…",
+    "tag": "Etiquetar",
+    "exportCsv": "Exportar CSV",
+    "exportJson": "Exportar JSON",
+    "delete": "Eliminar"
+  },
+  "status": {
+    "draft": "Borrador",
+    "active": "Activo",
+    "completed": "Completado",
+    "archived": "Archivado"
+  },
+  "tagDialog": {
+    "title": "Etiquetar {count} proyectos",
+    "description": "Etiquetas separadas por comas para añadir o quitar. Las etiquetas se guardan en minúsculas.",
+    "add": "Añadir etiquetas",
+    "remove": "Quitar etiquetas",
+    "addPlaceholder": "p. ej. lanzamiento de primavera, romance",
+    "removePlaceholder": "p. ej. campaña antigua",
+    "apply": "Aplicar",
+    "cancel": "Cancelar",
+    "empty": "Introduce al menos una etiqueta para añadir o quitar."
+  },
+  "deleteDialog": {
+    "title": "¿Eliminar {count} proyectos?",
+    "description": "Los proyectos seleccionados se mueven a la papelera (eliminación reversible) y la eliminación queda registrada en el registro de auditoría.",
+    "confirm": "Eliminar",
+    "cancel": "Cancelar"
+  },
+  "result": {
+    "summary": "{succeeded} de {requested} completados",
+    "failedSome": "{failed} no se pudieron cambiar:",
+    "not_found": "no encontrado o ya no disponible",
+    "forbidden": "no permitido para tu rol",
+    "exported": "Se descargó {filename}",
+    "exportedCounts": "Se descargó {filename}: {exported} exportados, {failed} omitidos",
+    "error": "La acción masiva falló: {message}",
+    "dismiss": "Cerrar"
+  }
+}

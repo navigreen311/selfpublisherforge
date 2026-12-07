@@ -7,12 +7,14 @@ import { SkipLink } from "@/components/shared/SkipLink";
 import { KeyboardShortcutsProvider } from "@/components/shared/KeyboardShortcutsProvider";
 import { Breadcrumb } from "@/components/ui/breadcrumb";
 import { PageSkeleton } from "@/components/ui/skeleton";
+import { PreferencesSync } from "@/modules/preferences/components/PreferencesSync";
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex h-screen">
       <SkipLink />
       <KeyboardShortcutsProvider />
+      <PreferencesSync />
       <Sidebar />
       <MobileNav />
       <div className="flex-1 flex flex-col overflow-hidden">
