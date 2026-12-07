@@ -32,23 +32,70 @@ TASK_QUEUES = (
 )
 
 # ---------------------------------------------------------------------------
-# Routing Map — maps task name prefixes to queues
+# Worker task modules (P-23: every entry must be an importable module)
 # ---------------------------------------------------------------------------
+TASK_MODULES = (
+    "app.tasks.advertising",
+    "app.tasks.agent_system",
+    "app.tasks.analytics",
+    "app.tasks.competitor_finder",
+    "app.tasks.dead_letter",
+    "app.tasks.knowledge_vault",
+    "app.tasks.market_intelligence",
+    "app.tasks.marketing",
+    "app.tasks.notifications",
+    "app.tasks.portfolio_economics",
+    "app.tasks.pricing_automation",
+    "app.tasks.production_pipeline",
+    "app.tasks.publishing_ops",
+    "app.tasks.review_intelligence",
+    "app.tasks.style_cloning",
+    "app.tasks.audiobook_tasks",
+    "app.tasks.mastering_tasks",
+    "app.tasks.specialty_tasks",
+    "app.tasks.sweeps",  # P-23: per-org fan-out sweeps for beat
+    "app.modules.notifications.tasks",  # P-08: notifications.deliver_deferred
+)
+
+# ---------------------------------------------------------------------------
+# Routing Map — task name (or glob) -> queue
+# ---------------------------------------------------------------------------
+# Every key names a registered task, or is a glob that matches at least one
+# (tests/unit/test_p23_task_registry.py checks). Unrouted tasks go to the
+# default queue. The worker consumes every queue in TASK_QUEUES.
+_AI = {"queue": "ai_queue", "routing_key": "ai"}
+_EMAIL = {"queue": "email_queue", "routing_key": "email"}
+_FILE = {"queue": "file_queue", "routing_key": "file"}
+_ANALYTICS = {"queue": "analytics_queue", "routing_key": "analytics"}
+_DEFAULT = {"queue": "default", "routing_key": "default"}
+
 TASK_ROUTES = {
-    "app.tasks.ai_tasks.*": {"queue": "ai_queue", "routing_key": "ai"},
-    "app.tasks.email_tasks.*": {"queue": "email_queue", "routing_key": "email"},
-    "app.tasks.file_tasks.*": {"queue": "file_queue", "routing_key": "file"},
-    "app.tasks.analytics_tasks.*": {"queue": "analytics_queue", "routing_key": "analytics"},
-    "app.tasks.advertising.*": {"queue": "default", "routing_key": "default"},
-    # Platform sprint (P-00): routes for tasks the packages will create. The
-    # names are the contract -- a package defines its task with exactly this
-    # ``name=``. A route for a task that does not exist yet is inert.
-    "webhooks.deliver": {"queue": "default", "routing_key": "default"},  # P-06
-    "publishing.finalize_export": {"queue": "file_queue", "routing_key": "file"},  # P-03
-    "analytics.import_royalties": {"queue": "analytics_queue", "routing_key": "analytics"},  # P-05
-    "privacy.export": {"queue": "file_queue", "routing_key": "file"},  # P-12
-    "privacy.erase": {"queue": "default", "routing_key": "default"},  # P-12
-    "proof_orders.poll": {"queue": "default", "routing_key": "default"},  # P-11
+    # LLM / generation workloads
+    "agent_system.execute_task": _AI,
+    "agent_system.execute_workflow": _AI,
+    "style_cloning.*": _AI,
+    "marketing.generate_launch_plan_async": _AI,
+    "app.tasks.audiobook_tasks.*": _AI,
+    "app.tasks.specialty_tasks.*": _AI,
+    "mastering.*": _FILE,
+    # Email / notification delivery
+    "notifications.*": _EMAIL,
+    "marketing.send_*": _EMAIL,
+    # Analytics and market data
+    "analytics.*": _ANALYTICS,
+    "app.tasks.market_intelligence.*": _ANALYTICS,
+    "review_intelligence.*": _ANALYTICS,
+    "competitor_finder.*": _ANALYTICS,
+    "portfolio_economics.*": _ANALYTICS,
+    "app.tasks.advertising.*": _DEFAULT,
+    # Platform sprint (P-00 contract names): a package defines its task with
+    # exactly this ``name=``.
+    "webhooks.deliver": _DEFAULT,  # P-06
+    "publishing.finalize_export": _FILE,  # P-03
+    "analytics.import_royalties": _ANALYTICS,  # P-05
+    "privacy.export": _FILE,  # P-12
+    "privacy.erase": _DEFAULT,  # P-12
+    "proof_orders.poll": _DEFAULT,  # P-11
 }
 
 # ---------------------------------------------------------------------------
@@ -70,6 +117,9 @@ PLATFORM_TASK_MODULES = (
 #   webhooks.deliver with no arguments = sweep the platform_events outbox and
 #   deliver what is due (retries included); P-06 defines that contract.
 #   proof_orders.poll = poll the print vendor for order status changes.
+#   privacy.erase with no arguments = erase every request whose grace period
+#   has ended (catches a lost delayed message); privacy.expire_exports =
+#   delete export bundles past their TTL.
 PLATFORM_BEAT_ENTRIES: dict[str, tuple[str, dict]] = {
     "webhooks-deliver-sweep": (
         "app.tasks.webhooks",
@@ -78,6 +128,14 @@ PLATFORM_BEAT_ENTRIES: dict[str, tuple[str, dict]] = {
     "proof-orders-poll": (
         "app.tasks.proof_orders",
         {"task": "proof_orders.poll", "schedule": 15 * 60.0, "options": {"queue": "default"}},
+    ),
+    "privacy-erase-sweep": (
+        "app.tasks.privacy",
+        {"task": "privacy.erase", "schedule": 60 * 60.0, "options": {"queue": "default"}},
+    ),
+    "privacy-expire-exports-sweep": (
+        "app.tasks.privacy",
+        {"task": "privacy.expire_exports", "schedule": 60 * 60.0, "options": {"queue": "default"}},
     ),
 }
 

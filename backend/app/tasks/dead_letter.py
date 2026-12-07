@@ -1,4 +1,11 @@
-"""Dead letter queue — stores failed tasks/events for inspection and manual retry."""
+"""Dead letter queue — stores failed tasks/events for inspection and manual retry.
+
+Tasks reach it through :func:`record_task_failure`, which the task base class
+(``app.tasks.base.ReliableTask.on_failure``) calls when a task fails for good:
+a permanent error (never retried) or a transient one whose retries are
+exhausted. Storage is the Redis client from ``app.tasks.reliability`` (an
+in-memory stand-in under ``ENVIRONMENT=test``).
+"""
 
 from __future__ import annotations
 
@@ -139,3 +146,73 @@ class DeadLetterQueue:
         dl.status = new_status
         self._redis.set(f"{DLQ_DETAIL_PREFIX}{dl_id}", json.dumps(dl.to_dict()))
         return True
+
+
+# ---------------------------------------------------------------------------
+# Routing failed tasks here (P-23)
+# ---------------------------------------------------------------------------
+
+_MAX_ERROR_CHARS = 2000
+
+
+def get_dead_letter_queue() -> DeadLetterQueue:
+    """The dead-letter queue on the task layer's Redis client."""
+    from app.tasks.reliability import get_task_redis
+
+    return DeadLetterQueue(get_task_redis())
+
+
+def _json_safe(value: object) -> object:
+    """Round-trip through JSON so the stored payload is always serialisable."""
+    return json.loads(json.dumps(value, default=str))
+
+
+def record_task_failure(
+    *,
+    task_name: str,
+    task_id: str | None,
+    args: tuple | list | None,
+    kwargs: dict | None,
+    exc: BaseException,
+    retries: int,
+    max_retries: int | None,
+    org_id: str | None = None,
+    correlation_id: str | None = None,
+    permanent: bool,
+    queue: DeadLetterQueue | None = None,
+) -> str | None:
+    """Store a task that failed for good. Returns the dead-letter id.
+
+    Never raises: a dead-letter store that is down must not hide the task's
+    own failure (it is logged instead).
+    """
+    try:
+        dead_letter = DeadLetter(
+            source_type="task",
+            source_name=task_name,
+            payload={
+                "task_id": task_id,
+                "args": _json_safe(list(args or [])),
+                "kwargs": _json_safe(dict(kwargs or {})),
+                "reason": "permanent_error" if permanent else "retries_exhausted",
+            },
+            error_message=str(exc)[:_MAX_ERROR_CHARS],
+            error_type=type(exc).__name__,
+            retry_count=int(retries or 0),
+            max_retries=int(max_retries or 0),
+            org_id=str(org_id) if org_id else None,
+            correlation_id=correlation_id,
+        )
+        dl_id = (queue or get_dead_letter_queue()).add(dead_letter)
+        logger.error(
+            "Task dead-lettered | task=%s id=%s reason=%s error=%s dl_id=%s",
+            task_name,
+            task_id,
+            dead_letter.payload["reason"],
+            dead_letter.error_type,
+            dl_id,
+        )
+        return dl_id
+    except Exception:  # - see docstring
+        logger.exception("Could not dead-letter failed task %s[%s]", task_name, task_id)
+        return None

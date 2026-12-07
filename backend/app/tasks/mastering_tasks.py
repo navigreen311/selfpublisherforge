@@ -22,10 +22,12 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from uuid import UUID
 
 from celery.exceptions import SoftTimeLimitExceeded
 
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +58,7 @@ def _publish_event(project_id: str, event_type: str, data: dict) -> None:
 
 @celery_app.task(
     name="mastering.master_audiobook",
+    base=OrgScopedTask,
     bind=True,
     max_retries=2,
     default_retry_delay=60,
@@ -63,7 +66,7 @@ def _publish_event(project_id: str, event_type: str, data: dict) -> None:
     soft_time_limit=1800,
     time_limit=3600,
 )
-def master_audiobook_task(self, job_id: str, project_id: str) -> dict:
+def master_audiobook_task(self, job_id: str, project_id: str, org_id: str | None = None) -> dict:
     """Merge all approved chapters into a final audiobook and apply mastering chain.
 
     Parameters
@@ -72,6 +75,10 @@ def master_audiobook_task(self, job_id: str, project_id: str) -> dict:
         UUID of the ``AudiobookGenerationJob`` tracking this mastering run.
     project_id : str
         UUID of the ``AudiobookProject`` to master.
+    org_id : str
+        The project's organization (required: OrgScopedTask refuses a call
+        without it). The project is loaded by ``(id, org_id)`` and the job
+        through that project, so a mismatched id finds nothing.
 
     Returns
     -------
@@ -93,16 +100,34 @@ def master_audiobook_task(self, job_id: str, project_id: str) -> dict:
 
     async def _process():
         async with async_session() as db:
+            project = (
+                await db.execute(
+                    select(AudiobookProject).where(
+                        AudiobookProject.id == UUID(str(project_id)), AudiobookProject.org_id == UUID(str(org_id))
+                    )
+                )
+            ).scalar_one_or_none()
             job = (
-                await db.execute(select(AudiobookGenerationJob).where(AudiobookGenerationJob.id == job_id))
-            ).scalar_one()
-            project = (await db.execute(select(AudiobookProject).where(AudiobookProject.id == project_id))).scalar_one()
+                (
+                    await db.execute(
+                        select(AudiobookGenerationJob).where(
+                            AudiobookGenerationJob.id == UUID(str(job_id)),
+                            AudiobookGenerationJob.audiobook_project_id == project.id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if project is not None
+                else None
+            )
+            if project is None or job is None:
+                logger.warning("master_audiobook: job %s / project %s not found in org %s", job_id, project_id, org_id)
+                return {"status": "not_found"}
             chapters = (
                 (
                     await db.execute(
                         select(AudiobookChapter)
                         .where(
-                            AudiobookChapter.audiobook_project_id == project_id,
+                            AudiobookChapter.audiobook_project_id == project.id,
                             AudiobookChapter.status == "approved",
                         )
                         .order_by(AudiobookChapter.chapter_number)
@@ -229,7 +254,7 @@ def master_audiobook_task(self, job_id: str, project_id: str) -> dict:
         logger.error("Mastering failed for project %s: %s", project_id, exc, exc_info=True)
         # Best-effort: mark the job as failed
         try:
-            _mark_job_failed(job_id, str(exc))
+            _mark_job_failed(job_id, str(org_id), str(exc))
         except Exception:
             logger.warning("Could not mark job %s as failed", job_id, exc_info=True)
         raise self.retry(exc=exc) from exc
@@ -237,19 +262,23 @@ def master_audiobook_task(self, job_id: str, project_id: str) -> dict:
         loop.close()
 
 
-def _mark_job_failed(job_id: str, error_message: str) -> None:
+def _mark_job_failed(job_id: str, org_id: str, error_message: str) -> None:
     """Synchronously mark a generation job as failed (best-effort)."""
     import asyncio
 
     from sqlalchemy import select
 
     from app.database import async_session
-    from app.models.audiobook import AudiobookGenerationJob
+    from app.models.audiobook import AudiobookGenerationJob, AudiobookProject
 
     async def _update():
         async with async_session() as db:
             job = (
-                await db.execute(select(AudiobookGenerationJob).where(AudiobookGenerationJob.id == job_id))
+                await db.execute(
+                    select(AudiobookGenerationJob)
+                    .join(AudiobookProject, AudiobookProject.id == AudiobookGenerationJob.audiobook_project_id)
+                    .where(AudiobookGenerationJob.id == UUID(str(job_id)), AudiobookProject.org_id == UUID(org_id))
+                )
             ).scalar_one_or_none()
             if job:
                 job.status = "failed"
@@ -270,6 +299,7 @@ def _mark_job_failed(job_id: str, error_message: str) -> None:
 
 @celery_app.task(
     name="mastering.validate_audiobook",
+    base=OrgScopedTask,
     bind=True,
     max_retries=1,
     default_retry_delay=30,
@@ -277,7 +307,7 @@ def _mark_job_failed(job_id: str, error_message: str) -> None:
     soft_time_limit=1800,
     time_limit=3600,
 )
-def validate_audiobook_task(self, project_id: str) -> dict:
+def validate_audiobook_task(self, project_id: str, org_id: str | None = None) -> dict:
     """Run ACX / platform validation on all chapter audio files.
 
     Parameters
@@ -295,16 +325,26 @@ def validate_audiobook_task(self, project_id: str) -> dict:
     from sqlalchemy import select
 
     from app.database import async_session
-    from app.models.audiobook import AudiobookChapter
+    from app.models.audiobook import AudiobookChapter, AudiobookProject
     from app.services.voiceforge.audio_processor import AudioProcessor
 
     async def _process():
         async with async_session() as db:
+            project = (
+                await db.execute(
+                    select(AudiobookProject.id).where(
+                        AudiobookProject.id == UUID(str(project_id)), AudiobookProject.org_id == UUID(str(org_id))
+                    )
+                )
+            ).scalar_one_or_none()
+            if project is None:
+                logger.warning("validate_audiobook: project %s not found in org %s", project_id, org_id)
+                return {"status": "not_found"}
             chapters = (
                 (
                     await db.execute(
                         select(AudiobookChapter)
-                        .where(AudiobookChapter.audiobook_project_id == project_id)
+                        .where(AudiobookChapter.audiobook_project_id == project)
                         .order_by(AudiobookChapter.chapter_number)
                     )
                 )
@@ -379,6 +419,7 @@ def validate_audiobook_task(self, project_id: str) -> dict:
 
 @celery_app.task(
     name="mastering.clone_voice",
+    base=OrgScopedTask,
     bind=True,
     max_retries=1,
     default_retry_delay=30,

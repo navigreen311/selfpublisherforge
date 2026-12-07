@@ -29,6 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.database import async_session
 from app.models.market import CompetitorBook, MarketCategory, MarketSnapshot
 from app.tasks import celery_app
+from app.tasks.base import SweepTask
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,8 @@ def _run_async(coro):
 
 @celery_app.task(
     name="app.tasks.market_intelligence.refresh_category_data",
+    base=SweepTask,
+    sweep_reason="refresh platform-wide market category data",
     bind=True,
     max_retries=3,
     default_retry_delay=60,
@@ -62,6 +65,8 @@ def refresh_category_data(self):
     updates the local ``market_categories`` table.
     """
     logger.info("Starting category data refresh")
+    if _amazon_not_configured():
+        return _skipped("refresh_category_data")
 
     async def _refresh():
         from app.modules.market_intelligence.amazon_client import get_amazon_client
@@ -106,6 +111,31 @@ def refresh_category_data(self):
         raise self.retry(exc=exc) from exc
 
 
+_NOT_CONFIGURED = (
+    "Amazon PA-API credentials are not configured; the mock client's synthetic "
+    "data is not stored. Set AMAZON_PAAPI_ACCESS_KEY, AMAZON_PAAPI_SECRET_KEY "
+    "and AMAZON_PAAPI_PARTNER_TAG."
+)
+
+
+def _amazon_not_configured() -> bool:
+    """True when only the mock Amazon client is available (P-23: no phantoms).
+
+    The mock returns synthetic categories, BSRs and analyses for development.
+    Writing those into ``market_categories`` / ``competitor_books`` /
+    ``market_snapshots`` from a scheduled task would present fabricated data
+    as real, so the tasks skip and say why instead.
+    """
+    from app.modules.market_intelligence.amazon_client import MockAmazonClient, get_amazon_client
+
+    return isinstance(get_amazon_client(), MockAmazonClient)
+
+
+def _skipped(task: str) -> dict:
+    logger.info("%s skipped: %s", task, _NOT_CONFIGURED)
+    return {"status": "skipped", "reason": _NOT_CONFIGURED}
+
+
 def _count_nodes(nodes: list[dict]) -> int:
     total = 0
     for n in nodes:
@@ -130,6 +160,8 @@ def _flatten_category_tree(nodes: list[dict]) -> list[dict]:
 
 @celery_app.task(
     name="app.tasks.market_intelligence.update_bsr_history",
+    base=SweepTask,
+    sweep_reason="record BSR history for tracked books across orgs",
     bind=True,
     max_retries=3,
     default_retry_delay=120,
@@ -144,6 +176,8 @@ def update_bsr_history(self):
     BSR history.
     """
     logger.info("Starting BSR history update")
+    if _amazon_not_configured():
+        return _skipped("update_bsr_history")
 
     async def _update():
         from app.modules.market_intelligence.amazon_client import get_amazon_client
@@ -202,6 +236,8 @@ def update_bsr_history(self):
 
 @celery_app.task(
     name="app.tasks.market_intelligence.generate_market_snapshot",
+    base=SweepTask,
+    sweep_reason="platform-wide market snapshots",
     bind=True,
     max_retries=3,
     default_retry_delay=60,
@@ -215,6 +251,8 @@ def generate_market_snapshot(self, category_id: str | None = None):
     aggregate statistics and stores them in ``market_snapshots``.
     """
     logger.info("Generating market snapshot for category=%s", category_id)
+    if _amazon_not_configured():
+        return _skipped("generate_market_snapshot")
 
     async def _snapshot():
         from app.modules.market_intelligence.service import MarketIntelligenceService

@@ -344,7 +344,7 @@ class TestQueueAndKillSwitch:
 
         # The broker delivers the message anyway (a revoke can lose the race):
         # the worker finds the row cancelled and never calls the LLM.
-        await agent_tasks._execute_agent_task_async(task_id, "writer")
+        await agent_tasks._execute_agent_task_async(task_id, "writer", str(org_a.org_id))
         assert (await _task_row(db_session, task_id)).status == TaskStatus.CANCELLED
         assert fake_provider.requests == []
 

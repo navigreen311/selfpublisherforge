@@ -21,6 +21,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ def _run_async(coro):
 
 @celery_app.task(
     name="review_intelligence.analyze_pending_reviews",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=60,
@@ -136,6 +138,7 @@ def analyze_pending_reviews(self, org_id: str, book_id: str | None = None):
 
 @celery_app.task(
     name="review_intelligence.check_alerts",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=120,
@@ -188,6 +191,7 @@ def check_alerts(self, org_id: str, book_id: str):
 
 @celery_app.task(
     name="review_intelligence.compute_velocity_snapshots",
+    base=OrgScopedTask,
     bind=True,
     max_retries=2,
     default_retry_delay=300,
@@ -291,7 +295,7 @@ def compute_velocity_snapshots(self, org_id: str, book_id: str, period: str = "w
         raise self.retry(exc=e) from e
 
 
-@celery_app.task(name="review_intelligence.compute_reputation", soft_time_limit=300, time_limit=600)
+@celery_app.task(name="review_intelligence.compute_reputation", base=OrgScopedTask, soft_time_limit=300, time_limit=600)
 def compute_reputation(org_id: str, book_id: str):
     """Recompute reputation score for a book."""
     logger.info(f"Computing reputation for org {org_id}, book {book_id}")

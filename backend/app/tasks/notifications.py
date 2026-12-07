@@ -19,6 +19,7 @@ from typing import Any
 from celery.exceptions import SoftTimeLimitExceeded
 
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,7 @@ def send_email_task(
 
 @celery_app.task(
     name="notifications.create_in_app",
+    base=OrgScopedTask,
     bind=True,
     max_retries=2,
     default_retry_delay=10,

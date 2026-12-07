@@ -58,7 +58,7 @@ def test_erase_task_retries_on_failure(monkeypatch):
     monkeypatch.setattr(tasks, "_run_async", boom)
     monkeypatch.setattr(tasks.erase_user, "retry", MagicMock(side_effect=Retry()))
     with pytest.raises(Retry):
-        tasks.erase_user.run("x")
+        tasks.erase_user.run("x", org_id=str(uuid.uuid4()))
 
 
 def test_erase_task_requeues_an_early_delivery(monkeypatch):
@@ -68,9 +68,10 @@ def test_erase_task_requeues_an_early_delivery(monkeypatch):
 
     requeued = []
     monkeypatch.setattr(tasks, "_run_async", fake_run)
-    monkeypatch.setattr(tasks, "_requeue_for_schedule", requeued.append)
-    assert tasks.erase_user.run("rid") == {"results": {"rid": "not_due"}}
-    assert requeued == ["rid"]
+    org = str(uuid.uuid4())
+    monkeypatch.setattr(tasks, "_requeue_for_schedule", lambda rid, org_id: requeued.append((rid, org_id)))
+    assert tasks.erase_user.run("rid", org_id=org) == {"results": {"rid": "not_due"}}
+    assert requeued == [("rid", org)]
 
 
 def test_run_async_runs_on_a_fresh_loop():

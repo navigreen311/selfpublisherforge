@@ -131,7 +131,7 @@ async def start_mastering(
     # Dispatch Celery task (lazy import to avoid circular deps)
     from app.tasks.mastering_tasks import master_audiobook_task
 
-    task = master_audiobook_task.delay(str(job.id), str(project_id))
+    task = master_audiobook_task.delay(str(job.id), str(project_id), org_id=str(org_id))
     job.celery_task_id = task.id
     await db.flush()
 

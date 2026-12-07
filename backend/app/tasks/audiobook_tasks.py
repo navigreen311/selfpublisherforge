@@ -39,6 +39,7 @@ from app.models.audiobook import (
 from app.services.voiceforge.audio_processor import AudioProcessor
 from app.services.voiceforge.tts_engine import TTSEngine
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +153,7 @@ async def _load_voice(db, voice_id, org_id):
 # ---------------------------------------------------------------------------
 @celery_app.task(
     name="app.tasks.audiobook_tasks.generate_chapter_audio",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     soft_time_limit=600,
@@ -376,6 +378,7 @@ async def _generate_chapter_in_org(task, job_id: str, chapter_id: str, org_id: s
 # ---------------------------------------------------------------------------
 @celery_app.task(
     name="app.tasks.audiobook_tasks.generate_all_chapters",
+    base=OrgScopedTask,
     bind=True,
     max_retries=1,
     soft_time_limit=3300,
