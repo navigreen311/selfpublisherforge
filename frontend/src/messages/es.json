@@ -1,4 +1,10 @@
 {
+  "home": {
+    "title": "SelfPublisherForge",
+    "subtitle": "Plataforma de autopublicación con IA",
+    "signIn": "Iniciar sesión",
+    "getStarted": "Comenzar"
+  },
   "common": {
     "appName": "SelfPublisherForge",
     "save": "Guardar",

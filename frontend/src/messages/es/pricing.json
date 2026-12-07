@@ -10,14 +10,17 @@
     "kuCalculator": "Calculadora KU"
   },
   "stats": {
-    "activeRules": "Reglas Activas",
+    "activeStrategies": "Estrategias activas",
     "activeRulesCount": "En {count} libros",
+    "noStrategies": "Aún no hay estrategias activas",
     "avgPrice": "Precio Promedio",
-    "avgPriceChange": "+{percent}% vs. mes pasado",
+    "avgPriceNote": "Ponderado por unidades, últimos 30 días de informes de regalías",
     "avgRoyaltyRate": "Tasa de Regalías Promedio",
     "avgRoyaltyRateNote": "Ponderado por ingresos",
-    "nextPriceChange": "Próximo Cambio de Precio",
-    "nextPriceChangeNote": "Programado esta semana"
+    "noRoyaltyData": "Sin datos de regalías en los últimos 30 días",
+    "scheduledChanges": "Cambios programados",
+    "nextChangeOn": "Próximo el {date}",
+    "noneScheduled": "Ninguno programado"
   },
   "tabs": {
     "overview": "Resumen",
@@ -27,18 +30,21 @@
   },
   "recentChanges": {
     "title": "Cambios de Precio Recientes",
-    "revenue": "ingresos"
+    "revenue": "ingresos",
+    "empty": "No se registraron cambios de precio en los últimos 90 días."
   },
   "recommendations": {
     "title": "Recomendaciones",
-    "expectedImpact": "Impacto esperado:",
-    "apply": "Aplicar"
+    "subtitle": "Calculadas a partir del historial de regalías de cada libro (o de los precios de competidores rastreados), por estrategia. No se aplica nada automáticamente.",
+    "empty": "Aún no hay estrategias activas con libros. Crea una estrategia para obtener recomendaciones a partir de tu historial de ventas.",
+    "book": "Libro {id}",
+    "method": "Método:",
+    "state": {
+      "ok": "Recomendación",
+      "insufficient_data": "Datos insuficientes",
+      "not_applicable": "No aplicable",
+      "invalid_book_id": "Libro no válido"
+    }
   },
-  "competitivePricing": {
-    "title": "Análisis de Precios Competitivos",
-    "subtitle": "Compara tus precios con libros similares en tu género",
-    "marketAverage": "Promedio del Mercado",
-    "yourAverage": "Tu Promedio",
-    "recommendation": "Recomendación"
-  }
+  "loading": "Cargando…"
 }

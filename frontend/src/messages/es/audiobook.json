@@ -4,14 +4,12 @@
   "newAudiobook": "+ Nuevo Audiolibro",
   "createAudiobook": "Crear Audiolibro",
   "noAudiobooks": "Aún no hay audiolibros. ¡Crea tu primer audiolibro para comenzar!",
-
   "stats": {
     "totalProjects": "Proyectos Totales",
     "inProgress": "En Progreso",
     "completed": "Completados",
     "totalDuration": "Duración Total"
   },
-
   "status": {
     "configuring": "Configurando",
     "generating": "Generando",
@@ -20,7 +18,6 @@
     "complete": "Completo",
     "validated": "Validado"
   },
-
   "wizard": {
     "step1Title": "Seleccionar Manuscrito",
     "step2Title": "Voz y Personajes",

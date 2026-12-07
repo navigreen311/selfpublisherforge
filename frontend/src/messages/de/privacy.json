@@ -1,0 +1,57 @@
+{
+  "title": "Datenschutz",
+  "description": "Lade eine Kopie deiner personenbezogenen Daten herunter oder lösche dein Konto.",
+  "loading": "Deine Datenschutzanfragen werden geladen...",
+  "loadError": "Deine Datenschutzanfragen konnten nicht geladen werden.",
+  "export": {
+    "title": "Deine Daten exportieren",
+    "description": "Wir erstellen eine ZIP-Datei mit deinem Profil, Anmeldeverlauf, Präferenzen, Benachrichtigungen, den von dir verfassten Inhalten und deinen Aktionen. Passwörter, API-Schlüssel-Geheimnisse und Tokens sind nie enthalten. Nur du kannst die Datei herunterladen, {hours} Stunden lang.",
+    "request": "Export anfordern",
+    "requesting": "Wird angefordert...",
+    "requested": "Dein Export wird vorbereitet. Aktualisiere diese Seite in ein paar Minuten.",
+    "download": "Herunterladen",
+    "refresh": "Aktualisieren",
+    "none": "Du hast noch keinen Export angefordert.",
+    "expiresAt": "Verfügbar bis {date}"
+  },
+  "erasure": {
+    "title": "Dein Konto löschen",
+    "description": "Die Löschung entfernt deinen Namen, deine E-Mail-Adresse und deine persönlichen Einstellungen, meldet dich überall ab und widerruft deine API-Schlüssel. Bücher und andere Inhalte, die du für deine Organisation geschrieben hast, verbleiben ohne deinen Namen bei der Organisation. Das Sicherheits-Audit-Log bleibt erhalten, verknüpft mit einer anonymen ID. Die Löschung erfolgt {days} Tage nach deiner Anfrage; bis dahin kannst du sie abbrechen.",
+    "lastOwnerNote": "Wenn du der einzige Eigentümer einer Organisation mit weiteren Mitgliedern bist, übertrage zuerst die Eigentümerschaft.",
+    "password": "Aktuelles Passwort",
+    "confirmLabel": "Ich verstehe, dass mein Konto gelöscht wird und nicht wiederhergestellt werden kann.",
+    "request": "Mein Konto löschen",
+    "requesting": "Wird geplant...",
+    "scheduled": "Dein Konto wird am {date} gelöscht.",
+    "cancel": "Löschung abbrechen",
+    "cancelling": "Wird abgebrochen...",
+    "cancelled": "Die Löschung wurde abgebrochen.",
+    "blocked": "Die Löschung konnte nicht ausgeführt werden: {reason}"
+  },
+  "history": {
+    "title": "Anfrageverlauf",
+    "kind": {
+      "export": "Export",
+      "erasure": "Löschung"
+    },
+    "status": {
+      "pending": "In der Warteschlange",
+      "processing": "In Bearbeitung",
+      "ready": "Bereit",
+      "failed": "Fehlgeschlagen",
+      "expired": "Abgelaufen",
+      "scheduled": "Geplant",
+      "cancelled": "Abgebrochen",
+      "completed": "Abgeschlossen",
+      "blocked": "Blockiert"
+    }
+  },
+  "errors": {
+    "generic": "Etwas ist schiefgelaufen. Bitte erneut versuchen.",
+    "wrongPassword": "Das Passwort ist falsch.",
+    "lastOwner": "Du bist der einzige Eigentümer einer Organisation mit weiteren Mitgliedern. Übertrage zuerst die Eigentümerschaft.",
+    "inProgress": "Ein Export wird bereits vorbereitet.",
+    "expired": "Dieser Export ist abgelaufen. Fordere einen neuen an.",
+    "alreadyScheduled": "Eine Löschung ist bereits geplant."
+  }
+}

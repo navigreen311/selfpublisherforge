@@ -1,19 +1,23 @@
 {
-  "title": "Bóveda de Conocimiento",
+  "title": "Título",
+  "searchPlaceholder": "Busca en tu bóveda de conocimiento...",
   "import": "Importar",
   "importLabel": "Importar entrada de conocimiento desde URL o archivo",
   "newEntry": "Nueva Entrada",
   "newEntryLabel": "Crear nueva entrada de conocimiento",
+  "noEntries": "Aún no hay entradas",
+  "createFirst": "Crea tu primera entrada de investigación o importa desde una URL o un archivo.",
+  "importFiles": "Importar archivos",
   "searchResults": "Resultados de búsqueda ({count})",
   "clearSearch": "Limpiar búsqueda",
   "clearSearchLabel": "Limpiar resultados de búsqueda",
+  "basicSearchNotice": "Se muestran resultados de búsqueda básica: la búsqueda de texto completo no está disponible temporalmente, por lo que el orden puede variar.",
   "viewEntry": "Ver entrada: {title}",
   "deleteEntry": "Eliminar entrada: {title}",
   "entries": "entradas",
   "noEntriesTitle": "Aún no hay entradas",
   "noEntriesMessage": "Crea tu primera entrada de investigación o importa desde una URL o archivo.",
   "newKnowledgeEntry": "Nueva Entrada de Conocimiento",
-  "title": "Título",
   "content": "Contenido",
   "cancel": "Cancelar",
   "cancelLabel": "Cancelar creación de entrada",
@@ -26,6 +30,29 @@
   "deleteButton": "Eliminar",
   "cancelButton": "Cancelar",
   "relevance": "Relevancia: {score}",
+  "categories": {
+    "all": "Todas",
+    "notes": "Notas",
+    "research": "Investigación",
+    "characters": "Personajes",
+    "worldBuilding": "Construcción de mundos",
+    "references": "Referencias",
+    "outlines": "Esquemas"
+  },
+  "editor": {
+    "title": "Título",
+    "category": "Categoría",
+    "tags": "Etiquetas",
+    "linkedProject": "Proyecto vinculado",
+    "attachments": "Adjuntos",
+    "addAttachment": "Añadir adjunto"
+  },
+  "importOptions": {
+    "uploadFiles": "Subir archivos",
+    "fromUrl": "Desde URL",
+    "pasteClipboard": "Pegar desde el portapapeles",
+    "fromManuscript": "Desde un manuscrito"
+  },
   "detail": {
     "invalidId": "ID de entrada inválido",
     "notFound": "Entrada no encontrada",
@@ -42,6 +69,32 @@
     "suggestedTags": "Etiquetas Sugeridas",
     "metadata": "Metadatos",
     "deleteConfirmTitle": "Eliminar entrada",
-    "deleteConfirmMessage": "¿Estás seguro de que quieres eliminar esta entrada? Esta acción no se puede deshacer."
-  }
+    "deleteConfirmMessage": "¿Estás seguro de que quieres eliminar esta entrada? Esta acción no se puede deshacer.",
+    "editor": {
+      "save": "Guardar",
+      "saving": "Guardando...",
+      "saveSuccess": "Entrada guardada correctamente",
+      "saveError": "No se pudo guardar la entrada",
+      "deleteSuccess": "Entrada eliminada correctamente",
+      "moreActions": "Más acciones",
+      "titleLabel": "Título",
+      "titlePlaceholder": "Título de la entrada",
+      "titleRequired": "El título es obligatorio",
+      "categoryLabel": "Categoría",
+      "categoryPlaceholder": "p. ej. Investigación, Notas, Referencia",
+      "linkedProjectLabel": "Proyecto vinculado",
+      "linkedProjectPlaceholder": "Nombre o ID del proyecto",
+      "tagsLabel": "Etiquetas",
+      "tagPlaceholder": "Añade una etiqueta...",
+      "addTag": "Añadir",
+      "contentLabel": "Contenido",
+      "contentPlaceholder": "Escribe aquí el contenido de la entrada...",
+      "attachments": "Adjuntos",
+      "addAttachment": "Añadir adjunto",
+      "noAttachments": "Aún no hay adjuntos",
+      "createdAt": "Creado",
+      "updatedAt": "Actualizado"
+    }
+  },
+  "titleLabel": "Título"
 }

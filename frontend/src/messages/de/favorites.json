@@ -1,0 +1,16 @@
+{
+  "title": "Favoriten",
+  "description": "Bücher, Projekte und Seiten, die du angeheftet hast. Nur du siehst deine Favoriten.",
+  "pin": "Anheften",
+  "unpin": "Lösen",
+  "pinned": "An Favoriten angeheftet",
+  "unpinned": "Aus Favoriten entfernt",
+  "empty": "Noch nichts angeheftet. Nutze die Schaltfläche „Anheften“ bei einem Buch, Projekt oder einer Seite, um es hier hinzuzufügen.",
+  "loadError": "Deine Favoriten konnten nicht geladen werden.",
+  "remove": "{label} aus Favoriten entfernen",
+  "types": {
+    "book": "Buch",
+    "project": "Projekt",
+    "page": "Seite"
+  }
+}

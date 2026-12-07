@@ -125,6 +125,11 @@
     "chartFilterEnd": " hasta {date}",
     "chartDataPoints": "Mostrando {count} puntos de datos.",
     "chartNoData": "No hay puntos de datos disponibles.",
-    "revenueByBook": "Ingresos por Libro"
+    "revenueByBook": "Ingresos por Libro",
+    "summary": "Estadísticas resumidas de ingresos",
+    "filterStartDate": "Filtrar por fecha de inicio",
+    "filterEndDate": "Filtrar por fecha de fin",
+    "filterPlatform": "Filtrar por plataforma de publicación",
+    "filterAggregation": "Seleccionar el periodo de agregación de datos"
   }
 }
