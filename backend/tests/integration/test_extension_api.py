@@ -165,11 +165,18 @@ class TestQuickResearch:
         assert data["current_bsr"] == 5000
 
     @pytest.mark.asyncio
-    async def test_quick_research_with_keywords(self, client: AsyncClient):
+    async def test_quick_research_with_keywords(self, client: AsyncClient, monkeypatch):
+        # P-21: keyword research asks the LLM through the orchestration
+        # factory. With no provider configured that is a 503, not a 200 whose
+        # "LLM" suggestions were silently empty. The configured-provider path
+        # is covered in tests/unit/test_p21_llm_factory_adoption.py.
+        from app.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "ANTHROPIC_API_KEY", "")
+        monkeypatch.setattr(get_settings(), "OPENAI_API_KEY", "")
         response = await client.get("/api/v1/extension/quick-research?keywords=romance&keywords=billionaire")
-        assert response.status_code == 200
-        data = response.json()["data"]
-        assert "related_keywords" in data
+        assert response.status_code == 503
+        assert "LLM_PROVIDER_NOT_CONFIGURED" in response.text
 
     @pytest.mark.asyncio
     async def test_quick_research_no_params(self, client: AsyncClient):
