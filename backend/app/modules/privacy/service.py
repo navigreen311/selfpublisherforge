@@ -37,7 +37,6 @@ from app.models.organization import Invitation
 from app.models.platform import PlatformAuditLog
 from app.models.user import User, UserRole
 from app.modules.privacy import storage
-from app.tasks.reliability import TransientTaskError
 from app.modules.privacy.models import (
     KIND_ERASURE,
     KIND_EXPORT,
@@ -61,6 +60,7 @@ from app.modules.privacy.registry import (
     InventoryEntry,
     describe_inventory,
 )
+from app.tasks.reliability import TransientTaskError
 
 logger = logging.getLogger(__name__)
 

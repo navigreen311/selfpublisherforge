@@ -9,6 +9,7 @@ in-memory stand-in under ``ENVIRONMENT=test``).
 
 from __future__ import annotations
 
+import builtins
 import json
 import logging
 import time
@@ -105,7 +106,9 @@ class DeadLetterQueue:
             results.append(dl)
         return results
 
-    def page(self, offset: int = 0, limit: int = 50, status: str | None = None) -> tuple[list[DeadLetter], int]:
+    def page(
+        self, offset: int = 0, limit: int = 50, status: str | None = None
+    ) -> tuple[builtins.list[DeadLetter], int]:
         """One page of dead letters, newest first, and the total that match.
 
         Unlike :meth:`list`, the status filter is applied *before* paging, so
@@ -114,7 +117,7 @@ class DeadLetterQueue:
         if status is None:
             return self.list(offset=offset, limit=limit), self.count()
         ids = self._redis.zrevrange(DLQ_KEY, 0, -1)  # type: ignore[arg-type]
-        matching: list[DeadLetter] = []
+        matching: builtins.list[DeadLetter] = []
         for dl_id in ids:  # type: ignore[union-attr]
             dl = self.get(dl_id if isinstance(dl_id, str) else dl_id.decode())
             if dl is not None and dl.status == status:

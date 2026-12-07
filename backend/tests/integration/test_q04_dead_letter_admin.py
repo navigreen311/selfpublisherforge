@@ -115,9 +115,10 @@ async def test_org_owner_gets_403_on_every_dlq_route(client, platform_admin, org
 @pytest.mark.asyncio
 async def test_list_is_paginated_newest_first_and_filters_by_status(client, platform_admin, broker):
     ids = []
-    for _ in range(5):
-        ids.append(_fail())
-        time.sleep(0.002)  # distinct scores
+    base = time.time() - 100
+    for i in range(5):  # distinct, increasing timestamps
+        dl = DeadLetter(source_type="task", source_name="privacy.export", created_at=base + i, payload={"args": []})
+        ids.append(get_dead_letter_queue().add(dl))
     h = platform_admin.headers
 
     page1 = (await client.get(f"{ADMIN}/dead-letters", params={"limit": 2}, headers=h)).json()
@@ -233,7 +234,9 @@ async def test_replay_with_broker_down_is_503_and_entry_stays_pending(client, db
     assert get_dead_letter_queue().get(dl_id).status == "pending"
     assert await _audits(db_session, "admin.dlq_replayed") == []
     broker.down = False  # and it can be retried once the broker is back
-    assert (await client.post(f"{ADMIN}/dead-letters/{dl_id}/replay", headers=platform_admin.headers)).status_code == 200
+    assert (
+        await client.post(f"{ADMIN}/dead-letters/{dl_id}/replay", headers=platform_admin.headers)
+    ).status_code == 200
 
 
 @pytest.mark.asyncio

@@ -186,7 +186,11 @@ async def test_storage_failure_leaves_the_erasure_scheduled_for_retry(db_session
     with tenant_bypass("pytest: read dictation sessions"):
         user = (await db_session.execute(select(User).where(User.id == me))).scalar_one()
         links = (
-            (await db_session.execute(select(DictationSession.audio_recording_url).where(DictationSession.user_id == me)))
+            (
+                await db_session.execute(
+                    select(DictationSession.audio_recording_url).where(DictationSession.user_id == me)
+                )
+            )
             .scalars()
             .all()
         )
