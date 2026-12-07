@@ -238,3 +238,46 @@ class BillingOverview(BaseModel):
     next_billing: datetime | None
     usage: dict
     invoices: list[dict]
+
+
+# ---------------------------------------------------------------------------
+# Dead-letter queue (Q-04)
+# ---------------------------------------------------------------------------
+
+
+class DeadLetterItem(BaseModel):
+    """One dead-lettered task or event; ``payload`` and ``error_message`` are redacted."""
+
+    id: str
+    source_type: str
+    source_name: str
+    payload: dict = Field(default_factory=dict)
+    error_message: str = ""
+    error_type: str = ""
+    retry_count: int = 0
+    max_retries: int = 0
+    created_at: datetime
+    org_id: str | None = None
+    correlation_id: str | None = None
+    status: str
+    resolved_by: str | None = None
+    resolved_at: datetime | None = None
+    replay_task_id: str | None = None
+
+
+class DeadLetterListResponse(BaseModel):
+    """A page of dead letters, newest first."""
+
+    items: list[DeadLetterItem]
+    total: int
+    limit: int
+    offset: int
+    status: str | None = None
+
+
+class DeadLetterReplayResponse(BaseModel):
+    """The replayed entry and the new task message it produced."""
+
+    dead_letter: DeadLetterItem
+    task_id: str | None
+    idempotency_key: str
