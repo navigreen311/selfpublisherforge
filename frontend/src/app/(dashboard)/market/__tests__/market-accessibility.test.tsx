@@ -37,6 +37,8 @@ jest.mock("@/modules/market/hooks", () => ({
   useCompetitorDetail: (...args: unknown[]) => mockUseCompetitorDetail(...args),
   useKeywordResearch: (...args: unknown[]) => mockUseKeywordResearch(...args),
   useKeywordSuggestions: (...args: unknown[]) => mockUseKeywordSuggestions(...args),
+  // P-17: the page shows a "not connected" banner from this status query.
+  useMarketDataStatus: () => ({ data: undefined }),
 }));
 
 // ── Mocks: Market components (simple stubs with accessibility attributes) ─

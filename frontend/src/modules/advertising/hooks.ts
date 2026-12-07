@@ -275,7 +275,9 @@ export function useSuggestKeywords() {
   return useMutation({
     mutationFn: async (bookId: string) => {
       const { data } = await api.post("/api/v1/ads/ai/suggest-keywords", { book_id: bookId });
-      return data.data as KeywordSuggestion[];
+      // The endpoint answers { keywords, data_state, data_note }; this used to
+      // cast the whole object to an array.
+      return (data.data?.keywords ?? []) as KeywordSuggestion[];
     },
     onError: (error: any) => {
       toast.error(extractApiError(error));

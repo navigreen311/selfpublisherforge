@@ -399,7 +399,9 @@ function StepBookTargeting({
         {
           keyword: suggestion.keyword,
           matchType: "broad",
-          bid: suggestion.suggested_bid,
+          // No measured bid exists; start from the observed CPC when there is
+          // one, otherwise the custom-keyword bid.
+          bid: suggestion.suggested_bid ?? suggestion.observed?.cpc ?? (parseFloat(customBid) || 0.75),
         },
       ]);
     }
@@ -521,9 +523,9 @@ function StepBookTargeting({
               <div className="border rounded-md overflow-hidden">
                 <div className="grid grid-cols-[1fr_auto_auto_auto] gap-2 px-3 py-2 bg-muted text-xs font-medium text-muted-foreground">
                   <span>Keyword</span>
-                  <span>Volume</span>
-                  <span>Bid</span>
-                  <span></span>
+                  <span>Clicks</span>
+                  <span>CPC</span>
+                  <span>Source</span>
                 </div>
                 <div className="max-h-[200px] overflow-y-auto">
                   {suggestedKeywords.map((suggestion) => {
@@ -548,24 +550,17 @@ function StepBookTargeting({
                           <span className="truncate">{suggestion.keyword}</span>
                         </div>
                         <span className="text-muted-foreground text-xs">
-                          {suggestion.search_volume.toLocaleString()}
+                          {suggestion.observed ? suggestion.observed.clicks.toLocaleString() : "—"}
                         </span>
                         <span className="text-xs">
-                          ${suggestion.suggested_bid.toFixed(2)}
+                          {suggestion.observed?.cpc != null ? `$${suggestion.observed.cpc.toFixed(2)}` : "—"}
                         </span>
                         <Badge
                           variant="outline"
-                          className={cn(
-                            "text-[10px]",
-                            suggestion.competition === "low" &&
-                              "text-green-700 border-green-300",
-                            suggestion.competition === "medium" &&
-                              "text-yellow-700 border-yellow-300",
-                            suggestion.competition === "high" &&
-                              "text-red-700 border-red-300"
-                          )}
+                          className="text-[10px]"
+                          title={suggestion.reason ?? undefined}
                         >
-                          {suggestion.competition}
+                          {suggestion.source === "search_term_report" ? "Search term" : "Idea"}
                         </Badge>
                       </label>
                     );

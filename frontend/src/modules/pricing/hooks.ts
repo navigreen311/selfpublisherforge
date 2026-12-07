@@ -21,6 +21,7 @@ import type {
   PriceHistoryEntry,
   RoyaltyAnalysisResponse,
   EnhancedSimulationResponse,
+  PriceRecommendation,
 } from "./types";
 
 export type * from "./types";
@@ -238,7 +239,9 @@ export function usePriceHistory(bookId?: string, period: string = "90d") {
     queryKey: [...pricingKeys.all, "history", bookId, period],
     queryFn: async () => {
       const { data } = await api.get("/api/v1/pricing/history", { params: { book_id: bookId, period } });
-      return data.data as PriceHistoryEntry[];
+      // The endpoint answers { entries, book_filter }; this used to cast the
+      // whole object to an array, so callers always saw "no data".
+      return (data.data?.entries ?? []) as PriceHistoryEntry[];
     },
   });
 }
@@ -249,6 +252,18 @@ export function useRoyaltyAnalysis(period: string = "30d") {
     queryFn: async () => {
       const { data } = await api.get("/api/v1/pricing/royalty-analysis", { params: { period } });
       return data.data as RoyaltyAnalysisResponse;
+    },
+  });
+}
+
+export function usePriceRecommendations(bookId?: string) {
+  return useQuery({
+    queryKey: [...pricingKeys.all, "recommendations", bookId],
+    queryFn: async () => {
+      const { data } = await api.get("/api/v1/pricing/recommendations", {
+        params: bookId ? { book_id: bookId } : {},
+      });
+      return (data.data ?? []) as PriceRecommendation[];
     },
   });
 }

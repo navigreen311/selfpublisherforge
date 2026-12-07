@@ -249,9 +249,11 @@ export type BlurbStyle = "story_led" | "benefit_led" | "problem_solution";
 
 export interface KeywordRecommendation {
   keyword: string;
-  search_vol: number;
-  competition: "low" | "medium" | "high";
+  /** null = not measured: no keyword-data source is connected. */
+  search_volume: number | null;
+  competition: "low" | "medium" | "high" | null;
   relevance: number;
+  data_state?: string;
 }
 
 export interface OptimizeKeywordsRequest {
@@ -264,14 +266,21 @@ export interface OptimizeKeywordsRequest {
 export interface OptimizeKeywordsResponse {
   recommended: KeywordRecommendation[];
   optimal_seven: string[];
+  data_state?: "unavailable" | "observed";
+  data_note?: string | null;
+  analysis_notes?: string;
 }
 
 export interface APlusModule {
-  type: string;
+  /** The API sends `module_type` (the old `type` field was never sent). */
+  module_type: string;
   title: string;
   content: string;
   image_spec: { width: number; height: number };
   ai_copy: string;
+  /** social_proof only: quoted from the author's reviews, or a placeholder to replace. */
+  data_state?: "from_reviews" | "placeholder" | null;
+  source_review_ids?: string[];
 }
 
 export interface APlusPlanResponse {

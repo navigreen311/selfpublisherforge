@@ -1,6 +1,18 @@
 /**
  * Type definitions for the Market Intelligence module.
+ *
+ * A `null` metric means "not measured": PA-API has no search volume, CPC,
+ * competition, trend or review counts, and the API no longer invents them.
  */
+
+/** Where market figures come from. "sample" = synthetic test data, never real. */
+export type MarketDataSource = "amazon_paapi" | "sample" | "not_connected";
+
+export interface MarketDataStatus {
+  data_source: MarketDataSource;
+  connected: boolean;
+  message: string;
+}
 
 export interface CategoryNode {
   id: string;
@@ -15,12 +27,13 @@ export interface CategoryAnalysis {
   category_id: string;
   category_name: string;
   book_count: number;
-  avg_bsr: number;
-  median_bsr: number;
-  avg_price: number;
-  avg_reviews: number;
-  avg_rating: number;
-  competition_score: number;
+  avg_bsr: number | null;
+  median_bsr: number | null;
+  avg_price: number | null;
+  avg_reviews: number | null;
+  avg_rating: number | null;
+  competition_score: number | null;
+  data_source?: MarketDataSource | null;
   saturation_score?: number;
   opportunity_score?: number;
   bsr_distribution: Record<string, number>;
@@ -38,21 +51,25 @@ export interface CategoryMetrics {
   top_bsr: number;
   new_books_30d: number;
   avg_pub_date: string;
-  competition_score: number;
-  saturation_score: number;
-  opportunity_score: number;
+  competition_score: number | null;
+  saturation_score?: number | null;
+  opportunity_score?: number | null;
 }
 
 export interface KeywordData {
   keyword: string;
-  search_volume: number;
-  competition: number;
+  search_volume: number | null;
+  competition: number | null;
   competition_level?: "low" | "medium" | "high";
-  cpc: number;
+  cpc: number | null;
   opportunity_score?: number;
-  trend: "up" | "down" | "stable";
+  trend: "up" | "down" | "stable" | null;
   trend_data: number[];
-  relevance_score: number;
+  relevance_score: number | null;
+  /** PA-API TotalResultCount: how many items match, not how many people search. */
+  result_count?: number | null;
+  avg_bsr?: number | null;
+  data_source?: MarketDataSource | null;
 }
 
 export interface KeywordResearchResponse {
@@ -61,6 +78,7 @@ export interface KeywordResearchResponse {
   total_results?: number;
   marketplace: string;
   generated_at: string;
+  data_source?: MarketDataSource | null;
 }
 
 export interface CompetitorSummary {
@@ -69,7 +87,7 @@ export interface CompetitorSummary {
   author: string;
   bsr: number | null;
   price: number | null;
-  reviews_count: number;
+  reviews_count: number | null;
   rating: number | null;
   image_url: string | null;
   estimated_revenue?: number | null;
@@ -148,6 +166,9 @@ export interface NicheAnalysisResponse {
   avg_bsr: number | null;
   recommendation: string;
   analyzed_at: string;
+  data_source?: MarketDataSource | null;
+  signals_used?: string[];
+  signals_missing?: string[];
   charts_data?: ChartsData;
   ai_summary?: string;
   total_books?: number;
@@ -185,6 +206,7 @@ export interface MarketTrendsResponse {
   trending_down?: TrendingTopic[];
   period_start: string;
   period_end: string;
+  data_source?: MarketDataSource | null;
 }
 
 export interface MarketSnapshot {

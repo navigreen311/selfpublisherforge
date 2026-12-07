@@ -28,7 +28,10 @@ from app.models.market import (
     MarketSnapshot as MarketSnapshotDB,
 )
 from app.modules.market_intelligence.amazon_client import (
+    DATA_SOURCE_NOT_CONNECTED,
+    NOT_CONNECTED_MESSAGE,
     AmazonClientBase,
+    MarketDataNotConnectedError,
     get_amazon_client,
 )
 from app.modules.market_intelligence.schemas import (
@@ -44,17 +47,18 @@ from app.modules.market_intelligence.schemas import (
     KeywordResearchRequest,
     KeywordResearchResponse,
     KeywordSuggestionsParams,
+    MarketDataStatus,
     MarketSnapshot,
     MarketTrend,
     MarketTrendsResponse,
     NicheAnalysisRequest,
     NicheAnalysisResponse,
     TrendDataPoint,
-    TrendDirection,
 )
 from app.modules.market_intelligence.scoring import (
     NicheMetrics,
     calculate_niche_scores,
+    measured_signals,
 )
 
 
@@ -63,6 +67,33 @@ class MarketIntelligenceService:
 
     def __init__(self, client: AmazonClientBase | None = None) -> None:
         self._client = client or get_amazon_client()
+
+    # ------------------------------------------------------------------
+    # Data source
+    # ------------------------------------------------------------------
+
+    @property
+    def data_source(self) -> str:
+        return self._client.data_source
+
+    def status(self) -> MarketDataStatus:
+        connected = self.data_source != DATA_SOURCE_NOT_CONNECTED
+        if not connected:
+            message = NOT_CONNECTED_MESSAGE
+        elif self.data_source == "sample":
+            message = "Sample data: synthetic figures for testing, not Amazon data."
+        else:
+            message = "Connected to the Amazon Product Advertising API."
+        return MarketDataStatus(data_source=self.data_source, connected=connected, message=message)
+
+    def _require_connected(self) -> None:
+        """Refuse a market-data request when PA-API is not configured.
+
+        Raises ``MarketDataNotConnectedError`` (HTTP 503, details carry
+        ``data_source="not_connected"``) instead of answering with numbers.
+        """
+        if self.data_source == DATA_SOURCE_NOT_CONNECTED:
+            raise MarketDataNotConnectedError()
 
     # ------------------------------------------------------------------
     # Categories
@@ -74,6 +105,7 @@ class MarketIntelligenceService:
         marketplace: str = "US",
         org_id: uuid.UUID | None = None,
     ) -> list[CategoryNode]:
+        self._require_connected()
         raw = await self._client.get_category_tree(root_id=root_id, marketplace=marketplace)
         return [self._map_category(c) for c in raw]
 
@@ -83,16 +115,14 @@ class MarketIntelligenceService:
         marketplace: str = "US",
         org_id: uuid.UUID | None = None,
     ) -> CategoryAnalysis:
+        self._require_connected()
         products = await self._client.search_products(
             keywords="", category_id=category_id, marketplace=marketplace, max_results=20
         )
         bsr_values = [p.bsr for p in products if p.bsr is not None]
         prices = [p.price for p in products if p.price is not None]
-        reviews = [p.reviews_count for p in products]
+        reviews = [p.reviews_count for p in products if p.reviews_count is not None]
         ratings = [p.rating for p in products if p.rating is not None]
-
-        avg_bsr = statistics.mean(bsr_values) if bsr_values else 0
-        median_bsr = statistics.median(bsr_values) if bsr_values else 0
 
         # BSR distribution buckets
         buckets = {"1-1000": 0, "1001-5000": 0, "5001-20000": 0, "20001-100000": 0, "100001+": 0}
@@ -118,14 +148,15 @@ class MarketIntelligenceService:
             category_id=category_id,
             category_name=cat_name,
             book_count=len(products),
-            avg_bsr=round(avg_bsr, 2),
-            median_bsr=round(median_bsr, 2),
-            avg_price=round(statistics.mean(prices), 2) if prices else 0,
-            avg_reviews=round(statistics.mean(reviews), 2) if reviews else 0,
-            avg_rating=round(statistics.mean(ratings), 2) if ratings else 0,
-            competition_score=round(competition_score, 2),
+            avg_bsr=round(statistics.mean(bsr_values), 2) if bsr_values else None,
+            median_bsr=round(statistics.median(bsr_values), 2) if bsr_values else None,
+            avg_price=round(statistics.mean(prices), 2) if prices else None,
+            avg_reviews=round(statistics.mean(reviews), 2) if reviews else None,
+            avg_rating=round(statistics.mean(ratings), 2) if ratings else None,
+            competition_score=round(competition_score, 2) if competition_score is not None else None,
             bsr_distribution=buckets,
             top_books=sorted(products, key=lambda p: p.bsr or 999999)[:5],
+            data_source=self.data_source,
         )
 
     # ------------------------------------------------------------------
@@ -137,11 +168,13 @@ class MarketIntelligenceService:
         request: KeywordResearchRequest,
         org_id: uuid.UUID | None = None,
     ) -> KeywordResearchResponse:
+        self._require_connected()
         keyword_data = await self._client.get_keyword_data(request.keywords, marketplace=request.marketplace)
         return KeywordResearchResponse(
             keywords=keyword_data,
             marketplace=request.marketplace,
             generated_at=datetime.now(tz=UTC),
+            data_source=self.data_source,
         )
 
     async def suggest_keywords(
@@ -149,12 +182,13 @@ class MarketIntelligenceService:
         params: KeywordSuggestionsParams,
         org_id: uuid.UUID | None = None,
     ) -> list[KeywordData]:
-        """AI-suggested keywords for a genre / niche.
+        """Keyword ideas for a genre / niche, with whatever data the client measures.
 
-        In a full implementation this would call an LLM to generate
-        suggestions.  For now, we expand the genre into common modifier
-        patterns and look up their data.
+        Expands the genre (or niche) with fixed modifier patterns and looks
+        each one up through the Amazon client. Not an LLM; the ideas are
+        patterns, and the figures are only what the data source reports.
         """
+        self._require_connected()
         modifiers = [
             "",
             "books",
@@ -165,7 +199,6 @@ class MarketIntelligenceService:
             "guide",
             "how to",
             "for beginners",
-            "2024",
         ]
         base = params.niche or params.genre
         expanded = [f"{base} {m}".strip() for m in modifiers][: params.limit]
@@ -180,6 +213,7 @@ class MarketIntelligenceService:
         request: NicheAnalysisRequest,
         org_id: uuid.UUID | None = None,
     ) -> NicheAnalysisResponse:
+        self._require_connected()
         # 1. Fetch products matching the niche
         products = await self._client.search_products(
             keywords=request.niche,
@@ -193,14 +227,15 @@ class MarketIntelligenceService:
 
         # 3. Assemble metrics
         bsr_values = [p.bsr for p in products if p.bsr is not None]
-        reviews = [p.reviews_count for p in products]
+        reviews = [p.reviews_count for p in products if p.reviews_count is not None]
         ratings = [p.rating for p in products if p.rating is not None]
         prices = [p.price for p in products if p.price is not None]
 
         top_10_reviews = sorted(reviews, reverse=True)[:10]
 
-        search_volume = kw_data[0].search_volume if kw_data else 0
-        trend_slope = 0.0
+        # Unmeasured signals stay None so the scorer leaves them out.
+        search_volume = kw_data[0].search_volume if kw_data else None
+        trend_slope: float | None = None
         if kw_data and len(kw_data[0].trend_data) >= 2:
             td = kw_data[0].trend_data
             trend_slope = (td[-1] - td[0]) / max(td[0], 1)
@@ -210,13 +245,14 @@ class MarketIntelligenceService:
             bsr_values=bsr_values,
             trend_slope=trend_slope,
             total_competing_titles=len(products),
-            avg_review_count=statistics.mean(reviews) if reviews else 0,
-            avg_rating=statistics.mean(ratings) if ratings else 0,
-            top_10_avg_reviews=statistics.mean(top_10_reviews) if top_10_reviews else 0,
+            avg_review_count=statistics.mean(reviews) if reviews else None,
+            avg_rating=statistics.mean(ratings) if ratings else None,
+            top_10_avg_reviews=statistics.mean(top_10_reviews) if top_10_reviews else None,
             avg_price=statistics.mean(prices) if prices else 0,
         )
 
         scores = calculate_niche_scores(metrics)
+        signals_used, signals_missing = measured_signals(metrics)
 
         # 4. Gap analysis
         gap_analysis = self._generate_gap_analysis(products, scores)
@@ -231,10 +267,15 @@ class MarketIntelligenceService:
             opportunity_score=scores.opportunity_score,
             top_competitors=top_competitors,
             gap_analysis=gap_analysis,
-            avg_monthly_revenue=round(metrics.avg_price * search_volume * 0.03, 2) if search_volume else None,
+            # Not estimated: the old figure was price x search volume x an
+            # assumed 3% conversion rate, i.e. an invented number.
+            avg_monthly_revenue=None,
             avg_bsr=round(statistics.mean(bsr_values), 2) if bsr_values else None,
             recommendation=scores.recommendation,
             analyzed_at=datetime.now(tz=UTC),
+            data_source=self.data_source,
+            signals_used=signals_used,
+            signals_missing=signals_missing,
         )
 
     # ------------------------------------------------------------------
@@ -268,6 +309,9 @@ class MarketIntelligenceService:
         if existing is not None:
             return self._map_db_competitor_detail(existing, request.marketplace)
 
+        # Never persist a competitor without a real data source behind it.
+        self._require_connected()
+
         # Fetch from Amazon client
         product = await self._client.get_product_detail(request.asin, marketplace=request.marketplace)
         if not product:
@@ -291,10 +335,14 @@ class MarketIntelligenceService:
             bsr_current=product.bsr,
             bsr_history=bsr_history_json,
             price=product.price,
-            reviews_count=product.reviews_count,
+            reviews_count=product.reviews_count or 0,
             rating=product.rating,
             cover_url=product.image_url,
-            metadata_json={"marketplace": request.marketplace},
+            metadata_json={
+                "marketplace": request.marketplace,
+                "data_source": self.data_source,
+                "reviews_measured": product.reviews_count is not None,
+            },
         )
         db.add(book)
         await db.flush()
@@ -342,10 +390,13 @@ class MarketIntelligenceService:
     ) -> MarketTrendsResponse:
         now = datetime.now(tz=UTC)
         trends: list[MarketTrend] = []
+        if keyword or category_id:
+            self._require_connected()
 
         if keyword:
             kw_data = await self._client.get_keyword_data([keyword])
-            if kw_data:
+            # Only a keyword with a measured trend becomes a trend line.
+            if kw_data and kw_data[0].trend is not None and kw_data[0].trend_data:
                 kd = kw_data[0]
                 data_points = [
                     TrendDataPoint(
@@ -367,20 +418,17 @@ class MarketIntelligenceService:
                     )
                 )
 
-        if category_id:
-            analysis = await self.get_category_analysis(category_id, org_id=org_id)
-            trends.append(
-                MarketTrend(
-                    label=f"Category: {analysis.category_name}",
-                    category_id=category_id,
-                    direction=TrendDirection.STABLE,
-                    data_points=[],
-                    change_pct=0,
-                )
-            )
+        # A category has no trend series from any connected source (PA-API
+        # has no history), so none is reported. It used to append a "stable"
+        # trend with no data points, i.e. an invented direction.
 
         period_start = now - __import__("datetime").timedelta(days=days)
-        return MarketTrendsResponse(trends=trends, period_start=period_start, period_end=now)
+        return MarketTrendsResponse(
+            trends=trends,
+            period_start=period_start,
+            period_end=now,
+            data_source=self.data_source,
+        )
 
     async def get_snapshots(
         self,
@@ -439,11 +487,11 @@ class MarketIntelligenceService:
         )
 
     @staticmethod
-    def _estimate_competition(products: list[CompetitorSummary]) -> float:
-        """Quick competition estimate (0-100) based on review counts."""
-        if not products:
-            return 50.0
-        reviews = [p.reviews_count for p in products]
+    def _estimate_competition(products: list[CompetitorSummary]) -> float | None:
+        """Quick competition estimate (0-100) from review counts; None if none were measured."""
+        reviews = [p.reviews_count for p in products if p.reviews_count is not None]
+        if not reviews:
+            return None
         avg = statistics.mean(reviews)
         # More reviews among top results => higher competition
         if avg > 1000:
@@ -467,7 +515,7 @@ class MarketIntelligenceService:
             return gaps
 
         prices = [p.price for p in products if p.price is not None]
-        reviews = [p.reviews_count for p in products]
+        reviews = [p.reviews_count for p in products if p.reviews_count is not None]
         ratings = [p.rating for p in products if p.rating is not None]
 
         # Price gap

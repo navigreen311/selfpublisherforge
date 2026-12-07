@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 # Source labels that mean "not real market data".
 _NOT_REAL_SOURCES = frozenset(
-    {"mock", "synthetic", "demo", "sample", "fixture", "placeholder", "unavailable", "none", "unknown"}
+    {"mock", "synthetic", "demo", "sample", "fixture", "placeholder", "unavailable", "none", "unknown", "not_connected"}
 )
 
 UNAVAILABLE = "unavailable"

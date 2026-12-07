@@ -72,16 +72,18 @@ export function KeywordTable({ keywords, isLoading }: KeywordTableProps) {
               <tr key={kw.keyword} className="border-b last:border-b-0 hover:bg-muted/30">
                 <td className="px-4 py-3 font-medium">{kw.keyword}</td>
                 <td className="px-4 py-3 text-right">
-                  {kw.search_volume.toLocaleString()}
+                  {kw.search_volume != null ? kw.search_volume.toLocaleString() : "—"}
                 </td>
                 <td className="px-4 py-3">
-                  <CompetitionBar value={kw.competition} />
+                  {kw.competition != null ? <CompetitionBar value={kw.competition} /> : "—"}
                 </td>
-                <td className="px-4 py-3 text-right">${kw.cpc.toFixed(2)}</td>
+                <td className="px-4 py-3 text-right">{kw.cpc != null ? `$${kw.cpc.toFixed(2)}` : "—"}</td>
                 <td className="px-4 py-3">
-                  <TrendBadge trend={kw.trend} />
+                  {kw.trend ? <TrendBadge trend={kw.trend} /> : "—"}
                 </td>
-                <td className="px-4 py-3 text-right">{kw.relevance_score.toFixed(1)}</td>
+                <td className="px-4 py-3 text-right">
+                  {kw.relevance_score != null ? kw.relevance_score.toFixed(1) : "—"}
+                </td>
               </tr>
             ))}
           </tbody>
