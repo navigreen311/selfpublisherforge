@@ -31,8 +31,11 @@ from app.models.marketing import (
     SocialPost,
     SocialPostStatus,
 )
+from app.modules.marketing import arc_delivery
+from app.modules.marketing.arc_delivery import DeliveryReport
 from app.modules.marketing.schemas import (
     ARCCampaignCreate,
+    ARCRecipientAdd,
     EmailSequenceCreate,
     EmailSequenceUpdate,
     LaunchPlanCreate,
@@ -518,30 +521,64 @@ class MarketingService:
         org_id: uuid.UUID,
         recipient_ids: list[uuid.UUID] | None = None,
         custom_message: str | None = None,
-    ) -> ARCCampaign | None:
-        """Mark ARC copies as sent to recipients."""
+    ) -> tuple[ARCCampaign, DeliveryReport] | None:
+        """Email the ARC copy to recipients (see arc_delivery).
+
+        A recipient is marked SENT only when the mail server accepted the
+        message; 503 (nothing changed) when email is not configured.
+        """
         campaign = await self.get_arc_campaign(campaign_id, org_id)
         if not campaign:
             return None
-
-        campaign.status = ARCCampaignStatus.SENDING
-        now = datetime.now(tz=UTC)
-
-        sent_count = 0
-        for recipient in campaign.recipients:
-            if recipient_ids and recipient.id not in recipient_ids:
-                continue
-            if recipient.status == ARCRecipientStatus.PENDING:
-                recipient.status = ARCRecipientStatus.SENT
-                recipient.sent_at = now
-                sent_count += 1
-
-        campaign.sent_copies += sent_count
-
-        if campaign.sent_copies >= campaign.total_copies:
-            campaign.status = ARCCampaignStatus.COMPLETED
-        else:
-            campaign.status = ARCCampaignStatus.ACTIVE
-
+        report = await arc_delivery.send_copies(campaign, recipient_ids, custom_message)
         await self.db.flush()
+        refreshed = await self.get_arc_campaign(campaign_id, org_id)
+        return (refreshed or campaign), report
+
+    async def send_arc_reminders(
+        self,
+        campaign_id: uuid.UUID,
+        org_id: uuid.UUID,
+        custom_message: str | None = None,
+    ) -> tuple[ARCCampaign, DeliveryReport] | None:
+        """Email a reminder to this campaign's recipients who have not reviewed."""
+        campaign = await self.get_arc_campaign(campaign_id, org_id)
+        if not campaign:
+            return None
+        report = await arc_delivery.send_reminders(campaign, custom_message)
+        await self.db.flush()
+        refreshed = await self.get_arc_campaign(campaign_id, org_id)
+        return (refreshed or campaign), report
+
+    async def add_arc_recipients(
+        self,
+        campaign_id: uuid.UUID,
+        org_id: uuid.UUID,
+        recipients: list[ARCRecipientAdd],
+    ) -> ARCCampaign | None:
+        campaign = await self.get_arc_campaign(campaign_id, org_id)
+        if not campaign:
+            return None
+        for r in recipients:
+            self.db.add(
+                ARCRecipient(
+                    campaign_id=campaign.id,
+                    name=r.name,
+                    email=r.email,
+                    status=ARCRecipientStatus.PENDING,
+                )
+            )
+        campaign.total_copies = (campaign.total_copies or 0) + len(recipients)
+        if campaign.status == ARCCampaignStatus.COMPLETED and recipients:
+            campaign.status = ARCCampaignStatus.ACTIVE
+        await self.db.flush()
+        self.db.expire(campaign)
         return await self.get_arc_campaign(campaign_id, org_id)
+
+    async def delete_arc_campaign(self, campaign_id: uuid.UUID, org_id: uuid.UUID) -> bool:
+        campaign = await self.get_arc_campaign(campaign_id, org_id)
+        if not campaign:
+            return False
+        campaign.deleted_at = datetime.now(tz=UTC)
+        await self.db.flush()
+        return True

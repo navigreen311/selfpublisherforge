@@ -3,6 +3,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { unwrapData } from "@/modules/specialty/api-envelope";
 import { extractApiError } from "@/hooks/use-api";
 import type {
   PhotoReference,
@@ -37,7 +38,7 @@ export function usePhotoReferences(
       const { data } = await api.get(API_BASE, {
         params: { page, page_size: pageSize, ...filters },
       });
-      return data;
+      return unwrapData(data);
     },
   });
 }
@@ -47,7 +48,7 @@ export function usePhotoReference(id: string) {
     queryKey: photoKeys.detail(id),
     queryFn: async () => {
       const { data } = await api.get(`${API_BASE}/${id}`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!id,
   });
@@ -78,7 +79,7 @@ export function useUploadPhoto() {
       const { data } = await api.post(API_BASE, formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: photoKeys.all });
@@ -95,7 +96,7 @@ export function useUpdatePhoto(id: string) {
   return useMutation<PhotoReference, Error, Partial<PhotoReference>>({
     mutationFn: async (payload) => {
       const { data } = await api.patch(`${API_BASE}/${id}`, payload);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: photoKeys.detail(id) });
@@ -135,7 +136,7 @@ export function useGenerateWithRefs() {
         `${API_BASE}/generate-with-refs`,
         payload,
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       toast.success("Image generated using references");

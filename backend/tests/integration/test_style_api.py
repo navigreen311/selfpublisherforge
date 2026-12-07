@@ -7,7 +7,7 @@ through the FastAPI router, using in-memory SQLite and mocked auth.
 from __future__ import annotations
 
 import uuid
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -336,7 +336,7 @@ class TestConformityCheckAPI:
 
 class TestGenerateSample:
     @pytest.mark.asyncio
-    async def test_generate_sample_endpoint(self, client: AsyncClient):
+    async def test_generate_sample_endpoint(self, client: AsyncClient, monkeypatch):
         create_resp = await client.post(
             "/api/v1/style-profiles",
             json={"name": "Sample Gen", "sample_texts": [SAMPLE_TEXT]},
@@ -355,18 +355,33 @@ class TestGenerateSample:
             finish_reason="end_turn",
         )
 
-        with patch("app.modules.style_cloning.router.AnthropicProvider") as MockProvider:
-            mock_instance = MockProvider.return_value
-            mock_instance.generate = AsyncMock(return_value=mock_response)
+        # P-21: the route gets its provider from the orchestration factory
+        # (it used to construct AnthropicProvider itself).
+        from app.config import get_settings
+        from app.modules.llm_orchestration import factory
+        from app.modules.llm_orchestration.router_config import ProviderName
 
-            gen_resp = await client.post(
-                f"/api/v1/style-profiles/{profile_id}/generate-sample",
-                json={"prompt": "Write a paragraph about a sunset.", "max_words": 100},
-            )
+        mock_instance = AsyncMock()
+        mock_instance.generate = AsyncMock(return_value=mock_response)
+        from app.modules.llm_orchestration.cache import SemanticCache
+        from app.modules.llm_orchestration.cost_tracker import CostTracker
+
+        async def _no_redis(self):
+            return None
+
+        monkeypatch.setattr(SemanticCache, "_get_redis", _no_redis)
+        monkeypatch.setattr(CostTracker, "_get_redis", _no_redis)
+        monkeypatch.setattr(get_settings(), "ANTHROPIC_API_KEY", "sk-ant-test")
+        monkeypatch.setitem(factory.DEFAULT_PROVIDER_FACTORIES, ProviderName.ANTHROPIC, lambda key: mock_instance)
+
+        gen_resp = await client.post(
+            f"/api/v1/style-profiles/{profile_id}/generate-sample",
+            json={"prompt": f"Write a paragraph about a sunset. {uuid.uuid4()}", "max_words": 100},
+        )
 
         assert gen_resp.status_code == 200
         data = gen_resp.json()
-        assert "generated_text" in data
+        assert data["generated_text"] == mock_response.content
         assert data["profile_id"] == profile_id
 
     @pytest.mark.asyncio

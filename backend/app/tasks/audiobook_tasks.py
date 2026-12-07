@@ -21,12 +21,14 @@ Time limit strategy
 import asyncio
 import json
 import logging
+import uuid
 from datetime import UTC, datetime
 
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.tenant import tenant_bypass, tenant_context
 from app.database import async_session
 from app.models.audiobook import (
     AudiobookChapter,
@@ -75,6 +77,77 @@ def _publish_event(project_id: str, event_type: str, data: dict):
 
 
 # ---------------------------------------------------------------------------
+# Org-scoped lookups
+# ---------------------------------------------------------------------------
+# Tasks run inside the logged Celery bypass (app/tasks/__init__.py). Each task
+# here acts for exactly one org, so it narrows itself with tenant_context(org_id)
+# and every by-id lookup also names that org explicitly: a job or chapter id
+# from another org finds nothing.
+
+
+def _as_uuid(value) -> uuid.UUID | None:
+    try:
+        return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _load_chapter_job(db, job_id, chapter_id, org_id):
+    """Return (job, chapter, project) only if all three belong to ``org_id``."""
+    job_uuid, chapter_uuid, org_uuid = _as_uuid(job_id), _as_uuid(chapter_id), _as_uuid(org_id)
+    if job_uuid is None or chapter_uuid is None or org_uuid is None:
+        return None
+    row = (
+        await db.execute(
+            select(AudiobookGenerationJob, AudiobookChapter, AudiobookProject)
+            .join(AudiobookChapter, AudiobookChapter.id == AudiobookGenerationJob.chapter_id)
+            .join(AudiobookProject, AudiobookProject.id == AudiobookChapter.audiobook_project_id)
+            .where(
+                AudiobookGenerationJob.id == job_uuid,
+                AudiobookChapter.id == chapter_uuid,
+                AudiobookGenerationJob.audiobook_project_id == AudiobookProject.id,
+                AudiobookProject.org_id == org_uuid,
+            )
+        )
+    ).first()
+    if row is None:
+        return None
+    return row[0], row[1], row[2]
+
+
+async def _load_project(db, project_id, org_id):
+    """Return the project only if it belongs to ``org_id``."""
+    project_uuid, org_uuid = _as_uuid(project_id), _as_uuid(org_id)
+    if project_uuid is None or org_uuid is None:
+        return None
+    return (
+        await db.execute(
+            select(AudiobookProject).where(
+                AudiobookProject.id == project_uuid,
+                AudiobookProject.org_id == org_uuid,
+                AudiobookProject.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def _load_voice(db, voice_id, org_id):
+    """A system voice or one of the org's own voices (system voices are shared)."""
+    voice_uuid, org_uuid = _as_uuid(voice_id), _as_uuid(org_id)
+    if voice_uuid is None or org_uuid is None:
+        return None
+    with tenant_bypass("audiobook system voices are shared; query filters to system voices + task org"):
+        return (
+            await db.execute(
+                select(AudiobookVoice).where(
+                    AudiobookVoice.id == voice_uuid,
+                    or_(AudiobookVoice.is_system_voice.is_(True), AudiobookVoice.org_id == org_uuid),
+                )
+            )
+        ).scalar_one_or_none()
+
+
+# ---------------------------------------------------------------------------
 # Task: Generate audio for a single chapter
 # ---------------------------------------------------------------------------
 @celery_app.task(
@@ -84,7 +157,7 @@ def _publish_event(project_id: str, event_type: str, data: dict):
     soft_time_limit=600,
     time_limit=900,
 )
-def generate_chapter_audio(self, job_id: str, chapter_id: str):
+def generate_chapter_audio(self, job_id: str, chapter_id: str, org_id: str | None = None):
     """Generate TTS audio for a single chapter.
 
     Steps:
@@ -96,26 +169,37 @@ def generate_chapter_audio(self, job_id: str, chapter_id: str):
     6. Update DB records (chapter + job)
     7. Emit completion event
     """
+    if not org_id:
+        # Enqueued without an org (an older message): refuse rather than look
+        # the ids up across every organization.
+        logger.error("generate_chapter_audio refused: no org_id (job=%s, chapter=%s)", job_id, chapter_id)
+        return
     logger.info("Starting chapter audio generation (job=%s, chapter=%s)", job_id, chapter_id)
-    _run_async(_generate_chapter_async(self, job_id, chapter_id))
+    _run_async(_generate_chapter_async(self, job_id, chapter_id, org_id))
     logger.info("Chapter audio generation completed (job=%s, chapter=%s)", job_id, chapter_id)
 
 
-async def _generate_chapter_async(task, job_id: str, chapter_id: str):
+async def _generate_chapter_async(task, job_id: str, chapter_id: str, org_id: str):
     """Async implementation of single-chapter TTS generation."""
+    with tenant_context(org_id):
+        await _generate_chapter_in_org(task, job_id, chapter_id, org_id)
+
+
+async def _generate_chapter_in_org(task, job_id: str, chapter_id: str, org_id: str):
     async with async_session() as db:
+        loaded = await _load_chapter_job(db, job_id, chapter_id, org_id)
+        if loaded is None:
+            logger.warning(
+                "generate_chapter_audio: job %s / chapter %s not found in org %s; nothing to do",
+                job_id,
+                chapter_id,
+                org_id,
+            )
+            return
+        job, chapter, project = loaded
+        project_id = str(project.id)
+
         try:
-            # Load job, chapter, and project
-            job = (
-                await db.execute(select(AudiobookGenerationJob).where(AudiobookGenerationJob.id == job_id))
-            ).scalar_one()
-            chapter = (await db.execute(select(AudiobookChapter).where(AudiobookChapter.id == chapter_id))).scalar_one()
-            project = (
-                await db.execute(select(AudiobookProject).where(AudiobookProject.id == chapter.audiobook_project_id))
-            ).scalar_one()
-
-            project_id = str(project.id)
-
             # Mark in-progress
             job.status = "processing"
             job.started_at = datetime.now(UTC)
@@ -141,7 +225,7 @@ async def _generate_chapter_async(task, job_id: str, chapter_id: str):
             # Step 2: Resolve voice and provider
             # ------------------------------------------------------------------
             voice_id = str(chapter.voice_id or project.narrator_voice_id)
-            voice = (await db.execute(select(AudiobookVoice).where(AudiobookVoice.id == voice_id))).scalar_one_or_none()
+            voice = await _load_voice(db, chapter.voice_id or project.narrator_voice_id, org_id)
             provider = voice.provider if voice else "coqui_xtts"
 
             # ------------------------------------------------------------------
@@ -297,28 +381,40 @@ async def _generate_chapter_async(task, job_id: str, chapter_id: str):
     soft_time_limit=3300,
     time_limit=3600,
 )
-def generate_all_chapters(self, project_id: str, parallel: bool = False):
+def generate_all_chapters(self, project_id: str, parallel: bool = False, org_id: str | None = None):
     """Queue generation jobs for all pending chapters in a project.
 
     Creates an ``AudiobookGenerationJob`` per chapter and dispatches
     ``generate_chapter_audio`` subtasks.  When ``parallel=True`` all
     subtasks fire immediately; otherwise they are chained sequentially.
     """
+    if not org_id:
+        logger.error("generate_all_chapters refused: no org_id (project=%s)", project_id)
+        return
     logger.info("Queuing chapter generation for project %s (parallel=%s)", project_id, parallel)
-    _run_async(_generate_all_async(project_id, parallel))
+    _run_async(_generate_all_async(project_id, parallel, org_id))
     logger.info("All chapter generation jobs queued for project %s", project_id)
 
 
-async def _generate_all_async(project_id: str, parallel: bool):
+async def _generate_all_async(project_id: str, parallel: bool, org_id: str):
     """Async implementation of batch chapter queuing."""
+    with tenant_context(org_id):
+        await _generate_all_in_org(project_id, parallel, org_id)
+
+
+async def _generate_all_in_org(project_id: str, parallel: bool, org_id: str):
     async with async_session() as db:
+        project = await _load_project(db, project_id, org_id)
+        if project is None:
+            logger.warning("generate_all_chapters: project %s not found in org %s", project_id, org_id)
+            return
         try:
             chapters = (
                 (
                     await db.execute(
                         select(AudiobookChapter)
                         .where(
-                            AudiobookChapter.audiobook_project_id == project_id,
+                            AudiobookChapter.audiobook_project_id == project.id,
                             AudiobookChapter.status == "pending",
                         )
                         .order_by(AudiobookChapter.chapter_number)
@@ -343,7 +439,7 @@ async def _generate_all_async(project_id: str, parallel: bool):
 
             for ch in chapters:
                 job = AudiobookGenerationJob(
-                    audiobook_project_id=project_id,
+                    audiobook_project_id=project.id,
                     chapter_id=ch.id,
                     job_type="chapter_generate",
                     status="queued",
@@ -351,7 +447,7 @@ async def _generate_all_async(project_id: str, parallel: bool):
                 db.add(job)
                 await db.flush()
 
-                generate_chapter_audio.delay(str(job.id), str(ch.id))
+                generate_chapter_audio.delay(str(job.id), str(ch.id), org_id=str(org_id))
 
             await db.commit()
 

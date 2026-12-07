@@ -59,6 +59,17 @@ class MockDB:
         result.mappings.return_value.first.return_value = self.org_data.copy()
         return result
 
+    async def scalar(self, query, params=None):
+        """Usage counts (P-19): the service now COUNTs the projects and
+        agent_tasks tables instead of reading phantom org columns. These
+        stand-ins answer those counts from the fake org's numbers."""
+        sql = str(query)
+        if "FROM projects" in sql:
+            return self.org_data.get("projects_count", 0)
+        if "FROM agent_tasks" in sql:
+            return self.org_data.get("ai_generations_today", 0)
+        return 0
+
     async def flush(self):
         """Mock flush method."""
         pass

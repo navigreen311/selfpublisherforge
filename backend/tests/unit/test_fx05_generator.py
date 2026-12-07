@@ -76,11 +76,20 @@ async def test_call_llm_raises_instead_of_returning_error_text(monkeypatch):
     with pytest.raises(generator.LLMUnavailableError):
         await generator._call_llm([{"role": "user", "content": "hi"}], "auto")
 
-    async def _boom(messages, model):
-        raise ConnectionError("network down")
+    # P-21: the provider now comes from the orchestration factory, so the
+    # failure is injected there instead of into the removed _anthropic_call.
+    from app.modules.llm_orchestration import factory
+    from app.modules.llm_orchestration.router_config import ProviderName
 
-    monkeypatch.setattr(generator, "get_llm_provider", lambda: "anthropic")
-    monkeypatch.setattr(generator, "_anthropic_call", _boom)
+    class _BoomProvider:
+        provider_name = "anthropic"
+
+        async def generate(self, request):
+            raise ConnectionError("network down")
+
+    monkeypatch.setattr(generator, "_sdk_installed", lambda name: True)
+    monkeypatch.setattr(generator.settings, "ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setitem(factory.DEFAULT_PROVIDER_FACTORIES, ProviderName.ANTHROPIC, lambda key: _BoomProvider())
     with pytest.raises(generator.LLMProviderError) as info:
         await generator._call_llm([{"role": "user", "content": "hi"}], "auto")
     assert info.value.status_code == 502

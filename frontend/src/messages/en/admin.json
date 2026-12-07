@@ -15,7 +15,27 @@
     "plan": "Plan",
     "members": "Members",
     "status": "Status",
-    "noPayingOrgs": "No paying organizations found"
+    "noPayingOrgs": "No paying organizations found",
+    "failedToLoad": "Failed to load billing information. Please try again.",
+    "noData": "No billing information available",
+    "unlimited": "unlimited",
+    "currentPlan": "Current plan",
+    "planLine": "{name} · ${price}/month (list price)",
+    "cancelsAtPeriodEnd": "Cancels at period end",
+    "renews": "Renews {date}",
+    "noStripeCustomer": "No Stripe customer yet",
+    "usage": "Usage",
+    "projects": "Projects",
+    "aiGenerationsToday": "AI generations today",
+    "aiTokensMonth": "AI tokens this month",
+    "invoiceHistory": "Invoice history",
+    "noInvoices": "No invoices recorded",
+    "date": "Date",
+    "description": "Description",
+    "amount": "Amount",
+    "pdf": "PDF",
+    "downloadPdf": "Download PDF",
+    "manageSubscription": "Manage subscription"
   },
   "organizations": {
     "title": "Organization Management",
@@ -24,5 +44,28 @@
   "users": {
     "title": "User Management",
     "subtitle": "Manage user accounts, roles, and access permissions"
+  },
+  "featureFlags": {
+    "title": "Feature flags",
+    "subtitle": "Global defaults, with per-organization overrides.",
+    "failedToLoad": "Failed to load feature flags.",
+    "defaultNotSaved": "Built-in default — not saved yet.",
+    "toggle": "Toggle {key}",
+    "overridesCount": "Overrides ({count})",
+    "overrides": "Organization overrides",
+    "noOverrides": "No organization overrides.",
+    "on": "on",
+    "off": "off",
+    "clearOverride": "Clear",
+    "organization": "Organization",
+    "chooseOrganization": "Choose an organization…",
+    "forceOn": "Force on",
+    "forceOff": "Force off",
+    "delete": "Delete",
+    "newKey": "new-flag-key",
+    "newDescription": "Description (optional)",
+    "create": "Create flag",
+    "invalidKey": "Keys are lowercase letters, digits, '.', '_' or '-' (up to 100).",
+    "createFailed": "Could not create the flag (does the key already exist?)."
   }
 }

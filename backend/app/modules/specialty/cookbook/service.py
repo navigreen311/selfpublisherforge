@@ -21,6 +21,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
+from app.modules.specialty.cookbook.nutrition import estimate_nutrition
 from app.modules.specialty.models.cookbook import (
     Cookbook,
     CookbookChapter,
@@ -32,6 +33,7 @@ from app.modules.specialty.models.enums import (
     CookbookType,
     RecipeDifficulty,
 )
+from app.modules.specialty.shared import image_gen
 
 logger = logging.getLogger(__name__)
 
@@ -446,8 +448,20 @@ async def list_chapters(db: AsyncSession, org_id: UUID, cookbook_id: UUID) -> li
         )
         .order_by(CookbookChapter.chapter_order)
     )
-    result = await db.execute(stmt)
-    return [_chapter_to_dict(ch) for ch in result.scalars().all()]
+    chapters = list((await db.execute(stmt)).scalars().all())
+
+    # Each chapter carries its recipes: the cookbook editor's chapter tree and
+    # the meal-plan builder list recipes from here (one query, not N).
+    recipes_by_chapter: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
+    if chapters:
+        recipe_stmt = (
+            select(Recipe)
+            .where(Recipe.chapter_id.in_([ch.id for ch in chapters]), Recipe.deleted_at.is_(None))
+            .order_by(Recipe.recipe_order)
+        )
+        for r in (await db.execute(recipe_stmt)).scalars().all():
+            recipes_by_chapter[r.chapter_id].append(_recipe_to_dict(r))
+    return [{**_chapter_to_dict(ch), "recipes": recipes_by_chapter[ch.id]} for ch in chapters]
 
 
 async def create_chapter(db: AsyncSession, org_id: UUID, cookbook_id: UUID, payload: dict[str, Any]) -> dict:
@@ -737,23 +751,35 @@ async def generate_recipe(db: AsyncSession, org_id: UUID, cookbook_id: UUID, pay
 async def generate_recipe_image(
     db: AsyncSession, org_id: UUID, recipe_id: UUID, payload: dict[str, Any]
 ) -> dict[str, Any]:
-    """AI-generate a food photo for a recipe."""
-    # TODO: integrate with image generation service
-    r = await _get_recipe_or_404(db, org_id, recipe_id)
-    logger.info("Generating image for recipe %s", recipe_id)
+    """AI-generate a food photo for a recipe and store it as the recipe image.
 
-    style = payload.get("style", "professional food photography")
-    image_id = str(_uuid.uuid4())
+    503 (nothing saved) when no image provider or no storage is configured.
+    """
+    r = await _get_recipe_or_404(db, org_id, recipe_id)
+    style = str(payload.get("style") or "professional food photography")[:200]
+    ingredient_names = ", ".join(
+        str(i.get("name")) for i in (r.ingredients or [])[:8] if isinstance(i, dict) and i.get("name")
+    )
+    prompt = (
+        f"{style} of {r.title}"
+        + (f", made with {ingredient_names}" if ingredient_names else "")
+        + ". Appetizing plated dish, natural light, no text."
+    )
+
+    stored, image = await image_gen.generate_and_store(db, org_id, f"cookbook/recipes/{recipe_id}/photo", prompt)
+    r.image_url = stored.url
+    r.image_prompt = prompt
+    await db.flush()
+    await db.refresh(r)
 
     return {
         "recipe_id": str(recipe_id),
         "recipe_title": r.title,
-        "image_url": f"/api/v1/storage/specialty/cookbook/pending/recipes/{image_id}/photo.jpg",
-        "status": "pending_generation",
+        "image_url": stored.url,
+        "asset_id": str(stored.asset_id),
+        "status": "generated",
         "style": style,
-        "message": (
-            "The image generation service has been queued. " "The image will be available once processing is complete."
-        ),
+        "model": image.model,
     }
 
 
@@ -791,38 +817,29 @@ async def improve_recipe(db: AsyncSession, org_id: UUID, recipe_id: UUID, payloa
 
 
 async def calculate_nutrition(db: AsyncSession, org_id: UUID, recipe_id: UUID) -> dict[str, Any]:
-    """Calculate nutrition facts from ingredients list.
+    """Estimate per-serving nutrition from the recipe's ingredients.
 
-    In production this would integrate with a nutrition API (e.g. USDA FoodData Central).
+    Uses the bundled reference table in ``cookbook/nutrition.py``; the result
+    is labelled as an estimate, lists unmatched ingredients, and is not saved
+    when no ingredient could be matched (nothing to base a figure on).
     """
-    # TODO: integrate with nutrition API
     r = await _get_recipe_or_404(db, org_id, recipe_id)
-    ingredients = r.ingredients or []
-    logger.info("Calculating nutrition for recipe %s (%d ingredients)", recipe_id, len(ingredients))
+    ingredients = [i for i in (r.ingredients or []) if isinstance(i, dict)]
+    servings = _servings_count(r.servings)
+    nutrition_data = estimate_nutrition(ingredients, servings)
 
-    estimated_calories = len(ingredients) * 80
-    nutrition_data = {
-        "calories": estimated_calories,
-        "protein_g": round(estimated_calories * 0.15 / 4, 1),
-        "carbs_g": round(estimated_calories * 0.50 / 4, 1),
-        "fat_g": round(estimated_calories * 0.35 / 9, 1),
-        "fiber_g": round(len(ingredients) * 1.5, 1),
-        "sodium_mg": len(ingredients) * 120,
-        "sugar_g": round(len(ingredients) * 2.0, 1),
-        "per_serving": True,
-        "servings": r.servings or 4,
-    }
-
-    r.nutrition = nutrition_data
-    await db.flush()
-    await db.refresh(r)
+    matched = bool(nutrition_data["matched_ingredients"])
+    if matched:
+        r.nutrition = nutrition_data
+        await db.flush()
+        await db.refresh(r)
 
     return {
         "recipe_id": str(recipe_id),
         "recipe_title": r.title,
         "nutrition": nutrition_data,
         "ingredient_count": len(ingredients),
-        "status": "calculated",
+        "status": "estimated" if matched else "insufficient_data",
     }
 
 
@@ -842,14 +859,20 @@ async def batch_calculate_nutrition(db: AsyncSession, org_id: UUID, cookbook_id:
     recipes = result.scalars().all()
 
     processed = 0
+    estimated = 0
     for recipe in recipes:
-        await calculate_nutrition(db, org_id, recipe.id)
+        outcome = await calculate_nutrition(db, org_id, recipe.id)
         processed += 1
+        if outcome["status"] == "estimated":
+            estimated += 1
 
     return {
         "cookbook_id": str(cookbook_id),
         "processed": processed,
+        "estimated": estimated,
+        "insufficient_data": processed - estimated,
         "total": len(recipes),
+        "estimate": True,
         "status": "complete",
     }
 

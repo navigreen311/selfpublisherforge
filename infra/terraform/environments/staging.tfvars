@@ -16,8 +16,10 @@
 # HOW TO DEPLOY:
 #   1. Export the four required environment variables (see "Secrets" section).
 #   2. Optionally fill in domain_name and certificate_arn if using a custom domain.
-#   3. Run:  terraform plan  -var-file=environments/staging.tfvars
-#   4. Run:  terraform apply -var-file=environments/staging.tfvars
+#   3. Run:  terraform init -reconfigure -backend-config=backends/staging.s3.tfbackend
+#            (this environment's own state; never the other environment's)
+#   4. Run:  terraform plan  -var-file=environments/staging.tfvars
+#   5. Run:  terraform apply -var-file=environments/staging.tfvars
 # =============================================================================
 
 environment = "staging"
@@ -147,3 +149,23 @@ certificate_arn = ""   # TODO (Optional): e.g., "arn:aws:acm:us-east-1:123456789
 #
 # >>> TODO (Optional): Set SNS topic ARN for staging alerts <<<
 alarm_sns_topic_arn = ""   # TODO (Optional): e.g., "arn:aws:sns:us-east-1:123456789012:selfpublisherforge-staging-alarms"
+
+# =============================================================================
+# ECR and application settings (main.tf, app_secrets.tf)
+# =============================================================================
+# Staging owns the shared selfpublisherforge-{api,frontend} repositories.
+create_ecr_repositories = true
+
+# Optional integration credentials to inject (names from
+# optional_app_secret_catalog in app_secrets.tf). Put each value with
+# `aws secretsmanager put-secret-value` BEFORE adding it here and deploying:
+# a referenced secret without a value stops the task from starting.
+# The required ones (Stripe, Anthropic, OpenAI, SendGrid, storage keys) are
+# always injected; see docs/deploy.md "Secrets".
+optional_app_secrets = []
+
+# Non-secret settings only (client ids, Stripe price ids). Never a secret.
+app_environment = {
+  # GOOGLE_CLIENT_ID      = ""
+  # STRIPE_PRICE_STARTER  = ""
+}

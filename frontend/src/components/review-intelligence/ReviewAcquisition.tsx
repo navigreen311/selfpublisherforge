@@ -5,16 +5,41 @@ import { useTranslations } from "@/hooks/use-translations";
 import { BackOfBookOptimizer } from "./BackOfBookOptimizer";
 import { ARCManager } from "./ARCManager";
 import { EmailSequenceBuilder } from "./EmailSequenceBuilder";
+import { ReviewWidgetManager } from "./ReviewWidgetManager";
 
 interface ReviewAcquisitionProps {
+  books?: { book_id: string; title: string | null }[];
   bookId?: string;
+  onBookChange?: (bookId: string | undefined) => void;
 }
 
-export function ReviewAcquisition({ bookId }: ReviewAcquisitionProps) {
+export function ReviewAcquisition({ books = [], bookId, onBookChange }: ReviewAcquisitionProps) {
   const t = useTranslations("reviews");
 
   return (
     <div className="space-y-6">
+      {onBookChange && (
+        <label className="flex items-center gap-2 text-sm">
+          <span className="font-medium">{t("acquisition.forBook")}</span>
+          <select
+            className="h-8 rounded-md border bg-background px-2 text-sm"
+            value={bookId ?? ""}
+            onChange={(e) => onBookChange(e.target.value || undefined)}
+            aria-label={t("acquisition.forBook")}
+          >
+            <option value="">{t("acquisition.chooseBook")}</option>
+            {books.map((b) => (
+              <option key={b.book_id} value={b.book_id}>
+                {b.title ?? t("books.untitled")}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {/* Embeddable widget (public, opt-in) */}
+      <ReviewWidgetManager books={books} />
+
       {/* Section 1: Back-of-Book Optimizer */}
       <BackOfBookOptimizer bookId={bookId} />
 

@@ -20,8 +20,6 @@ import {
   Plus,
   Download,
   Sparkles,
-  Check,
-  X,
   Loader2,
 } from "lucide-react";
 
@@ -30,23 +28,6 @@ import {
 // ---------------------------------------------------------------------------
 
 const MAX_COMPETITORS = 3;
-
-const FEATURE_KEYS = [
-  "mealPlans",
-  "shoppingLists",
-  "trackers",
-  "advancedContent",
-  "videoLinks",
-] as const;
-
-/** Map feature translation keys to the feature_list identifiers returned by the API */
-const FEATURE_ID_MAP: Record<(typeof FEATURE_KEYS)[number], string> = {
-  mealPlans: "Meal Plans",
-  shoppingLists: "Shopping Lists",
-  trackers: "Trackers/Worksheets",
-  advancedContent: "Advanced Content",
-  videoLinks: "Video/QR Links",
-};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -212,42 +193,11 @@ export function CompareBooks({ trackedCompetitors = [] }: CompareBooksProps) {
 
   const metrics = useMemo(() => buildMetrics(t), [t]);
 
-  // Feature data: use comparisonResult if available, otherwise placeholder
-  const featureData = useMemo(() => {
-    return FEATURE_KEYS.map((key) => {
-      const featureId = FEATURE_ID_MAP[key];
-      const values = columnsBooks.map((book) => {
-        // Check comparisonResult first
-        if (comparisonResult) {
-          const match = comparisonResult.books.find(
-            (rb) => rb.id === book.id || rb.title === book.title,
-          );
-          if (match?.features && featureId in match.features) {
-            return match.features[featureId];
-          }
-        }
-        // Placeholder: randomly true for demo feel -- use true as default placeholder
-        return true;
-      });
-      return { key, label: t(`compare.${key}`), values };
-    });
-  }, [columnsBooks, comparisonResult, t]);
-
-  // Strengths / weaknesses per book
-  const strengthsWeaknesses = useMemo(() => {
+  // Weaknesses per book, from each book's latest stored analysis
+  const weaknessesByColumn = useMemo(() => {
     return columnsBooks.map((book) => {
-      if (comparisonResult) {
-        const match = comparisonResult.books.find(
-          (rb) => rb.id === book.id || rb.title === book.title,
-        );
-        if (match) {
-          return {
-            strengths: match.strengths ?? [],
-            weaknesses: match.weaknesses ?? [],
-          };
-        }
-      }
-      return { strengths: [] as string[], weaknesses: [] as string[] };
+      const match = comparisonResult?.books.find((rb) => rb.id === book.id);
+      return match?.weaknesses ?? [];
     });
   }, [columnsBooks, comparisonResult]);
 
@@ -301,13 +251,14 @@ export function CompareBooks({ trackedCompetitors = [] }: CompareBooksProps) {
   }, [columnsBooks, metrics]);
 
   const handleGenerateStrategy = useCallback(() => {
-    // Trigger compare with strategy generation
+    // Same comparison, plus an LLM strategy (503 when no provider is configured)
     const allIds = columnsBooks.map((b) => b.id);
     if (allIds.length < 2) return;
     compareMutation.mutate(
       {
         book_ids: allIds,
         my_project_id: userBookId || undefined,
+        generate_strategy: true,
       },
       {
         onSuccess: (data) => setComparisonResult(data),
@@ -534,69 +485,6 @@ export function CompareBooks({ trackedCompetitors = [] }: CompareBooksProps) {
                 })}
 
                 {/* -------------------------------------------------------- */}
-                {/* CONTENT section header                                   */}
-                {/* -------------------------------------------------------- */}
-                <tr className="border-b bg-muted/30">
-                  <td
-                    colSpan={columnsBooks.length + 1}
-                    className="px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"
-                  >
-                    {t("compare.content")}
-                  </td>
-                </tr>
-
-                {/* Feature checklist rows */}
-                {featureData.map((feature) => (
-                  <tr key={feature.key} className="border-b last:border-b-0">
-                    <td className="px-4 py-3 font-medium sticky left-0 bg-card">
-                      {feature.label}
-                    </td>
-                    {feature.values.map((hasFeature, idx) => (
-                      <td key={idx} className="px-4 py-3 text-center">
-                        {hasFeature ? (
-                          <Check className="inline-block h-5 w-5 text-green-600" />
-                        ) : (
-                          <X className="inline-block h-5 w-5 text-red-400" />
-                        )}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-
-                {/* -------------------------------------------------------- */}
-                {/* STRENGTHS section header                                 */}
-                {/* -------------------------------------------------------- */}
-                <tr className="border-b bg-muted/30">
-                  <td
-                    colSpan={columnsBooks.length + 1}
-                    className="px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"
-                  >
-                    {t("compare.strengths")}
-                  </td>
-                </tr>
-                <tr className="border-b last:border-b-0">
-                  <td className="px-4 py-3 font-medium sticky left-0 bg-card align-top">
-                    {t("compare.strengths")}
-                  </td>
-                  {strengthsWeaknesses.map((sw, idx) => (
-                    <td
-                      key={idx}
-                      className="px-4 py-3 align-top"
-                    >
-                      {sw.strengths.length > 0 ? (
-                        <ul className="list-disc list-inside space-y-1 text-sm text-green-700 dark:text-green-400">
-                          {sw.strengths.map((s, si) => (
-                            <li key={si}>{s}</li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <span className="text-muted-foreground text-sm">--</span>
-                      )}
-                    </td>
-                  ))}
-                </tr>
-
-                {/* -------------------------------------------------------- */}
                 {/* WEAKNESSES section header                                */}
                 {/* -------------------------------------------------------- */}
                 <tr className="border-b bg-muted/30">
@@ -611,14 +499,14 @@ export function CompareBooks({ trackedCompetitors = [] }: CompareBooksProps) {
                   <td className="px-4 py-3 font-medium sticky left-0 bg-card align-top">
                     {t("compare.weaknesses")}
                   </td>
-                  {strengthsWeaknesses.map((sw, idx) => (
+                  {weaknessesByColumn.map((weaknesses, idx) => (
                     <td
                       key={idx}
                       className="px-4 py-3 align-top"
                     >
-                      {sw.weaknesses.length > 0 ? (
+                      {weaknesses.length > 0 ? (
                         <ul className="list-disc list-inside space-y-1 text-sm text-red-600 dark:text-red-400">
-                          {sw.weaknesses.map((w, wi) => (
+                          {weaknesses.map((w, wi) => (
                             <li key={wi}>{w}</li>
                           ))}
                         </ul>
@@ -637,6 +525,12 @@ export function CompareBooks({ trackedCompetitors = [] }: CompareBooksProps) {
       {/* ------------------------------------------------------------------ */}
       {/* Strategy result                                                    */}
       {/* ------------------------------------------------------------------ */}
+      {compareMutation.isError && (
+        <div role="alert" className="border border-red-200 rounded-lg bg-red-50 p-4 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-400">
+          {t("compare.strategyUnavailable")}
+        </div>
+      )}
+
       {comparisonResult?.strategy && (
         <div className="border rounded-lg bg-card p-4 space-y-2">
           <h3 className="text-sm font-semibold">

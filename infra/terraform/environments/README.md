@@ -33,42 +33,20 @@ aws configure
 aws sts get-caller-identity
 ```
 
-### 3. Create the Terraform State Backend
+### 3. Create the Terraform State Backend (once per environment)
 
-Terraform stores its state in S3 with DynamoDB locking. These resources must
-exist **before** `terraform init`.
+Each environment has its own state bucket, lock table and state key
+(`infra/terraform/backends/<env>.s3.tfbackend`). Create them with the
+idempotent bootstrap script **before** `terraform init`:
 
 ```bash
-# Create the S3 state bucket
-aws s3api create-bucket \
-  --bucket selfpublisherforge-terraform-state \
-  --region us-east-1
-
-# Enable versioning on the state bucket (protects against accidental deletes)
-aws s3api put-bucket-versioning \
-  --bucket selfpublisherforge-terraform-state \
-  --versioning-configuration Status=Enabled
-
-# Enable server-side encryption by default
-aws s3api put-bucket-encryption \
-  --bucket selfpublisherforge-terraform-state \
-  --server-side-encryption-configuration \
-    '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
-
-# Block public access to the state bucket
-aws s3api put-public-access-block \
-  --bucket selfpublisherforge-terraform-state \
-  --public-access-block-configuration \
-    BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-
-# Create the DynamoDB lock table
-aws dynamodb create-table \
-  --table-name selfpublisherforge-terraform-locks \
-  --attribute-definitions AttributeName=LockID,AttributeType=S \
-  --key-schema AttributeName=LockID,KeyType=HASH \
-  --billing-mode PAY_PER_REQUEST \
-  --region us-east-1
+infra/bootstrap/bootstrap-state.sh staging    --account-id <staging-account-id>
+infra/bootstrap/bootstrap-state.sh production --account-id <production-account-id>
 ```
+
+`--dry-run` prints the commands without running them. See
+[infra/bootstrap/README.md](../../bootstrap/README.md) for the whole
+new-environment sequence.
 
 ### 4. Request an ACM Certificate (Production, or Staging with Custom Domain)
 
@@ -155,9 +133,8 @@ default value, and whether it must be explicitly set in each environment.
 
 1. [ ] AWS CLI installed and configured (`aws configure`)
 2. [ ] Terraform >= 1.6.0 installed (`terraform version`)
-3. [ ] S3 state bucket created: `selfpublisherforge-terraform-state`
-4. [ ] DynamoDB lock table created: `selfpublisherforge-terraform-locks`
-5. [ ] ECR repositories will be created by Terraform (no manual action needed)
+3. [ ] Per-environment state bucket and lock table created (`infra/bootstrap/bootstrap-state.sh <env>`)
+4. [ ] ECR repositories: created by the one stack with `create_ecr_repositories = true` (staging); production reads them
 
 ### Per-Environment Pre-Deploy Steps
 
@@ -167,7 +144,7 @@ default value, and whether it must be explicitly set in each environment.
 4. [ ] `TF_VAR_db_password` exported in shell (>= 16 characters)
 5. [ ] `TF_VAR_jwt_secret_key` exported in shell
 6. [ ] `TF_VAR_app_secret_key` exported in shell
-7. [ ] `terraform init` has been run from the `infra/terraform/` directory
+7. [ ] `terraform init -reconfigure -backend-config=backends/<env>.s3.tfbackend` has been run from `infra/terraform/`
 8. [ ] `terraform plan -var-file=environments/<env>.tfvars` reviewed with no unexpected changes
 
 ### Production-Specific Checks
@@ -190,13 +167,20 @@ default value, and whether it must be explicitly set in each environment.
 
 ## Deployment Commands
 
-### Initialize Terraform (first time or after backend changes)
+### Initialize Terraform (every time you switch environment)
 
 ```bash
 cd infra/terraform
 
-terraform init
+terraform init -reconfigure -backend-config=backends/staging.s3.tfbackend      # staging
+terraform init -reconfigure -backend-config=backends/production.s3.tfbackend   # production
 ```
+
+Always pass `-reconfigure` when the checkout was last initialised for the
+other environment. Without it Terraform offers to migrate (copy) the state it
+was using into the new backend, which is exactly the cross-environment
+mix-up per-environment state exists to prevent: answer **no** if you ever see
+that prompt.
 
 ### Staging
 
@@ -233,11 +217,78 @@ terraform plan -var-file=environments/production.tfvars
 terraform apply -var-file=environments/production.tfvars
 ```
 
+After the first apply, put a value in every application secret Terraform
+created without one (`terraform output app_secret_names`; docs/deploy.md,
+"Secrets"). The deploy workflows refuse to run until each has a value.
+
 > **Tip:** For CI/CD pipelines, store the four secret values in your pipeline's
 > secret manager (GitHub Actions secrets, AWS Secrets Manager, etc.) and inject
 > them as `TF_VAR_*` environment variables at runtime.
 
 ---
+
+## State per environment: one-time migration from the shared key
+
+Until P-20 both environments used one backend block in `main.tf`:
+`s3://selfpublisherforge-terraform-state/infra/terraform.tfstate`. That key
+could only ever describe ONE environment; a plan for the other proposed
+replacing everything in it. These steps move to one state per environment.
+**Nobody has run them yet; run them once, by hand, with nobody else applying.**
+
+1. **Find out what the old state holds.** With the old backend (check out a
+   commit before P-20, or run against the old key directly):
+
+   ```bash
+   aws s3 ls s3://selfpublisherforge-terraform-state/infra/terraform.tfstate   # absent = nothing to migrate
+   aws s3 cp s3://selfpublisherforge-terraform-state/infra/terraform.tfstate /tmp/old.tfstate
+   jq -r '.resources[] | select(.type=="aws_ecs_cluster") | .instances[].attributes.name' /tmp/old.tfstate
+   ```
+
+   The cluster name (`selfpublisherforge-staging` or `-production`) says
+   which environment the state belongs to. Empty or missing state means
+   neither was ever applied (likely: before P-20 the ALB, target group and
+   production OpenSearch names exceeded AWS length limits, so a full apply
+   could not succeed); skip to step 5. Delete `/tmp/old.tfstate` afterwards:
+   state contains the RDS password and app keys.
+
+2. **Bootstrap the new backends** for both environments
+   (`infra/bootstrap/bootstrap-state.sh <env> --account-id ...`).
+
+3. **Copy the old state into the environment it describes** (say staging):
+
+   ```bash
+   cd infra/terraform
+   git checkout <pre-P-20 commit> -- main.tf    # old backend block
+   terraform init                               # attaches to the old key
+   git checkout HEAD -- main.tf                 # back to the partial backend
+   terraform init -migrate-state -backend-config=backends/staging.s3.tfbackend
+   # answer "yes" to copy the existing state to the new backend
+   ```
+
+4. **Reconcile the address changes in this release** before any apply:
+
+   ```bash
+   terraform state mv 'aws_ecr_repository.api'           'aws_ecr_repository.api[0]'
+   terraform state mv 'aws_ecr_repository.frontend'      'aws_ecr_repository.frontend[0]'
+   terraform state mv 'aws_ecr_lifecycle_policy.api'      'aws_ecr_lifecycle_policy.api[0]'
+   terraform state mv 'aws_ecr_lifecycle_policy.frontend' 'aws_ecr_lifecycle_policy.frontend[0]'
+   ```
+
+   (Only in the stack that keeps `create_ecr_repositories = true`. In a stack
+   that sets it to false, `terraform state rm` those four addresses instead,
+   so Terraform stops managing repositories another stack owns.) Then
+   `terraform plan -var-file=environments/<env>.tfvars` and read it: the
+   renamed ALB, target groups and OpenSearch domain are replacements, and
+   the new Secrets Manager secrets are additions.
+
+5. **The other environment** starts from an empty state in its own backend:
+   `terraform init -reconfigure -backend-config=backends/<other>.s3.tfbackend`,
+   then plan/apply. If that environment has live resources that were never in
+   the shared state, `terraform import` them before applying.
+
+6. **Retire the old key** once both environments plan cleanly:
+   keep `infra/terraform.tfstate` (versioned) for 90 days, then delete it.
+   Do not point any backend file at it.
 
 ## Obtaining an ACM Certificate
 

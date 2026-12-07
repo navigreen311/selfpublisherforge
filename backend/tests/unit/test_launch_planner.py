@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -138,20 +137,21 @@ class TestLaunchPlanner:
         assert len(plan.phases) == 3
 
     @pytest.mark.asyncio
-    async def test_generate_plan_with_ai_falls_back_to_template(
-        self, planner: LaunchPlanner, gen_request: GenerateLaunchPlanRequest
+    async def test_generate_plan_with_ai_does_not_fall_back_to_template(
+        self, planner: LaunchPlanner, gen_request: GenerateLaunchPlanRequest, monkeypatch
     ):
-        """AI generation should fall back to template when LLM is unavailable."""
-        with patch.object(
-            planner,
-            "_call_llm_for_plan",
-            new_callable=AsyncMock,
-            side_effect=RuntimeError("LLM unavailable"),
-        ):
-            plan = await planner.generate_plan_with_ai(gen_request)
+        """P-18: with no LLM key the AI path raises (503), never returns the template plan."""
+        from types import SimpleNamespace
 
-        assert plan.title is not None
-        assert len(plan.phases) == 3
+        from app.modules.llm_orchestration import factory
+
+        monkeypatch.setattr(
+            factory,
+            "get_settings",
+            lambda: SimpleNamespace(ANTHROPIC_API_KEY="YOUR_ANTHROPIC_API_KEY_HERE", OPENAI_API_KEY=""),
+        )
+        with pytest.raises(factory.LLMProviderNotConfiguredError):
+            await planner.generate_plan_with_ai(gen_request)
 
     def test_build_tasks_from_template(self):
         launch_date = datetime(2025, 6, 1, tzinfo=UTC)
@@ -401,19 +401,21 @@ class TestSocialContentGenerator:
         assert _genre_to_hashtag("Fantasy") == "Fantasy"
 
     @pytest.mark.asyncio
-    async def test_generate_with_ai_falls_back_to_template(
-        self, generator: SocialContentGenerator, social_request: GenerateSocialContentRequest
+    async def test_generate_with_ai_does_not_fall_back_to_template(
+        self, generator: SocialContentGenerator, social_request: GenerateSocialContentRequest, monkeypatch
     ):
-        with patch.object(
-            generator,
-            "_call_llm_for_content",
-            new_callable=AsyncMock,
-            side_effect=RuntimeError("LLM unavailable"),
-        ):
-            posts = await generator.generate_content_with_ai(social_request)
+        """P-18: with no LLM key the AI path raises (503), never returns template posts."""
+        from types import SimpleNamespace
 
-        # Should fall back and still produce posts
-        assert len(posts) > 0
+        from app.modules.llm_orchestration import factory
+
+        monkeypatch.setattr(
+            factory,
+            "get_settings",
+            lambda: SimpleNamespace(ANTHROPIC_API_KEY="YOUR_ANTHROPIC_API_KEY_HERE", OPENAI_API_KEY=""),
+        )
+        with pytest.raises(factory.LLMProviderNotConfiguredError):
+            await generator.generate_content_with_ai(social_request)
 
 
 # ---------------------------------------------------------------------------

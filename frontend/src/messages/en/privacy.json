@@ -1,1 +1,57 @@
-{}
+{
+  "title": "Privacy",
+  "description": "Download a copy of your personal data, or erase your account.",
+  "loading": "Loading your privacy requests...",
+  "loadError": "Your privacy requests could not be loaded.",
+  "export": {
+    "title": "Export your data",
+    "description": "We build a ZIP file with your profile, login history, preferences, notifications, the content you authored and the actions you took. Passwords, API key secrets and tokens are never included. The file can be downloaded by you only, for {hours} hours.",
+    "request": "Request export",
+    "requesting": "Requesting...",
+    "requested": "Your export is being prepared. Refresh this page in a few minutes.",
+    "download": "Download",
+    "refresh": "Refresh",
+    "none": "You have not requested an export yet.",
+    "expiresAt": "Available until {date}"
+  },
+  "erasure": {
+    "title": "Erase your account",
+    "description": "Erasure removes your name, e-mail address and personal settings, signs you out everywhere and revokes your API keys. Books and other content you wrote for your organization stay with the organization, without your name. The security audit log is kept, linked to an anonymous id. Erasure runs {days} days after you request it; until then you can cancel.",
+    "lastOwnerNote": "If you are the only owner of an organization that has other members, transfer ownership first.",
+    "password": "Current password",
+    "confirmLabel": "I understand that my account will be erased and cannot be restored.",
+    "request": "Erase my account",
+    "requesting": "Scheduling...",
+    "scheduled": "Your account is scheduled for erasure on {date}.",
+    "cancel": "Cancel erasure",
+    "cancelling": "Cancelling...",
+    "cancelled": "The erasure was cancelled.",
+    "blocked": "The erasure could not run: {reason}"
+  },
+  "history": {
+    "title": "Request history",
+    "kind": {
+      "export": "Export",
+      "erasure": "Erasure"
+    },
+    "status": {
+      "pending": "Queued",
+      "processing": "Processing",
+      "ready": "Ready",
+      "failed": "Failed",
+      "expired": "Expired",
+      "scheduled": "Scheduled",
+      "cancelled": "Cancelled",
+      "completed": "Completed",
+      "blocked": "Blocked"
+    }
+  },
+  "errors": {
+    "generic": "Something went wrong. Please try again.",
+    "wrongPassword": "The password is incorrect.",
+    "lastOwner": "You are the only owner of an organization that has other members. Transfer ownership first.",
+    "inProgress": "An export is already being prepared.",
+    "expired": "This export has expired. Request a new one.",
+    "alreadyScheduled": "An erasure is already scheduled."
+  }
+}

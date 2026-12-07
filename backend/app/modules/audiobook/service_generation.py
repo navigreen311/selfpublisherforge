@@ -153,7 +153,7 @@ async def generate_chapter_audio(
     # Dispatch Celery task (lazy import to avoid circular deps)
     from app.tasks.audiobook_tasks import generate_chapter_audio
 
-    task = generate_chapter_audio.delay(str(job.id), str(chapter_id))
+    task = generate_chapter_audio.delay(str(job.id), str(chapter_id), org_id=str(org_id))
     job.celery_task_id = task.id
     await db.flush()
 
@@ -232,7 +232,7 @@ async def generate_all_chapters(
         db.add(job)
         await db.flush()
 
-        task = generate_chapter_audio.delay(str(job.id), str(chapter.id))
+        task = generate_chapter_audio.delay(str(job.id), str(chapter.id), org_id=str(org_id))
         job.celery_task_id = task.id
         await db.flush()
 
@@ -337,7 +337,7 @@ async def regenerate_chapter_audio(
 
     from app.tasks.audiobook_tasks import generate_chapter_audio
 
-    task = generate_chapter_audio.delay(str(job.id), str(chapter_id))
+    task = generate_chapter_audio.delay(str(job.id), str(chapter_id), org_id=str(org_id))
     job.celery_task_id = task.id
     await db.flush()
 
@@ -380,13 +380,17 @@ async def approve_chapter(
         )
 
     if request.approved:
+        # Approving an already-approved chapter must not count it twice.
+        if chapter.status != "approved":
+            project.completed_chapters = (project.completed_chapters or 0) + 1
         chapter.status = "approved"
-        project.completed_chapters = (project.completed_chapters or 0) + 1
         project.updated_at = datetime.now(UTC)
 
         if project.completed_chapters >= (project.total_chapters or 0):
             project.status = "reviewing"
     else:
+        if chapter.status == "approved":
+            project.completed_chapters = max((project.completed_chapters or 0) - 1, 0)
         chapter.status = "review"
 
     if request.review_notes is not None:

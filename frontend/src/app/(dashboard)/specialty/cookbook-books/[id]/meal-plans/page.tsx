@@ -13,7 +13,7 @@ import { ShoppingList, type ShoppingListItem } from "@/modules/specialty/cookboo
 import {
   useCookbook,
   useMealPlans,
-  useChapterRecipes,
+  useCookbookRecipes,
   useCreateMealPlan,
 } from "@/modules/specialty/cookbook/hooks";
 
@@ -22,7 +22,7 @@ export default function MealPlansPage() {
   const cookbookId = params.id as string;
 
   const { data: cookbook, isLoading: loadingCookbook } = useCookbook(cookbookId);
-  const { data: recipes, isLoading: loadingRecipes } = useChapterRecipes(cookbookId);
+  const { data: recipes, isLoading: loadingRecipes } = useCookbookRecipes(cookbookId);
   const { data: mealPlans } = useMealPlans(cookbookId);
   const saveMutation = useCreateMealPlan(cookbookId);
 
@@ -88,7 +88,7 @@ export default function MealPlansPage() {
   const recipeList = (recipes ?? []).map((r) => ({
     id: r.id,
     title: r.title,
-    calories: r.nutrition?.calories,
+    calories: r.nutrition?.calories ?? undefined,
   }));
 
   return (

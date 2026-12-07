@@ -5,6 +5,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { unwrapData } from "@/modules/specialty/api-envelope";
 import { extractApiError } from "@/hooks/use-api";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -184,7 +185,7 @@ export function usePuzzleBooks(params?: {
         total: number;
         cursor?: string;
       }>(BASE, { params });
-      return data;
+      return unwrapData(data);
     },
   });
 }
@@ -194,7 +195,7 @@ export function usePuzzleBook(id: string) {
     queryKey: QUERY_KEYS.book(id),
     queryFn: async () => {
       const { data } = await api.get<PuzzleBook>(`${BASE}/${id}`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!id,
   });
@@ -206,7 +207,7 @@ export function useCreatePuzzleBook() {
   return useMutation({
     mutationFn: async (input: CreatePuzzleBookInput) => {
       const { data } = await api.post<PuzzleBook>(BASE, input);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.books });
@@ -223,7 +224,7 @@ export function usePuzzleBookStats() {
     queryKey: QUERY_KEYS.stats,
     queryFn: async () => {
       const { data } = await api.get<PuzzleBookStats>(`${BASE}/stats`);
-      return data;
+      return unwrapData(data);
     },
   });
 }
@@ -235,7 +236,7 @@ export function usePuzzles(bookId: string) {
     queryKey: QUERY_KEYS.puzzles(bookId),
     queryFn: async () => {
       const { data } = await api.get<Puzzle[]>(`${BASE}/${bookId}/puzzles`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!bookId,
   });
@@ -250,7 +251,7 @@ export function useGeneratePuzzle(bookId: string) {
         `${BASE}/${bookId}/puzzles/generate`,
         input
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.puzzles(bookId) });
@@ -271,7 +272,7 @@ export function useGenerateWordList() {
         `${BASE}/generate-word-list`,
         input
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       toast.success("Word list generated");
@@ -289,7 +290,7 @@ export function useSanitizeWordList() {
         clean_words: string[];
         removed: { word: string; reason: string }[];
       }>(`${BASE}/sanitize-word-list`, input);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: (data) => {
       if (data.removed.length > 0) {
@@ -316,7 +317,7 @@ export function useGenerateClues(bookId: string) {
       }>(`${BASE}/${bookId}/puzzles/${input.puzzle_id}/generate-clues`, {
         style: input.style,
       });
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.puzzles(bookId) });
@@ -337,7 +338,7 @@ export function useQAClues(bookId: string) {
         score: number;
         issues: { clue: string; issue: string; suggestion: string }[];
       }>(`${BASE}/${bookId}/puzzles/${input.puzzle_id}/qa-clues`);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.puzzles(bookId) });
@@ -358,7 +359,7 @@ export function useExport(bookId: string) {
         `${BASE}/${bookId}/export`,
         options
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: (data) => {
       toast.success(`Export ready: ${data.format.toUpperCase()}`);

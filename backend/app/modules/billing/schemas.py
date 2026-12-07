@@ -80,6 +80,11 @@ class UsageStats(BaseModel):
     current_period_start: datetime | None = None
     current_period_end: datetime | None = None
 
+    # What each count is computed from (a number with no stated basis is the
+    # failure mode this module used to have: it reported 0 from columns that
+    # never existed).
+    basis: dict[str, str] = Field(default_factory=dict, description="How each usage figure is counted")
+
 
 # ---------------------------------------------------------------------------
 # Checkout / Portal request schemas

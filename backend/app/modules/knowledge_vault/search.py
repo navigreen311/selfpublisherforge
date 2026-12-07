@@ -5,13 +5,32 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from elasticsearch import AsyncElasticsearch, NotFoundError
+import elastic_transport
+from elasticsearch import ApiError, AsyncElasticsearch, NotFoundError
 
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
 INDEX_NAME = "knowledge_entries"
+
+
+class SearchUnavailableError(RuntimeError):
+    """Elasticsearch is not configured (``ELASTICSEARCH_URL`` is empty)."""
+
+
+# Everything that means "Elasticsearch cannot serve this right now": not
+# configured, connection refused/reset, timeouts, and API errors (a missing
+# index, a red cluster). Callers fall back to the database search and queue
+# index work in the durable outbox instead of losing it.
+SEARCH_UNAVAILABLE_ERRORS: tuple[type[BaseException], ...] = (
+    SearchUnavailableError,
+    ConnectionError,
+    OSError,
+    TimeoutError,
+    elastic_transport.TransportError,
+    ApiError,
+)
 
 # ── Index mapping ────────────────────────────────────────────────
 
@@ -55,16 +74,31 @@ class KnowledgeSearchService:
 
     def __init__(self, es_client: AsyncElasticsearch | None = None):
         settings = get_settings()
-        self._client = es_client or AsyncElasticsearch(
-            hosts=[settings.ELASTICSEARCH_URL],
-            request_timeout=30,
-        )
+        url = (settings.ELASTICSEARCH_URL or "").strip()
+        self._client: AsyncElasticsearch | None
+        if es_client is not None:
+            self._client = es_client
+        elif url:
+            self._client = AsyncElasticsearch(hosts=[url], request_timeout=30)
+        else:
+            self._client = None
+
+    @property
+    def is_configured(self) -> bool:
+        """False when no Elasticsearch URL is set; callers use the DB fallback."""
+        return self._client is not None
+
+    @property
+    def client(self) -> AsyncElasticsearch:
+        if self._client is None:
+            raise SearchUnavailableError("Elasticsearch is not configured (ELASTICSEARCH_URL is empty)")
+        return self._client
 
     async def ensure_index(self) -> None:
         """Create the index if it does not exist."""
-        exists = await self._client.indices.exists(index=INDEX_NAME)
+        exists = await self.client.indices.exists(index=INDEX_NAME)
         if not exists:
-            await self._client.indices.create(
+            await self.client.indices.create(
                 index=INDEX_NAME,
                 settings=INDEX_SETTINGS["settings"],
                 mappings=INDEX_SETTINGS["mappings"],
@@ -88,12 +122,12 @@ class KnowledgeSearchService:
             "created_at": entry_dict.get("created_at"),
             "updated_at": entry_dict.get("updated_at"),
         }
-        await self._client.index(index=INDEX_NAME, id=doc_id, document=body, refresh="wait_for")
+        await self.client.index(index=INDEX_NAME, id=doc_id, document=body, refresh="wait_for")
 
     async def delete_entry(self, entry_id: str) -> None:
         """Remove an entry from the search index."""
         try:
-            await self._client.delete(index=INDEX_NAME, id=entry_id, refresh="wait_for")
+            await self.client.delete(index=INDEX_NAME, id=entry_id, refresh="wait_for")
         except NotFoundError:
             logger.warning("Entry %s not found in search index during delete", entry_id)
 
@@ -138,13 +172,17 @@ class KnowledgeSearchService:
             }
         }
         es_highlight: dict[str, Any] = {
+            # Plain-text fragments: the UI renders snippets as text, so the
+            # default <em> markers showed up literally.
+            "pre_tags": [""],
+            "post_tags": [""],
             "fields": {
                 "title": {"number_of_fragments": 1},
                 "content": {"fragment_size": 200, "number_of_fragments": 1},
-            }
+            },
         }
 
-        resp = await self._client.search(
+        resp = await self.client.search(
             index=INDEX_NAME,
             query=es_query,
             from_=offset,
@@ -173,13 +211,13 @@ class KnowledgeSearchService:
         total_value = resp["hits"]["total"]
         total = total_value["value"] if isinstance(total_value, dict) else total_value
 
-        return {"hits": hits, "total": total}
+        return {"hits": hits, "total": total, "backend": "elasticsearch"}
 
     # ── Faceted tag aggregation ──────────────────────────────────
 
     async def get_tag_counts(self, org_id: str) -> dict[str, int]:
         """Return tag -> document count for the org."""
-        resp = await self._client.search(
+        resp = await self.client.search(
             index=INDEX_NAME,
             size=0,
             query={"term": {"org_id": org_id}},
@@ -189,4 +227,5 @@ class KnowledgeSearchService:
         return {b["key"]: b["doc_count"] for b in buckets}
 
     async def close(self) -> None:
-        await self._client.close()
+        if self._client is not None:
+            await self._client.close()

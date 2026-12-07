@@ -536,6 +536,55 @@ describe("KnowledgeVaultPage", () => {
     expect(screen.getByText("Clear search")).toBeInTheDocument();
   });
 
+  it("says when results come from the database fallback (P-15)", async () => {
+    const user = userEvent.setup();
+    setDefaultMocks();
+    mockSearchMutateAsync.mockResolvedValue({
+      hits: [
+        {
+          id: "hit-db",
+          title: "Fallback Result",
+          content_snippet: "Found without Elasticsearch",
+          source_type: "manual",
+          tags: [],
+          score: 1,
+          credibility_score: null,
+          created_at: null,
+        },
+      ],
+      total: 1,
+      query: "test query",
+      backend: "postgres",
+    });
+    renderWithProviders(<KnowledgeVaultPage />);
+
+    await user.click(screen.getByTestId("search-submit"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Fallback Result")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(/basic search results/i);
+  });
+
+  it("shows no fallback notice when Elasticsearch served the results (P-15)", async () => {
+    const user = userEvent.setup();
+    setDefaultMocks();
+    mockSearchMutateAsync.mockResolvedValue({
+      hits: [],
+      total: 0,
+      query: "test query",
+      backend: "elasticsearch",
+    });
+    renderWithProviders(<KnowledgeVaultPage />);
+
+    await user.click(screen.getByTestId("search-submit"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Search results (0)")).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/basic search results/i)).not.toBeInTheDocument();
+  });
+
   it("clears search results when Clear search is clicked", async () => {
     const user = userEvent.setup();
     setDefaultMocks();
