@@ -54,6 +54,13 @@ _AGE_RANGE_ALIAS: dict[str, str] = {
     "picture_3_5": "picture_3_5",
     "early_reader_5_8": "early_reader_5_8",
     "chapter_8_12": "chapter_8_12",
+    # The values ChildrensBook.age_range actually stores (models.enums.AgeRange),
+    # so a saved book's own age range resolves instead of raising ValueError.
+    "baby": "board_0_3",
+    "toddler": "board_0_3",
+    "preschool": "picture_3_5",
+    "chapter_book": "chapter_8_12",
+    "middle_grade": "chapter_8_12",
 }
 
 
@@ -610,5 +617,7 @@ def suggest_rhyme_fixes(text: str) -> dict[str, Any]:
 
     return {
         "prompt": f"[SYSTEM]\n{system_prompt}\n\n[USER]\n{user_prompt}",
+        "system_prompt": system_prompt,
+        "user_prompt": user_prompt,
         "context": analysis,
     }

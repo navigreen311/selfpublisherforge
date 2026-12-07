@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.contracts import SuccessResponse
 from app.core.dependencies import get_current_user
 from app.database import get_db
+from app.modules.specialty.schemas.shared import ReviewFeedbackAnalyzeRequest
 from app.modules.specialty.shared import (
     accessibility,
     asset_store,
@@ -40,6 +41,7 @@ from app.modules.specialty.shared import (
 )
 from app.modules.specialty.shared import distributor as distributor_svc
 from app.modules.specialty.shared import metadata_advisor as metadata_advisor_svc
+from app.modules.specialty.shared import review_feedback as review_feedback_svc
 
 router = APIRouter(prefix="/specialty", tags=["specialty"])
 
@@ -72,6 +74,32 @@ async def get_specialty_asset_content(
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Review Feedback Loop (12.6)
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/shared/review-feedback/analyze",
+    response_model=SuccessResponse[dict],
+    summary="Map reader complaints about one of your books to actionable fixes",
+)
+async def analyze_review_feedback(
+    payload: ReviewFeedbackAnalyzeRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Deterministic complaint-to-fix mapping (no LLM); 404 unless the book is the caller's org's."""
+    result = await review_feedback_svc.analyze_book_feedback(
+        db,
+        current_user["org_id"],
+        payload.book_type.value,
+        payload.book_id,
+        payload.complaints,
+    )
+    return SuccessResponse(data=result)
 
 
 # ---------------------------------------------------------------------------

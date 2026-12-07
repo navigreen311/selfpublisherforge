@@ -6,6 +6,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { extractApiError } from "@/hooks/use-api";
+import { unwrapData } from "@/modules/specialty/api-envelope";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -90,6 +91,24 @@ interface TextAnalysisData {
   rhyme_analysis: RhymeAnalysis | null;
 }
 
+/** One page's AI rhyme suggestion. Suggestions are not saved; the author applies them. */
+export interface RhymeFixSuggestion {
+  page_number: number;
+  original: string;
+  fixed_text: string;
+  pattern: string | null;
+  issues: string[];
+}
+
+export interface FixRhymesResult {
+  book_id: string;
+  pages_checked: number;
+  pages_with_issues: number;
+  suggestions: RhymeFixSuggestion[];
+  fixed_text: string;
+  applied: false;
+}
+
 interface TextAnalysisPanelProps {
   bookId: string;
   ageRange: string;
@@ -107,22 +126,26 @@ function useTextAnalysis(bookId: string) {
     queryKey: ["childrens-books", "text-analysis", bookId],
     queryFn: async () => {
       const { data } = await api.post(`${API_BASE}/${bookId}/analyze-text`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!bookId,
   });
 }
 
-function useFixRhymes(bookId: string) {
-  return useMutation<{ fixed_text: string }, Error>({
+export function useFixRhymes(bookId: string) {
+  return useMutation<FixRhymesResult, Error>({
     mutationFn: async () => {
       const { data } = await api.post(
         `${API_BASE}/${bookId}/fix-rhymes`
       );
-      return data;
+      return unwrapData<FixRhymesResult>(data);
     },
-    onSuccess: () => {
-      toast.success("Rhyme fixes applied successfully");
+    onSuccess: (result) => {
+      toast.success(
+        result.suggestions.length > 0
+          ? `Rhyme suggestions ready for ${result.suggestions.length} page(s)`
+          : "No page needed a rhyme fix"
+      );
     },
     onError: (error) => {
       toast.error(extractApiError(error));
@@ -423,14 +446,16 @@ function PageTurnSurpriseMap({ entries }: { entries: PageTurnEntry[] }) {
 // Rhyme Section
 // ---------------------------------------------------------------------------
 
-function RhymeSection({
+export function RhymeSection({
   rhyme,
   onFixRhymes,
   isFixing,
+  suggestions,
 }: {
   rhyme: RhymeAnalysis;
   onFixRhymes: () => void;
   isFixing: boolean;
+  suggestions?: RhymeFixSuggestion[];
 }) {
   return (
     <div className="space-y-3">
@@ -444,7 +469,7 @@ function RhymeSection({
           className="gap-1.5"
         >
           <Wand2 className="h-3.5 w-3.5" />
-          {isFixing ? "Fixing..." : "AI Fix Rhymes"}
+          {isFixing ? "Suggesting..." : "AI Suggest Rhyme Fixes"}
         </Button>
       </div>
 
@@ -490,6 +515,30 @@ function RhymeSection({
               <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
               <span>{issue}</span>
             </div>
+          ))}
+        </div>
+      )}
+
+      {/* AI suggestions (not saved: the author copies what they want) */}
+      {suggestions && suggestions.length > 0 && (
+        <div className="space-y-2" data-testid="rhyme-suggestions">
+          <p className="text-xs text-muted-foreground">
+            Suggestions only. Nothing has been changed in your book.
+          </p>
+          {suggestions.map((s) => (
+            <Card key={s.page_number} className="space-y-2 p-3">
+              <p className="text-xs font-semibold">Page {s.page_number}</p>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div>
+                  <p className="mb-1 text-muted-foreground">Original</p>
+                  <p className="whitespace-pre-line">{s.original}</p>
+                </div>
+                <div>
+                  <p className="mb-1 text-muted-foreground">Suggested</p>
+                  <p className="whitespace-pre-line">{s.fixed_text}</p>
+                </div>
+              </div>
+            </Card>
           ))}
         </div>
       )}
@@ -571,6 +620,7 @@ export function TextAnalysisPanel({
           rhyme={data.rhyme_analysis}
           onFixRhymes={() => fixRhymes.mutate()}
           isFixing={fixRhymes.isPending}
+          suggestions={fixRhymes.data?.suggestions}
         />
       )}
     </div>

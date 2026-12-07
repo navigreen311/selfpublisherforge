@@ -6,6 +6,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { extractApiError } from "@/hooks/use-api";
+import { unwrapData } from "@/modules/specialty/api-envelope";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -78,13 +79,20 @@ interface BilingualPage {
   needs_retranslation?: boolean;
 }
 
-interface TranslationResult {
+/** POST /translate (service.translate_book). */
+export interface TranslationResult {
+  book_id: string;
   target_language: string;
-  language_name: string;
-  pages: BilingualPage[];
+  layout: string;
+  pages_translated: number;
+  translations: { page_number: number; original: string; translated: string }[];
 }
 
-interface ValidationResult {
+/** GET /validate-translation (service.validate_book_translation). */
+export interface ValidationResult {
+  book_id: string;
+  target_language: string | null;
+  is_bilingual: boolean;
   valid: boolean;
   original_readability: number;
   translated_readability: number;
@@ -92,10 +100,14 @@ interface ValidationResult {
   issues: { type: string; page?: number; message: string }[];
 }
 
-interface SyncResult {
+/** POST /sync-translations (service.sync_translations). */
+export interface SyncResult {
+  book_id: string;
+  target_language: string;
   changed_pages: number[];
+  unchanged_pages: number[];
   total_changed: number;
-  pages: BilingualPage[];
+  pages: { page_number: number; text_content: string; translated_text: string }[];
 }
 
 interface BilingualEditorProps {
@@ -109,7 +121,10 @@ interface BilingualEditorProps {
 // API hooks
 // ---------------------------------------------------------------------------
 
-function useTranslateAll(bookId: string) {
+const validationKey = (bookId: string) =>
+  ["childrens-books", "bilingual-validation", bookId] as const;
+
+export function useTranslateAll(bookId: string) {
   const qc = useQueryClient();
   return useMutation<TranslationResult, Error, { language: string; age_range: string }>({
     mutationFn: async ({ language, age_range }) => {
@@ -117,10 +132,11 @@ function useTranslateAll(bookId: string) {
         target_language: language,
         age_range,
       });
-      return data;
+      return unwrapData<TranslationResult>(data);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["childrens-books", "pages", bookId] });
+      qc.invalidateQueries({ queryKey: validationKey(bookId) });
       toast.success("Translation complete");
     },
     onError: (error) => {
@@ -129,17 +145,18 @@ function useTranslateAll(bookId: string) {
   });
 }
 
-function useSyncChanges(bookId: string) {
+export function useSyncChanges(bookId: string) {
   const qc = useQueryClient();
   return useMutation<SyncResult, Error>({
     mutationFn: async () => {
       const { data } = await api.post(
         `${API_BASE}/${bookId}/sync-translations`
       );
-      return data;
+      return unwrapData<SyncResult>(data);
     },
     onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: ["childrens-books", "pages", bookId] });
+      qc.invalidateQueries({ queryKey: validationKey(bookId) });
       toast.success(
         result.total_changed > 0
           ? `Re-translated ${result.total_changed} modified page(s)`
@@ -152,14 +169,14 @@ function useSyncChanges(bookId: string) {
   });
 }
 
-function useValidation(bookId: string) {
+export function useValidation(bookId: string) {
   return useQuery<ValidationResult>({
-    queryKey: ["childrens-books", "bilingual-validation", bookId],
+    queryKey: validationKey(bookId),
     queryFn: async () => {
       const { data } = await api.get(
         `${API_BASE}/${bookId}/validate-translation`
       );
-      return data;
+      return unwrapData<ValidationResult>(data);
     },
     enabled: !!bookId,
   });

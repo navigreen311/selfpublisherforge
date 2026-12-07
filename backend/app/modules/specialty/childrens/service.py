@@ -19,8 +19,9 @@ from fastapi import UploadFile
 from sqlalchemy import Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ValidationError
 from app.core.sql import assert_known_columns
+from app.modules.specialty.childrens import bilingual, text_analysis
 from app.modules.specialty.models.childrens import (
     ChildrensBook,
     ChildrensBookCharacter,
@@ -1241,6 +1242,63 @@ async def check_safety(db: AsyncSession, org_id: UUID, book_id: UUID) -> dict[st
 # Bilingual Translation
 # ---------------------------------------------------------------------------
 
+# Key in ChildrensBookPage.metadata_json holding the page's text_content as it
+# was when its translated_text was produced. sync_translations compares it with
+# the current text to find the pages whose source changed since translation.
+TRANSLATION_SOURCE_KEY = "translation_source"
+
+# translate_book accepts either a code ("es") or a name ("Spanish"); the
+# bilingual validator's word-ratio bounds are keyed by code.
+_LANGUAGE_CODE_BY_NAME: dict[str, str] = {name.lower(): code for code, name in bilingual._LANGUAGE_NAMES.items()}
+
+
+def _language_code(language: str | None) -> str | None:
+    if not language:
+        return None
+    value = language.strip()
+    if value in bilingual.SUPPORTED_LANGUAGES:
+        return value
+    return _LANGUAGE_CODE_BY_NAME.get(value.lower())
+
+
+async def _book_page_records(db: AsyncSession, book_id: UUID) -> list[ChildrensBookPage]:
+    """Live pages of a book in page order (the caller has checked the book's org)."""
+    stmt = (
+        select(ChildrensBookPage)
+        .where(
+            ChildrensBookPage.book_id == book_id,
+            ChildrensBookPage.deleted_at.is_(None),
+        )
+        .order_by(ChildrensBookPage.page_number)
+    )
+    result = await db.execute(stmt)
+    return list(result.scalars().all())
+
+
+def _translation_system_prompt(target_language: str, age_range: str) -> str:
+    rules = AGE_BAND_RULES.get(age_range, AGE_BAND_RULES["preschool"])
+    return (
+        f"You are a professional children's book translator. "
+        f"Translate to {target_language} with cultural adaptation. "
+        f"Maintain the same reading level: max {rules['max_sentence_words']} words per sentence. "
+        f"Keep the tone, rhythm, and meaning. If the original rhymes, try to rhyme in the target language."
+    )
+
+
+async def _translate_page(page: ChildrensBookPage, target_language: str, system_prompt: str) -> str:
+    """Translate one page through the LLM factory and record the source it came from."""
+    prompt = (
+        f"Translate this children's book page text to {target_language}:\n\n"
+        f"{page.text_content}\n\n"
+        f"Return ONLY the translated text, nothing else."
+    )
+    translated = await _llm_generate(prompt, system_prompt=system_prompt, max_tokens=1000)
+    page.translated_text = translated.strip()
+    metadata = dict(page.metadata_json or {})
+    metadata[TRANSLATION_SOURCE_KEY] = page.text_content
+    page.metadata_json = metadata
+    return page.translated_text
+
 
 async def translate_book(db: AsyncSession, org_id: UUID, book_id: UUID, options: dict[str, Any]) -> dict[str, Any]:
     """Generate bilingual translation for all pages via LLM.
@@ -1251,26 +1309,8 @@ async def translate_book(db: AsyncSession, org_id: UUID, book_id: UUID, options:
     target_language = options.get("target_language", book.bilingual_language or "Spanish")
     layout_mode = options.get("layout", book.bilingual_layout or "side_by_side")
 
-    stmt = (
-        select(ChildrensBookPage)
-        .where(
-            ChildrensBookPage.book_id == book_id,
-            ChildrensBookPage.deleted_at.is_(None),
-        )
-        .order_by(ChildrensBookPage.page_number)
-    )
-    result = await db.execute(stmt)
-    page_records = result.scalars().all()
-
-    age = book.age_range
-    rules = AGE_BAND_RULES.get(age, AGE_BAND_RULES["preschool"])
-
-    system_prompt = (
-        f"You are a professional children's book translator. "
-        f"Translate to {target_language} with cultural adaptation. "
-        f"Maintain the same reading level: max {rules['max_sentence_words']} words per sentence. "
-        f"Keep the tone, rhythm, and meaning. If the original rhymes, try to rhyme in the target language."
-    )
+    page_records = await _book_page_records(db, book_id)
+    system_prompt = _translation_system_prompt(target_language, book.age_range)
 
     translations: list[dict[str, Any]] = []
 
@@ -1285,14 +1325,7 @@ async def translate_book(db: AsyncSession, org_id: UUID, book_id: UUID, options:
             )
             continue
 
-        prompt = (
-            f"Translate this children's book page text to {target_language}:\n\n"
-            f"{page.text_content}\n\n"
-            f"Return ONLY the translated text, nothing else."
-        )
-        translated = await _llm_generate(prompt, system_prompt=system_prompt, max_tokens=1000)
-
-        page.translated_text = translated.strip()
+        await _translate_page(page, target_language, system_prompt)
         translations.append(
             {
                 "page_number": page.page_number,
@@ -1313,6 +1346,128 @@ async def translate_book(db: AsyncSession, org_id: UUID, book_id: UUID, options:
         "layout": layout_mode,
         "pages_translated": len([t for t in translations if t["translated"]]),
         "translations": translations,
+    }
+
+
+async def validate_book_translation(db: AsyncSession, org_id: UUID, book_id: UUID) -> dict[str, Any]:
+    """Check the stored translation against the original, page by page.
+
+    Deterministic (no LLM): readability of both texts, missing translations,
+    and word-count ratios outside the target language's expected range.
+    """
+    book = await _get_book_or_404(db, org_id, book_id)
+    pages = await _book_page_records(db, book_id)
+    original = [{"page_number": p.page_number, "text_content": p.text_content or ""} for p in pages]
+    translated = [{"page_number": p.page_number, "translated_text": p.translated_text or ""} for p in pages]
+    result = bilingual.validate_translation(
+        original,
+        translated,
+        book.age_range,
+        target_language=_language_code(book.bilingual_language),
+    )
+    return {
+        "book_id": str(book_id),
+        "target_language": book.bilingual_language,
+        "is_bilingual": book.is_bilingual,
+        **result,
+    }
+
+
+async def sync_translations(db: AsyncSession, org_id: UUID, book_id: UUID) -> dict[str, Any]:
+    """Re-translate only the pages whose original text changed since translation.
+
+    A page's source at translation time is kept in
+    ``metadata_json[TRANSLATION_SOURCE_KEY]``. A page with text but no recorded
+    source (translated before the source was recorded, or never translated)
+    counts as changed, so nothing stale is reported as up to date.
+    """
+    book = await _get_book_or_404(db, org_id, book_id)
+    if not book.is_bilingual or not book.bilingual_language:
+        raise ValidationError("This book has no translation to sync. Translate it first.")
+
+    pages = await _book_page_records(db, book_id)
+    plan = bilingual.sync_translations(
+        [{"page_number": p.page_number, "text_content": p.text_content or ""} for p in pages],
+        [
+            {
+                "page_number": p.page_number,
+                "translated_text": p.translated_text or "",
+                "original_snapshot": (p.metadata_json or {}).get(TRANSLATION_SOURCE_KEY) or "",
+            }
+            for p in pages
+        ],
+    )
+    changed = set(plan["changed_pages"])
+    target_language = book.bilingual_language
+    system_prompt = _translation_system_prompt(target_language, book.age_range)
+    for page in pages:
+        if page.page_number in changed:
+            await _translate_page(page, target_language, system_prompt)
+    await db.flush()
+
+    return {
+        "book_id": str(book_id),
+        "target_language": target_language,
+        "changed_pages": sorted(changed),
+        "unchanged_pages": sorted(plan["unchanged_pages"]),
+        "total_changed": len(changed),
+        "pages": [
+            {
+                "page_number": p.page_number,
+                "text_content": p.text_content or "",
+                "translated_text": p.translated_text or "",
+            }
+            for p in pages
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Rhyme fixes
+# ---------------------------------------------------------------------------
+
+
+async def fix_rhymes(db: AsyncSession, org_id: UUID, book_id: UUID) -> dict[str, Any]:
+    """Suggest rhyme and meter fixes for the pages whose rhyme check finds issues.
+
+    Each such page goes through the LLM factory (503 with no provider). The
+    suggestions are returned, not saved: the author decides what to apply.
+    Pages with fewer than two lines or no detected issue are not sent.
+    """
+    await _get_book_or_404(db, org_id, book_id)
+    pages = await _book_page_records(db, book_id)
+
+    suggestions: list[dict[str, Any]] = []
+    for page in pages:
+        text = (page.text_content or "").strip()
+        if len([ln for ln in text.split("\n") if ln.strip()]) < 2:
+            continue
+        request = text_analysis.suggest_rhyme_fixes(text)
+        analysis = request["context"]
+        if not analysis["issues"]:
+            continue
+        fixed = await _llm_generate(
+            request["user_prompt"],
+            system_prompt=request["system_prompt"],
+            max_tokens=1000,
+        )
+        suggestions.append(
+            {
+                "page_number": page.page_number,
+                "original": text,
+                "fixed_text": fixed.strip(),
+                "pattern": analysis["pattern"],
+                "issues": analysis["issues"],
+            }
+        )
+
+    return {
+        "book_id": str(book_id),
+        "pages_checked": len(pages),
+        "pages_with_issues": len(suggestions),
+        "suggestions": suggestions,
+        "fixed_text": "\n\n".join(s["fixed_text"] for s in suggestions),
+        "applied": False,
     }
 
 
