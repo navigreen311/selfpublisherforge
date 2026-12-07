@@ -514,8 +514,9 @@ One coordinator merged one PR at a time (`--match-head-commit`), each brought up
 | 23 | #59 | P-19 tier gating, Stripe idempotency, admin | `e607554` | 76.46% | coordinator fix: billing notifications built with CreateNotification (ad-hoc objects broke on P-08's event_type) |
 | 24 | #60 | P-17 market data honesty | `58fd6fd` | 77.08% | coordinator fix: not_connected treated as no market source (P-17 × P-18); ruff format |
 | 25 | #61 | P-23 Celery reliability | `a996fe9` | 77.39% | critical path, 1 failure: registry test saw another test's probe task; fixed |
+| 26 | #62 | P-24B frontend finisher | `99559c3` | 77.39% | es/de parity, axe a11y, real E2E smoke specs, contract check 10 → 0 findings, jest floor 30/23/26/31 |
 
-Still to merge: #62 P-24B (frontend finisher), then P-24A (backend finisher: end-to-end proof, contract check enforcing, coverage gate to the measured floor).
+Still to merge: P-24A (backend finisher: end-to-end proof, contract check enforcing, coverage gate to the measured floor).
 
 ---
 
@@ -527,7 +528,7 @@ Still to merge: #62 P-24B (frontend finisher), then P-24A (backend finisher: end
 | FX-01 … FX-07 | merged, PRs #29–#35 | — | `ai-feature/fx-0N-*` |
 | P-18 … P-26 (April specs) | superseded by the platform sprint packages | — | — |
 | Platform sprint P-00 … P-23 | merged, PRs #37–#61 (see the merge log) | — | `ai-feature/p-NN-*` |
-| Platform sprint P-24B | PR #62 | — | `ai-feature/p-24b-finisher-frontend` |
+| Platform sprint P-24B | merged, PR #62 | — | `ai-feature/p-24b-finisher-frontend` |
 | Platform sprint P-24A | in progress | — | `ai-feature/p-24a-finisher-backend` |
 
 ### Coverage gate — ratchet (decided 2026-12-02)
