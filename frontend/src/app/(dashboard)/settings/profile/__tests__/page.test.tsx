@@ -1,3 +1,4 @@
+import { axe, toHaveNoViolations } from "jest-axe";
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -88,6 +89,8 @@ const mockUser = {
 };
 
 // ── Tests ────────────────────────────────────────────────────────────────
+
+expect.extend(toHaveNoViolations);
 
 describe("ProfileSettingsPage", () => {
   beforeEach(() => {
@@ -443,5 +446,11 @@ describe("ProfileSettingsPage", () => {
       expect(mockPush).toHaveBeenCalledWith("/settings/privacy");
     });
     expect(mockLogout).not.toHaveBeenCalled();
+  });
+
+  // P-24B (T-054): axe over the rendered page with data loaded.
+  it("has no axe accessibility violations", async () => {
+    const { container } = render(<ProfileSettingsPage />);
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

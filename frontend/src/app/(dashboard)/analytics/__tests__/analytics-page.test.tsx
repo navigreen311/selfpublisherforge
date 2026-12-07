@@ -1,3 +1,4 @@
+import { axe, toHaveNoViolations } from "jest-axe";
 import React from "react";
 import { render, screen, within } from "@testing-library/react";
 
@@ -82,6 +83,8 @@ beforeEach(() => {
 });
 
 // ── Tests ────────────────────────────────────────────────────────────────
+
+expect.extend(toHaveNoViolations);
 
 describe("AnalyticsDashboardPage", () => {
   describe("page shell", () => {
@@ -200,5 +203,12 @@ describe("AnalyticsDashboardPage", () => {
       expect(mockUseEnhancedDashboard).toHaveBeenCalledWith("30d", "none");
       expect(screen.getByLabelText("Compare with previous period")).not.toBeChecked();
     });
+  });
+
+  // P-24B (T-054): axe over the rendered page with data loaded.
+  it("has no axe accessibility violations", async () => {
+    loaded();
+    const { container } = render(<AnalyticsDashboardPage />);
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

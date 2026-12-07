@@ -92,7 +92,7 @@ export function DangerZone() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
-            <h4 className="text-sm font-medium">Delete Account</h4>
+            <h3 className="text-sm font-medium">Delete Account</h3>
             <p className="text-sm text-muted-foreground">
               Deleting your account schedules the permanent erasure of your data,
               including projects, books, and content. You can cancel it in

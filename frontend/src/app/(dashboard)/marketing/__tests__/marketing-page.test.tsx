@@ -1,3 +1,4 @@
+import { axe, toHaveNoViolations } from "jest-axe";
 import React from "react";
 import { render, screen, within } from "@/test-utils";
 import userEvent from "@testing-library/user-event";
@@ -276,6 +277,8 @@ function getTabButton(name: string) {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+expect.extend(toHaveNoViolations);
 
 describe("MarketingDashboard", () => {
   beforeEach(() => {
@@ -601,5 +604,12 @@ describe("MarketingDashboard", () => {
     await user.click(getTabButton("Email Sequences"));
     expect(screen.queryByRole("button", { name: /delete welcome series/i })).not.toBeInTheDocument();
     expect(screen.queryAllByRole("button", { name: /^delete /i })).toHaveLength(0);
+  });
+
+  // P-24B (T-054): axe over the rendered page with data loaded.
+  it("has no axe accessibility violations", async () => {
+    setupLoadedState();
+    const { container } = render(<MarketingDashboard />);
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

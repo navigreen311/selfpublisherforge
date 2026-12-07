@@ -112,7 +112,7 @@ export function AnalyticsDashboard() {
       {/* Controls: Period selector + Compare toggle */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-4">
         <Select value={period} onValueChange={setPeriod}>
-          <SelectTrigger className="w-[180px]">
+          <SelectTrigger className="w-[180px]" aria-label="Reporting period">
             <SelectValue placeholder="Select period" />
           </SelectTrigger>
           <SelectContent>

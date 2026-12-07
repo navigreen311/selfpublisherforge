@@ -194,7 +194,7 @@ function OverviewTab({
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
         <div className="bg-card rounded-lg border p-4 sm:p-6">
-          <h3 className="text-sm sm:text-base font-semibold mb-3 sm:mb-4">{t("overview.quickActions.title")}</h3>
+          <h2 className="text-sm sm:text-base font-semibold mb-3 sm:mb-4">{t("overview.quickActions.title")}</h2>
           <div className="space-y-2">
             <Link
               href="/marketing/launch/new"
@@ -212,7 +212,7 @@ function OverviewTab({
         </div>
 
         <div className="bg-card rounded-lg border p-4 sm:p-6">
-          <h3 className="text-sm sm:text-base font-semibold mb-3 sm:mb-4">{t("overview.recentActivity.title")}</h3>
+          <h2 className="text-sm sm:text-base font-semibold mb-3 sm:mb-4">{t("overview.recentActivity.title")}</h2>
           {activityLoading ? (
             <div className="space-y-3">
               {[1, 2, 3].map((i) => (
