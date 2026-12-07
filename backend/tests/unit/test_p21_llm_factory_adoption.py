@@ -128,8 +128,11 @@ def fake_provider(monkeypatch, no_redis) -> FakeProvider:
     from app.modules.ai_writing import generator
 
     provider = FakeProvider()
-    monkeypatch.setattr(get_settings(), "ANTHROPIC_API_KEY", "sk-ant-p21-test")
-    monkeypatch.setattr(get_settings(), "OPENAI_API_KEY", "")
+    # generator.settings is bound at import; another test may have cleared the
+    # get_settings() cache since, so patch both objects.
+    for s in {id(get_settings()): get_settings(), id(generator.settings): generator.settings}.values():
+        monkeypatch.setattr(s, "ANTHROPIC_API_KEY", "sk-ant-p21-test")
+        monkeypatch.setattr(s, "OPENAI_API_KEY", "")
     monkeypatch.setattr(generator, "_sdk_installed", lambda name: True)
     monkeypatch.setitem(factory.DEFAULT_PROVIDER_FACTORIES, ProviderName.ANTHROPIC, lambda key: provider)
     return provider
@@ -137,8 +140,11 @@ def fake_provider(monkeypatch, no_redis) -> FakeProvider:
 
 @pytest.fixture
 def no_key(monkeypatch, no_redis) -> None:
-    monkeypatch.setattr(get_settings(), "ANTHROPIC_API_KEY", "")
-    monkeypatch.setattr(get_settings(), "OPENAI_API_KEY", "YOUR_OPENAI_API_KEY_HERE")
+    from app.modules.ai_writing import generator
+
+    for s in {id(get_settings()): get_settings(), id(generator.settings): generator.settings}.values():
+        monkeypatch.setattr(s, "ANTHROPIC_API_KEY", "")
+        monkeypatch.setattr(s, "OPENAI_API_KEY", "YOUR_OPENAI_API_KEY_HERE")
 
 
 def _sse_events(body: str) -> list[dict[str, Any]]:
