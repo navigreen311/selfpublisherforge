@@ -394,3 +394,25 @@ No other file outside the card's list was touched.
   which is not in the beat schedule (`tasks/config.py`). P-18 removed the rule-creation
   endpoint (it only echoed the body). Scheduling the checker and any user-defined rules
   belong to P-23 (tasks/**).
+
+
+# Q-03 escalations
+
+## E-1: `CostTracker` prices tokens only, so an image's price is not in the Redis cost report
+
+- **What:** `llm_orchestration/cost_tracker.py` (not a Q-03 file: the card allows the
+  factory and provider modules "only to add the image method") computes cost from
+  `MODEL_PRICING`, which is per 1K tokens and has no image models. `record_usage` for
+  `dall-e-3` therefore computes $0 and logs "No pricing data for model dall-e-3".
+- **What Q-03 does meanwhile:** `factory.generate_image` checks the org's budget against the
+  image's price, then calls `CostTracker.record_usage(model_id="dall-e-3",
+  task_type="image_generation", 0, 0)` (request count + usage log, same call the text path
+  makes) and `CostTracker.record_spend(org_id, price)` with the price from
+  `factory.IMAGE_PRICING_USD` (OpenAI's published DALL-E 3 prices). So the org's budget
+  spend includes images; the Redis daily cost keys (`llm_cost:{org}:{day}`) do not.
+- **Needs (owner: whoever next owns cost_tracker.py):** a per-unit price for image models in
+  `CostTracker` (e.g. `record_usage(..., units=1)` or an `IMAGE_PRICING` table it reads), then
+  replace the `record_usage(0, 0)` + `record_spend` pair in `factory.generate_image` with one
+  priced `record_usage` call.
+
+No other file outside the card's list was touched.

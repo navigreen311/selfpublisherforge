@@ -8,7 +8,6 @@ import logging
 import re
 from typing import Any, cast
 
-from app.config import get_settings
 from app.core.safe_fetch import safe_get
 
 logger = logging.getLogger(__name__)
@@ -137,6 +136,42 @@ def _extract_docx_text(data: bytes) -> str:
 
 
 # ── AI-powered key fact extraction ───────────────────────────────
+#
+# Every call goes through ``llm_orchestration.factory.generate_text`` (Q-03):
+# routed on the ``market_analysis`` chain, checked against the org's budget,
+# its cost recorded for the caller's org. These used to build their own
+# ``anthropic.AsyncAnthropic`` client, so their spend was invisible, and a
+# failed call came back as a 200 with "Summary could not be generated." or an
+# empty suggestion list. Now:
+#
+# * summarize_content / suggest_research: no provider configured is
+#   ``LLMProviderNotConfiguredError`` (503) and a failed generation is
+#   ``LLMGenerationFailedError`` (503); both propagate to the route.
+# * extract_key_facts runs inside an import: facts are optional there, so with
+#   no provider (or a failed generation) the import goes ahead without facts
+#   (empty facts, no tags, credibility None) instead of failing the import.
+
+_RESEARCH_TASK = "market_analysis"
+
+
+def _current_org_id() -> str | None:
+    """The org of the request being served (set by get_current_user), if any."""
+    from app.core.tenant import get_current_org
+
+    org = get_current_org()
+    return str(org) if org is not None else None
+
+
+async def _generate(prompt: str) -> str:
+    from app.modules.llm_orchestration.factory import generate_text
+    from app.modules.llm_orchestration.schemas import TaskTypeEnum
+
+    return await generate_text(
+        prompt,
+        task_type=TaskTypeEnum(_RESEARCH_TASK),
+        max_tokens=1024,
+        org_id=_current_org_id(),
+    )
 
 
 async def extract_key_facts(content: str) -> dict[str, Any]:
@@ -144,8 +179,9 @@ async def extract_key_facts(content: str) -> dict[str, Any]:
     Use the configured LLM to pull out key facts, suggested tags,
     and a credibility assessment from raw content.
     Returns {"key_facts": str, "tags": list[str], "credibility_score": float}.
+    With no LLM configured or a failed generation, returns empty facts.
     """
-    settings = get_settings()
+    from app.modules.llm_orchestration.factory import LLMGenerationFailedError, LLMProviderNotConfiguredError
 
     prompt = (
         "You are a research assistant. Given the following content, extract:\n"
@@ -156,49 +192,25 @@ async def extract_key_facts(content: str) -> dict[str, Any]:
         "credibility_score (float).\n\n"
         f"Content:\n{content[:8000]}"
     )
+    empty: dict[str, Any] = {"key_facts": "", "tags": [], "credibility_score": None}
 
     try:
-        import anthropic
-
-        client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-        message = await client.messages.create(
-            model=settings.DEFAULT_LLM_MODEL,
-            max_tokens=1024,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        content_block = message.content[0]
-        raw_text = content_block.text if hasattr(content_block, "text") else str(content_block)  # type: ignore[union-attr]
-        return _parse_extraction_response(raw_text)
-    except (ConnectionError, anthropic.APIConnectionError, anthropic.APITimeoutError):
-        logger.error("AI fact extraction failed due to connection issue", exc_info=True)
-        return {
-            "key_facts": "",
-            "tags": [],
-            "credibility_score": None,
-        }
-    except (anthropic.APIStatusError, anthropic.APIError) as exc:
-        logger.error("AI fact extraction failed due to API error: %s", exc, exc_info=True)
-        return {
-            "key_facts": "",
-            "tags": [],
-            "credibility_score": None,
-        }
-    except (ValueError, KeyError, IndexError):
-        logger.error("AI fact extraction failed due to response parsing error", exc_info=True)
-        return {
-            "key_facts": "",
-            "tags": [],
-            "credibility_score": None,
-        }
+        raw_text = await _generate(prompt)
+    except LLMProviderNotConfiguredError:
+        logger.info("No LLM provider configured; importing without AI fact extraction")
+        return empty
+    except LLMGenerationFailedError as exc:
+        logger.error("AI fact extraction failed: %s", exc.message)
+        return empty
+    return _parse_extraction_response(raw_text)
 
 
 async def summarize_content(content: str) -> dict[str, Any]:
     """
     Generate an AI summary of a knowledge entry's content.
     Returns {"summary": str, "key_points": list[str], "suggested_tags": list[str]}.
+    Raises LLMProviderNotConfiguredError / LLMGenerationFailedError (503).
     """
-    settings = get_settings()
-
     prompt = (
         "Summarize the following research content. Provide:\n"
         "1. A concise summary (2-4 sentences)\n"
@@ -208,48 +220,18 @@ async def summarize_content(content: str) -> dict[str, Any]:
         "key_points (list of strings), suggested_tags (list of strings).\n\n"
         f"Content:\n{content[:8000]}"
     )
-
-    try:
-        import anthropic
-
-        client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-        message = await client.messages.create(
-            model=settings.DEFAULT_LLM_MODEL,
-            max_tokens=1024,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        content_block = message.content[0]
-        raw_text = content_block.text if hasattr(content_block, "text") else str(content_block)  # type: ignore[union-attr]
-        return _parse_summary_response(raw_text)
-    except (ConnectionError, anthropic.APIConnectionError, anthropic.APITimeoutError):
-        logger.error("AI summarization failed due to connection issue", exc_info=True)
-        return {
-            "summary": "Summary could not be generated.",
-            "key_points": [],
-            "suggested_tags": [],
-        }
-    except (anthropic.APIStatusError, anthropic.APIError) as exc:
-        logger.error("AI summarization failed due to API error: %s", exc, exc_info=True)
-        return {
-            "summary": "Summary could not be generated.",
-            "key_points": [],
-            "suggested_tags": [],
-        }
-    except (ValueError, KeyError, IndexError):
-        logger.error("AI summarization failed due to response parsing error", exc_info=True)
-        return {
-            "summary": "Summary could not be generated.",
-            "key_points": [],
-            "suggested_tags": [],
-        }
+    raw_text = await _generate(prompt)
+    return _parse_summary_response(raw_text)
 
 
 async def suggest_research(existing_tags: list[str], recent_titles: list[str]) -> list[dict[str, str]]:
     """
     Suggest new research topics based on existing vault content.
     Returns a list of {"topic": str, "reason": str, "search_query": str}.
+    Raises LLMProviderNotConfiguredError / LLMGenerationFailedError (503); a
+    reply that is not the requested JSON gives an empty list.
     """
-    settings = get_settings()
+    import json
 
     prompt = (
         "You are a research advisor for self-publishing authors. "
@@ -260,31 +242,13 @@ async def suggest_research(existing_tags: list[str], recent_titles: list[str]) -
         "Return ONLY valid JSON: a list of objects with keys: "
         "topic (string), reason (string), search_query (string)."
     )
-
+    raw_text = await _generate(prompt)
     try:
-        import anthropic
-
-        client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-        message = await client.messages.create(
-            model=settings.DEFAULT_LLM_MODEL,
-            max_tokens=1024,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        content_block = message.content[0]
-        raw_text = content_block.text if hasattr(content_block, "text") else str(content_block)  # type: ignore[union-attr]
-        import json
-
         data = json.loads(raw_text)
         if isinstance(data, list):
             return data
         return cast("list[dict[str, str]]", data.get("suggestions", []))
-    except (ConnectionError, anthropic.APIConnectionError, anthropic.APITimeoutError):
-        logger.error("AI suggestion failed due to connection issue", exc_info=True)
-        return []
-    except (anthropic.APIStatusError, anthropic.APIError) as exc:
-        logger.error("AI suggestion failed due to API error: %s", exc, exc_info=True)
-        return []
-    except (ValueError, json.JSONDecodeError, KeyError, IndexError):
+    except (ValueError, AttributeError):
         logger.error("AI suggestion failed due to response parsing error", exc_info=True)
         return []
 
