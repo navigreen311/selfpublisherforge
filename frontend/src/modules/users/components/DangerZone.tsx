@@ -21,7 +21,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useDeleteAccount } from "../hooks";
-import { useAuthStore } from "@/lib/store";
 import { toast } from "sonner";
 import { AlertTriangle } from "lucide-react";
 
@@ -32,7 +31,6 @@ export function DangerZone() {
   const [confirmText, setConfirmText] = useState("");
   const deleteAccount = useDeleteAccount();
   const router = useRouter();
-  const logout = useAuthStore((state) => state.logout);
 
   const handleFirstConfirm = () => {
     setIsDialogOpen(false);
@@ -52,9 +50,11 @@ export function DangerZone() {
 
     try {
       await deleteAccount.mutateAsync(password);
-      toast.success("Account deleted successfully");
-      logout();
-      router.push("/login");
+      // Erasure is scheduled, not immediate: the account stays usable (and the
+      // request cancellable) until the grace period ends.
+      toast.success("Account deletion scheduled. You can cancel it in Settings > Privacy.");
+      handleCancel();
+      router.push("/settings/privacy");
     } catch (error) {
       if (
         typeof error === "object" &&
@@ -94,8 +94,9 @@ export function DangerZone() {
           <div className="space-y-2">
             <h4 className="text-sm font-medium">Delete Account</h4>
             <p className="text-sm text-muted-foreground">
-              Once you delete your account, there is no going back. All your data,
-              including projects, books, and content will be permanently deleted.
+              Deleting your account schedules the permanent erasure of your data,
+              including projects, books, and content. You can cancel it in
+              Settings &gt; Privacy until the grace period ends.
             </p>
           </div>
 
@@ -114,8 +115,8 @@ export function DangerZone() {
           <DialogHeader>
             <DialogTitle>Are you absolutely sure?</DialogTitle>
             <DialogDescription>
-              This action cannot be undone. This will permanently delete your
-              account and remove all your data from our servers.
+              Once the grace period ends this cannot be undone: your account and
+              all your data will be permanently removed from our servers.
             </DialogDescription>
           </DialogHeader>
 

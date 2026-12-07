@@ -410,8 +410,10 @@ describe("ProfileSettingsPage", () => {
     });
   });
 
-  // 20. Account deletion logs out and redirects
-  it("logs out and redirects after successful account deletion", async () => {
+  // 20. Account deletion is scheduled (privacy erasure with a grace period):
+  // the user stays signed in and lands on the privacy page, where it can be
+  // cancelled. (P-24B: was "logs out and redirects to /login".)
+  it("sends the user to the privacy page after scheduling deletion", async () => {
     const user = userEvent.setup();
     render(<ProfileSettingsPage />);
 
@@ -438,8 +440,8 @@ describe("ProfileSettingsPage", () => {
     await user.click(finalDeleteButton);
 
     await waitFor(() => {
-      expect(mockLogout).toHaveBeenCalled();
-      expect(mockPush).toHaveBeenCalledWith("/login");
+      expect(mockPush).toHaveBeenCalledWith("/settings/privacy");
     });
+    expect(mockLogout).not.toHaveBeenCalled();
   });
 });

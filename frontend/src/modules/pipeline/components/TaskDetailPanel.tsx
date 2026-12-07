@@ -12,11 +12,9 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
-import { Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   useUpdateTask,
-  useDeleteTask,
   useAddChecklistItem,
   useToggleChecklistItem,
   usePipelineActivity,
@@ -61,10 +59,8 @@ export function TaskDetailPanel({
 }: TaskDetailPanelProps) {
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description ?? "");
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   const updateTask = useUpdateTask(pipelineId, task.id);
-  const deleteTask = useDeleteTask(pipelineId);
   const addChecklistItem = useAddChecklistItem(pipelineId, task.id);
   const toggleChecklistItem = useToggleChecklistItem(pipelineId, task.id);
   const { data: activity } = usePipelineActivity(pipelineId);
@@ -96,12 +92,6 @@ export function TaskDetailPanel({
     if (description !== (task.description ?? "")) {
       handleFieldUpdate("description", description);
     }
-  }
-
-  function handleDelete() {
-    deleteTask.mutate(task.id, {
-      onSuccess: () => onClose(),
-    });
   }
 
   return (
@@ -267,39 +257,9 @@ export function TaskDetailPanel({
               )}
             </div>
 
-            <Separator />
-
-            {/* Delete task */}
-            <div>
-              {!showDeleteConfirm ? (
-                <button
-                  onClick={() => setShowDeleteConfirm(true)}
-                  className="flex items-center gap-2 text-sm text-destructive hover:text-destructive/80"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  Delete task
-                </button>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <span className="text-sm text-destructive">
-                    Are you sure?
-                  </span>
-                  <button
-                    onClick={handleDelete}
-                    disabled={deleteTask.isPending}
-                    className="px-3 py-1 text-xs bg-destructive text-destructive-foreground rounded-md hover:bg-destructive/90 disabled:opacity-50"
-                  >
-                    {deleteTask.isPending ? "Deleting..." : "Yes, delete"}
-                  </button>
-                  <button
-                    onClick={() => setShowDeleteConfirm(false)}
-                    className="px-3 py-1 text-xs border rounded-md hover:bg-muted"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-            </div>
+            {/* No "Delete task" here: the backend has no DELETE
+                /pipelines/{id}/tasks/{task_id} route, so the button only ever
+                404'd (P-24B). Restore it with that route. */}
           </div>
         </ScrollArea>
       </SheetContent>

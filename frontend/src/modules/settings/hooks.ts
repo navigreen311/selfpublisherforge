@@ -4,7 +4,7 @@ import type {
   OrgSettings, OrgSettingsUpdate, ChangePasswordPayload,
   SessionInfo, LoginHistoryEntry, ApiKey, ApiKeyCreatePayload, ApiKeyCreated,
   Webhook, WebhookCreatePayload, WebhookUpdate,
-  NotificationPrefs, NotificationPrefsUpdate, SettingsBilling,
+  NotificationPrefs, NotificationPrefsUpdate,
 } from "./types";
 
 const settingsKeys = {
@@ -64,4 +64,3 @@ export function useNotificationPrefs() { return useQuery({ queryKey: settingsKey
 export function useUpdateNotificationPrefs() { const qc = useQueryClient(); return useMutation({ mutationFn: async (data: NotificationPrefsUpdate) => { const res = await api.patch("/api/v1/settings/notifications", data); return res.data; }, onSuccess: () => qc.invalidateQueries({ queryKey: settingsKeys.notifications() }) }); }
 
 // Billing (from settings perspective)
-export function useSettingsBilling() { return useQuery({ queryKey: settingsKeys.billing(), queryFn: async () => { const res = await api.get("/api/v1/settings/billing"); return res.data as SettingsBilling; }, retry: false }); }
