@@ -518,8 +518,14 @@ One coordinator merged one PR at a time (`--match-head-commit`), each brought up
 
 | 27 | #63 | coordinator merge log | `d688560` | 77.39% | this table, rows 1–26 |
 | 28 | #64 | P-24A backend finisher | `6e9c707` | 77.47% | end-to-end platform proof (`tests/e2e/test_p24_platform_proof.py`, incl. Postgres audit-trigger check), API contract check enforcing (4 specialty calls in KNOWN_DEAD), CodeQL #12, migration 046 (ASIN unique per org), coverage gate 69 → 77; Integration Tests 27 → 14.5 min with `-n auto` |
+| 29 | #65 | coordinator merge log | `cac4555` | 77.47% | rows 27–28 |
+| 30 | #66 | Q-04 task operability | `938fc70` | 77.65% | dead-letter queue reader + admin replay, scheduled email claims (no re-send on retry), dictation recording S3 erasure, Slack deploy step optional; CodeQL #22 fixed in a test assertion |
+| 31 | #67 | Q-02 audiobook export real | `756233c` | 77.76% | audiobook export reads stored chapter audio and uploads the master; mastering reads/writes storage keys (coordinator fix after escalation) |
+| 32 | #68 | Q-03 LLM side doors | `5dabd1f` | 77.92% | 5 direct SDK calls moved behind the LLM factory; 503 when no key is configured |
+| 33 | #69 | Q-01 guard remaining tables | `97cb300` | 77.93% | `TenantScoped` marker + `UNSCOPED_ORG_TABLES` allowlist; 14 more org_id tables under the tenant guard; conflict with Q-04 in `privacy/service.py` resolved by the coordinator |
+| 34 | #70 | Q-05 specialty dead calls | `91e7452` | 80.04% | 4 specialty calls get real routes (validate/sync translation, fix-rhymes suggestions, review-feedback analyze); `KNOWN_DEAD` empty, contract check 0 findings |
 
-All packages P-00 … P-24 are merged (2026-12-07). Every package was merged by the coordinator, one at a time; no merge into main ran in parallel with another, and main was never force-pushed.
+All packages P-00 … P-24 and the closing wave Q-01 … Q-05 are merged (2026-12-07). Every package was merged by the coordinator, one at a time; no merge into main ran in parallel with another, and main was never force-pushed.
 
 ---
 
@@ -533,6 +539,7 @@ All packages P-00 … P-24 are merged (2026-12-07). Every package was merged by 
 | Platform sprint P-00 … P-23 | merged, PRs #37–#61 (see the merge log) | — | `ai-feature/p-NN-*` |
 | Platform sprint P-24B | merged, PR #62 | — | `ai-feature/p-24b-finisher-frontend` |
 | Platform sprint P-24A | merged, PR #64 | — | `ai-feature/p-24a-finisher-backend` |
+| Closing wave Q-01 … Q-05 | merged, PRs #66–#70 | — | `ai-feature/q-0N-*` |
 
 ### Coverage gate — ratchet (decided 2026-12-02)
 
