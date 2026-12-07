@@ -38,7 +38,13 @@ UNSCOPED_ALLOWLIST = {
 @pytest.fixture(scope="module")
 def registry():
     celery_app.loader.import_default_modules()
-    return {n: t for n, t in celery_app.tasks.items() if not n.startswith("celery.") and not n.startswith("p23.")}
+    # Only the app's tasks: other test modules register probes (e.g. p00.test_probe)
+    # on the same app, and xdist may run them first in this worker.
+    return {
+        n: t
+        for n, t in celery_app.tasks.items()
+        if not n.startswith("celery.") and str(getattr(t, "__module__", "")).startswith("app.")
+    }
 
 
 def _schedule():
