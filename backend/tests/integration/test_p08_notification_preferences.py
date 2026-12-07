@@ -20,6 +20,11 @@ from app.modules.notifications import service
 from app.modules.notifications.models import Notification, NotificationPreference, NotificationType
 from app.modules.notifications.schemas import CreateNotification
 
+# Q-01: these tables are tenant tables now; the module calls services and
+# reads rows directly with explicit org ids, outside any request.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
+
 URL = "/api/v1/settings/notifications"
 NY = ZoneInfo("America/New_York")
 

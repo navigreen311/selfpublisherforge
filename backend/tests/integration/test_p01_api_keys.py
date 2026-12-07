@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.core.security import create_access_token, hash_password
+from app.core.tenant import tenant_context
 from app.models.platform import PlatformAuditLog
 from app.models.user import ApiKey, User, UserSession
 from app.modules.users import api_keys
@@ -86,7 +87,8 @@ async def test_key_lifecycle_create_authenticate_org_scope_revoke(client, db_ses
     assert created["key_prefix"] == raw[:12]
 
     # Stored as a SHA-256 lookup hash, never the key, never bcrypt.
-    row = (await db_session.execute(select(ApiKey).where(ApiKey.id == uuid.UUID(created["id"])))).scalar_one()
+    with tenant_context(org_a.org_id):  # api_keys is a tenant table (Q-01)
+        row = (await db_session.execute(select(ApiKey).where(ApiKey.id == uuid.UUID(created["id"])))).scalar_one()
     assert row.key_hash == hashlib.sha256(raw.encode()).hexdigest()
     assert row.org_id == org_a.org_id
     assert row.created_by == org_a.user_id
@@ -216,7 +218,8 @@ def test_effective_role_never_exceeds_owner_or_scope(owner_role, scopes, expecte
 @pytest.mark.asyncio
 async def test_expired_key_is_401(client, db_session, org_a):
     created = await _mint(client, org_a.headers, expires_in_days=1)
-    row = (await db_session.execute(select(ApiKey).where(ApiKey.id == uuid.UUID(created["id"])))).scalar_one()
+    with tenant_context(org_a.org_id):  # api_keys is a tenant table (Q-01)
+        row = (await db_session.execute(select(ApiKey).where(ApiKey.id == uuid.UUID(created["id"])))).scalar_one()
     row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
     await db_session.commit()
     resp = await client.get("/api/v1/users/me", headers=_bearer(created["key"]))

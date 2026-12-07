@@ -254,7 +254,11 @@ async def test_emergency_stop_is_audited(db_session, org_a, monkeypatch):
         return 0
 
     monkeypatch.setattr(governance, "revoke_queued_work", _no_revoke)
-    await governance.emergency_stop(db_session, org_a.org_id, org_a.user_id, ip_address="198.51.100.1")
+    from app.core.tenant import tenant_context
+
+    # The agent tables are tenant tables (Q-01): act as org A, as the route does.
+    with tenant_context(org_a.org_id):
+        await governance.emergency_stop(db_session, org_a.org_id, org_a.user_id, ip_address="198.51.100.1")
     row = (
         await db_session.execute(select(PlatformAuditLog).where(PlatformAuditLog.action == "agents.emergency_stop"))
     ).scalar_one()

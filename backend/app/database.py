@@ -126,10 +126,29 @@ class BaseModel(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
 
 
-class TenantModel(BaseModel):
-    __abstract__ = True
+class TenantScoped:
+    """Marker for a table the tenant guard (D-6) scopes by ``org_id``.
+
+    The guard in ``app/core/tenant.py`` keys on this class, not on
+    ``TenantModel``. ``TenantModel`` carries it, so every ``TenantModel`` is
+    scoped. A handful of older tables are org-owned but cannot take
+    ``TenantModel``'s column set without a schema change (no ``updated_at`` /
+    ``deleted_at``, or ``org_id`` as the primary key); they derive from
+    ``Base`` and add this marker instead, which scopes them identically.
+    Any such class must define a non-null ``org_id`` column; the one declared
+    here is the default, and it is what the guard's loader criterion is
+    written against (``TenantScoped.org_id``).
+
+    ``tests/unit/test_q01_tenant_coverage.py`` asserts that every mapped class
+    with an ``org_id`` column is either ``TenantScoped`` or named, with its
+    reason, in ``app.core.tenant.UNSCOPED_ORG_TABLES``.
+    """
 
     org_id: Mapped[uuid.UUID] = mapped_column(index=True)
+
+
+class TenantModel(TenantScoped, BaseModel):
+    __abstract__ = True
 
 
 # ---------------------------------------------------------------------------

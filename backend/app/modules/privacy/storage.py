@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from typing import Any, Protocol
+from urllib.parse import unquote, urlparse
 
 from app.config import get_settings
 
@@ -59,4 +60,42 @@ def export_key(org_id: uuid.UUID, user_id: uuid.UUID, request_id: uuid.UUID) -> 
     return f"privacy-exports/{org_id}/{user_id}/{request_id}.zip"
 
 
-__all__ = ["ExportStore", "S3ExportStore", "export_key", "get_export_store"]
+# ---------------------------------------------------------------------------
+# Dictation recordings (Q-04): erasure deletes the audio object itself
+# ---------------------------------------------------------------------------
+
+_S3_HOST_SUFFIX = ".amazonaws.com"
+
+
+def dictation_audio_key(url: str | None, bucket: str | None = None) -> str | None:
+    """The object key in the platform bucket that a recording link points at.
+
+    ``DictationSession.audio_recording_url`` may hold a bare key
+    (``dictation/<org>/<session>.wav``), ``s3://<bucket>/<key>``, or a
+    virtual-hosted / path-style S3 HTTPS URL. Returns ``None`` when the link
+    is empty or names another bucket or host: the platform cannot delete an
+    object it does not own, and the caller reports that instead of pretending.
+    """
+    if not url or not url.strip():
+        return None
+    bucket = bucket or get_settings().S3_BUCKET
+    value = url.strip()
+    parsed = urlparse(value)
+    if not parsed.scheme:
+        key = value.lstrip("/")
+        return key or None
+    if parsed.scheme == "s3":
+        if parsed.netloc != bucket:
+            return None
+        return parsed.path.lstrip("/") or None
+    if parsed.scheme in ("http", "https"):
+        host = (parsed.hostname or "").lower()
+        path = unquote(parsed.path).lstrip("/")
+        if host.startswith(f"{bucket.lower()}.s3") and host.endswith(_S3_HOST_SUFFIX):
+            return path or None  # virtual-hosted style
+        if host.startswith("s3") and host.endswith(_S3_HOST_SUFFIX) and path.startswith(f"{bucket}/"):
+            return path[len(bucket) + 1 :] or None  # path style
+    return None
+
+
+__all__ = ["ExportStore", "S3ExportStore", "dictation_audio_key", "export_key", "get_export_store"]

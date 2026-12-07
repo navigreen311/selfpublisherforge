@@ -40,6 +40,7 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.sql import assert_known_columns
+from app.core.tenant import tenant_bypass
 from app.models.organization import Organization as _OrgModel
 from app.models.user import User, UserRole
 from app.modules.billing.models import BillingEvent
@@ -538,6 +539,12 @@ async def handle_invoice_paid(
 # org could not be resolved; its event_type says so ("unresolved").
 UNRESOLVED_ORG_ID = UUID("00000000-0000-0000-0000-000000000000")
 
+# BillingEvent is a tenant table (Q-01). A Stripe event's row is keyed by the
+# globally unique, signature-verified Stripe event id, and claim_event creates
+# it under UNRESOLVED_ORG_ID before the org is known. Finding that row again
+# from inside the event's org context therefore has to cross orgs explicitly.
+_STRIPE_EVENT_ROW = "stripe webhook: find the event's row by its Stripe event id (claimed before the org is known)"
+
 
 def _insert_for(db: AsyncSession) -> Any:
     """The dialect's INSERT construct that supports ON CONFLICT."""
@@ -588,7 +595,10 @@ async def is_event_processed(
     Informational only: deciding whether to process must go through
     ``claim_event``, never through this check followed by a write.
     """
-    result = await db.execute(select(BillingEvent.id).where(BillingEvent.stripe_event_id == stripe_event_id).limit(1))
+    with tenant_bypass(_STRIPE_EVENT_ROW):
+        result = await db.execute(
+            select(BillingEvent.id).where(BillingEvent.stripe_event_id == stripe_event_id).limit(1)
+        )
     return result.scalar_one_or_none() is not None
 
 
@@ -596,9 +606,10 @@ async def _already_applied(db: AsyncSession, event_id: str | None, outcome: str)
     """True when this Stripe event's row already records ``outcome``."""
     if not event_id:
         return False
-    recorded = (
-        await db.execute(select(BillingEvent.event_type).where(BillingEvent.stripe_event_id == event_id))
-    ).scalar_one_or_none()
+    with tenant_bypass(_STRIPE_EVENT_ROW):
+        recorded = (
+            await db.execute(select(BillingEvent.event_type).where(BillingEvent.stripe_event_id == event_id))
+        ).scalar_one_or_none()
     return recorded == outcome
 
 
@@ -696,9 +707,10 @@ async def _log_billing_event(
     is delivered. Without one, a new row is added.
     """
     if stripe_event_id:
-        existing = (
-            await db.execute(select(BillingEvent).where(BillingEvent.stripe_event_id == stripe_event_id))
-        ).scalar_one_or_none()
+        with tenant_bypass(_STRIPE_EVENT_ROW):
+            existing = (
+                await db.execute(select(BillingEvent).where(BillingEvent.stripe_event_id == stripe_event_id))
+            ).scalar_one_or_none()
         if existing is not None:
             existing.org_id = org_id
             existing.event_type = event_type

@@ -134,32 +134,21 @@ class TestLLMSentiment:
 
     @pytest.mark.asyncio
     async def test_llm_success_path(self):
-        """Test the LLM path with a mocked anthropic client."""
-        mock_response = MagicMock()
-        mock_response.content = [
-            MagicMock(
-                text='{"sentiment": "positive", "score": 0.85, "themes": ["plot", "characters"], "key_phrases": ["page-turner"], "complaints": [], "praise": ["well-written"]}'
-            )
-        ]
-
-        mock_client_instance = MagicMock()
-        mock_client_instance.messages = MagicMock()
-        mock_client_instance.messages.create = AsyncMock(return_value=mock_response)
-
-        mock_anthropic = MagicMock()
-        mock_anthropic.AsyncAnthropic.return_value = mock_client_instance
-
+        """The LLM reply (through the factory's generate_text, Q-03) becomes the result."""
+        reply = (
+            '{"sentiment": "positive", "score": 0.85, "themes": ["plot", "characters"], '
+            '"key_phrases": ["page-turner"], "complaints": [], "praise": ["well-written"]}'
+        )
         with (
-            patch.dict("sys.modules", {"anthropic": mock_anthropic}),
-            patch(
-                "app.modules.review_intelligence.sentiment.anthropic",
-                mock_anthropic,
-                create=True,
-            ),
+            patch("app.modules.review_intelligence.sentiment._llm_service", return_value=MagicMock()),
+            patch("app.modules.llm_orchestration.factory.generate_text", new=AsyncMock(return_value=reply)) as gen,
         ):
-            # We need to bypass the try/except import by directly calling
-            # Let's test the fallback path instead since mocking imports is tricky
-            pass
+            result = await analyze_sentiment_llm("A real page-turner.", 5.0)
+
+        assert result.sentiment == SentimentLabel.POSITIVE
+        assert result.score == 0.85
+        assert result.key_phrases == ["page-turner"]
+        assert gen.await_args.kwargs["task_type"].value == "review_sentiment"
 
     @pytest.mark.asyncio
     async def test_handles_exception_gracefully(self):

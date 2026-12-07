@@ -707,14 +707,22 @@ def _generate_reputation_recommendations(
 async def generate_acquisition_tips(
     request: AcquisitionTipsRequest,
 ) -> AcquisitionTipsResponse:
-    """Generate AI-powered tips for improving review acquisition."""
-    # Try LLM-based tips
-    try:
-        import anthropic
+    """Generate AI-powered tips for improving review acquisition.
 
-        client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
+    The call goes through ``llm_orchestration.factory.generate_text`` (Q-03),
+    so it is routed, budget-checked and its cost recorded for the caller's
+    org. With no provider configured, a failed generation or a reply that is
+    not the requested JSON, the default tips are returned (as before).
+    """
+    from app.core.tenant import get_current_org
+    from app.modules.llm_orchestration.factory import (
+        LLMGenerationFailedError,
+        LLMProviderNotConfiguredError,
+        generate_text,
+    )
+    from app.modules.llm_orchestration.schemas import TaskTypeEnum
 
-        prompt = f"""You are a book marketing expert. Generate actionable tips for getting more book reviews.
+    prompt = f"""You are a book marketing expert. Generate actionable tips for getting more book reviews.
 
 Context:
 - Current review count: {request.current_review_count or 'unknown'}
@@ -729,14 +737,15 @@ Return a JSON object with:
 
 Return ONLY valid JSON."""
 
-        message = await client.messages.create(
-            model=settings.DEFAULT_LLM_MODEL,
+    org = get_current_org()
+    try:
+        response_text = await generate_text(
+            prompt,
+            task_type=TaskTypeEnum.MARKET_ANALYSIS,
             max_tokens=1000,
-            messages=[{"role": "user", "content": prompt}],
+            org_id=str(org) if org is not None else None,
         )
-
-        response_text = message.content[0].text.strip()  # type: ignore[union-attr]
-        result_data = json.loads(response_text)
+        result_data = json.loads(response_text.strip())
 
         tips = [AcquisitionTip(**tip_data) for tip_data in result_data.get("tips", [])]
 
@@ -746,19 +755,15 @@ Return ONLY valid JSON."""
             estimated_review_potential=result_data.get("estimated_review_potential", 0),
             summary=result_data.get("summary", ""),
         )
+    except LLMProviderNotConfiguredError:
+        logger.info("No LLM provider configured, using default acquisition tips")
     except ImportError:
-        logger.info("Anthropic SDK not available, using default tips")
-    except TypeError as e:
-        # anthropic raises TypeError when no api_key/auth_token is configured.
-        logger.info("Anthropic client could not be built, using default tips: %s", e)
-    except (json.JSONDecodeError, KeyError, ValueError) as e:
+        logger.info("LLM provider SDK not available, using default acquisition tips")
+    except LLMGenerationFailedError as e:
+        logger.warning("LLM acquisition tips generation failed, using defaults: %s", e.message)
+    except (json.JSONDecodeError, KeyError, ValueError, TypeError, AttributeError) as e:
+        # ValueError covers pydantic's ValidationError for a malformed tip.
         logger.warning("LLM acquisition tips response parsing failed, using defaults: %s", e)
-    except OSError as e:
-        logger.warning("LLM acquisition tips network request failed, using defaults: %s", e)
-    except Exception as e:  # anthropic.AnthropicError and friends
-        if type(e).__module__.split(".")[0] != "anthropic":
-            raise
-        logger.warning("LLM acquisition tips call failed, using defaults: %s", e)
 
     # Fallback tips
     return _default_acquisition_tips(request)

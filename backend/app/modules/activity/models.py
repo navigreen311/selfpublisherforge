@@ -7,11 +7,15 @@ from sqlalchemy import DateTime, Index, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.database import Base
+from app.database import Base, TenantScoped
 
 
-class ActivityLog(Base):
-    """Cross-platform activity log entry."""
+class ActivityLog(TenantScoped, Base):
+    """Cross-platform activity log entry.
+
+    Tenant-scoped (Q-01) through the ``TenantScoped`` marker: the table has
+    no ``updated_at``/``deleted_at``, so it cannot take ``TenantModel``.
+    """
 
     __tablename__ = "activity_log"
 

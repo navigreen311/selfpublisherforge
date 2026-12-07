@@ -67,7 +67,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 import app.database as app_database
 from app.config import get_settings
 from app.core.audit import verify_chain
-from app.core.tenant import tenant_bypass
+from app.core.tenant import tenant_bypass, tenant_context
 from app.database import Base
 from app.main import create_app
 from app.models.platform import AuditLogImmutableError, PlatformAuditLog
@@ -673,7 +673,10 @@ async def phase_agent_stop(
     llm.reply = "Day 1: newsletter. Day 2: ARC reviews. Day 3: price promotion."
     llm.started, llm.release = asyncio.Event(), asyncio.Event()
     calls_before = len(llm.requests)
-    worker = asyncio.create_task(agent_tasks._execute_agent_task_async(fp.task_id, "owner", a.org_id))
+    # The worker runs in the org's tenant context, as OrgScopedTask gives it
+    # (agent_tasks is a tenant table since Q-01). create_task copies it.
+    with tenant_context(a.org_id):
+        worker = asyncio.create_task(agent_tasks._execute_agent_task_async(fp.task_id, "owner", a.org_id))
     await asyncio.wait_for(llm.started.wait(), timeout=HALT_SECONDS)  # the LLM call is in flight
     running = (await http.get(f"{API}/agents/tasks/{fp.task_id}", headers=a.headers)).json()
     assert running["status"] == "running", running

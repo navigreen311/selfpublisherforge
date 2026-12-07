@@ -15,6 +15,11 @@ from app.models.user import User
 from app.modules.users.api_keys import generate_api_key
 from app.modules.users.service import UserService, _role_level
 
+# Q-01: these tables are tenant tables now; the module calls services and
+# reads rows directly with explicit org ids, outside any request.
+pytestmark = pytest.mark.usefixtures("tenant_bypass")
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

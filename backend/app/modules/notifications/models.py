@@ -20,7 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.database import Base
+from app.database import Base, TenantScoped
 
 
 class NotificationType(str, enum.Enum):
@@ -43,7 +43,7 @@ class NotificationChannel(str, enum.Enum):
     PUSH = "push"
 
 
-class Notification(Base):
+class Notification(TenantScoped, Base):
     """In-app notification record."""
 
     __tablename__ = "notifications"
