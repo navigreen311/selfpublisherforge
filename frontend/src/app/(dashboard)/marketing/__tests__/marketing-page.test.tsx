@@ -585,4 +585,21 @@ describe("MarketingDashboard", () => {
     expect(screen.getByText("Fantasy")).toBeInTheDocument();
     expect(screen.getByText("Romance")).toBeInTheDocument();
   });
+
+  // P-24B: the backend has no DELETE for launch plans or email sequences, so
+  // the page must not offer a delete that can only 404.
+  it("offers no delete button for launch plans or email sequences", async () => {
+    const user = userEvent.setup();
+    setupLoadedState();
+
+    render(<MarketingDashboard />);
+
+    await user.click(getTabButton("Launch Plans"));
+    expect(screen.queryByRole("button", { name: /delete fantasy book launch/i })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: /^delete /i })).toHaveLength(0);
+
+    await user.click(getTabButton("Email Sequences"));
+    expect(screen.queryByRole("button", { name: /delete welcome series/i })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: /^delete /i })).toHaveLength(0);
+  });
 });

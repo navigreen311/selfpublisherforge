@@ -91,8 +91,8 @@ export function CommandPalette({ open, onOpenChange }: Props) {
     () => [
       // Quick actions
       { id: "act:new-project", label: "Create New Project", group: "Quick Actions", icon: Plus, action: () => go("act:new-project", "/projects?new=1") },
-      { id: "act:new-childrens", label: "Create Children's Book", group: "Quick Actions", icon: Plus, action: () => go("act:new-childrens", "/specialty-books") },
-      { id: "act:new-coloring", label: "Create Coloring Book", group: "Quick Actions", icon: Plus, action: () => go("act:new-coloring", "/specialty-books") },
+      { id: "act:new-childrens", label: "Create Children's Book", group: "Quick Actions", icon: Plus, action: () => go("act:new-childrens", "/specialty/childrens-books/new") },
+      { id: "act:new-coloring", label: "Create Coloring Book", group: "Quick Actions", icon: Plus, action: () => go("act:new-coloring", "/specialty/coloring-books/new") },
       { id: "act:new-puzzle", label: "Create Puzzle Book", group: "Quick Actions", icon: Plus, action: () => go("act:new-puzzle", "/specialty/puzzle-books/new") },
       { id: "act:settings", label: "Open Settings", group: "Quick Actions", icon: Settings, action: () => go("act:settings", "/settings") },
       { id: "act:analytics", label: "View Analytics", group: "Quick Actions", icon: BarChart3, action: () => go("act:analytics", "/analytics") },
@@ -204,7 +204,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="p-0 max-w-2xl overflow-hidden">
+      <DialogContent className="p-0 max-w-2xl overflow-hidden" aria-describedby={undefined}>
         <VisuallyHidden>
           <DialogTitle>Command Palette</DialogTitle>
         </VisuallyHidden>
