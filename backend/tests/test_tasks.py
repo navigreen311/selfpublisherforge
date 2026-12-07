@@ -90,10 +90,13 @@ class TestBeatSchedule:
         """The central scheduler must contain the expected periodic tasks."""
         from app.tasks.scheduler import CELERY_BEAT_SCHEDULE
 
-        assert "market-data-refresh" in CELERY_BEAT_SCHEDULE
-        assert "analytics-daily-aggregation" in CELERY_BEAT_SCHEDULE
-        assert "stale-session-cleanup" in CELERY_BEAT_SCHEDULE
-        assert "usage-meter-monthly-reset" in CELERY_BEAT_SCHEDULE
+        # P-23: the entries that named non-existent tasks (market-data-refresh,
+        # analytics-daily-aggregation, stale-session-cleanup,
+        # usage-meter-monthly-reset) are gone; these name real tasks.
+        assert CELERY_BEAT_SCHEDULE["daily-metric-aggregation"]["task"] == "analytics.daily_metric_aggregation"
+        assert CELERY_BEAT_SCHEDULE["market-refresh-categories"]["task"].endswith("refresh_category_data")
+        assert CELERY_BEAT_SCHEDULE["agent-budgets-daily-reset"]["task"] == "agent_system.reset_daily_budgets"
+        assert CELERY_BEAT_SCHEDULE["agent-budgets-monthly-reset"]["task"] == "agent_system.reset_monthly_budgets"
 
 
 # ---------------------------------------------------------------------------
@@ -143,8 +146,9 @@ class TestQueueConfig:
         from app.tasks.config import TASK_ROUTES
 
         assert len(TASK_ROUTES) >= 4
-        # AI tasks should route to ai_queue
-        ai_route = TASK_ROUTES.get("app.tasks.ai_tasks.*", {})
+        # AI tasks should route to ai_queue (P-23: by their real names; the
+        # old "app.tasks.ai_tasks.*" pattern named a module that never existed)
+        ai_route = TASK_ROUTES.get("agent_system.execute_task", {})
         assert ai_route.get("queue") == "ai_queue"
 
 
@@ -232,6 +236,9 @@ class TestDeadLetterQueue:
 
 class TestTrackedTaskLifecycle:
     def _build_task(self, cls, **kwargs):
+        # A throwaway subclass carries the mocked ``request`` (never patch the
+        # real base class: every task deriving from it would break).
+        cls = type(f"Stub{cls.__name__}", (cls,), {"request": property(lambda self: self._request)})
         task = cls.__new__(cls)
         task.name = kwargs.pop("task_name", "test.task")
 
@@ -241,7 +248,6 @@ class TestTrackedTaskLifecycle:
         mock_req.headers = kwargs.get("headers", {})
 
         object.__setattr__(task, "_request", mock_req)
-        type(task).request = property(lambda self: self._request)
         return task
 
     def test_tracked_task_sets_start_time(self):

@@ -2,8 +2,9 @@
 
 ``notifications.deliver_deferred`` is queued by
 ``service.create_notification`` with ``eta`` = the end of the user's quiet
-hours. It runs inside the worker's logged tenant bypass (app/tasks/__init__.py)
-and filters by the notification's own id/user explicitly.
+hours. It is org-scoped (P-23): the org is the snapshot's ``org_id``, the body
+runs inside ``tenant_context`` for it, and the inbox row is loaded by
+``(id, org_id)``.
 
 Registration: the worker registers a task when it imports the module that
 defines it. This module is imported by ``app.modules.notifications.service``
@@ -19,12 +20,15 @@ import logging
 from typing import Any
 
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask
 
 logger = logging.getLogger(__name__)
 
 
 @celery_app.task(
     name="notifications.deliver_deferred",
+    base=OrgScopedTask,
+    org_id_arg="notification.org_id",
     bind=True,
     max_retries=3,
     default_retry_delay=60,

@@ -26,5 +26,6 @@ def test_poll_task_is_registered_under_contract_name(monkeypatch):
 
     monkeypatch.setattr(task_module, "_poll_async", fake_poll)
     oid = str(uuid.uuid4())
-    assert task_module.poll_proof_orders.run(order_id=oid) == {"polled": 0}
+    # P-23: polling one order names its org (the SweepTask narrows to it).
+    assert task_module.poll_proof_orders.run(order_id=oid, org_id=str(uuid.uuid4())) == {"polled": 0}
     assert seen["order_id"] == oid

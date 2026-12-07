@@ -208,6 +208,7 @@ async def _make_due(db, request_id):
 
 @pytest.mark.asyncio
 async def test_export_contains_my_data_and_nobody_elses(db_session, client, org_a, org_b, store, queued):
+    org_id_str = str(org_a.org_id)  # read before commits expire the row
     me = await _member(db_session, org_a.org_id, email="me@example.com")
     colleague = await _member(db_session, org_a.org_id, email="colleague@example.com")
     stranger = await _member(db_session, org_b.org_id, email="stranger@example.com")
@@ -225,7 +226,7 @@ async def test_export_contains_my_data_and_nobody_elses(db_session, client, org_
     again = await client.post("/api/v1/privacy/exports", headers=me.headers)
     assert again.status_code == 409
 
-    result = await export_async(str(rid), session_factory=_Reuse(db_session))
+    result = await export_async(str(rid), org_id_str, session_factory=_Reuse(db_session))
     assert result["status"] == "ready"
 
     dl = await client.get(f"/api/v1/privacy/exports/{rid}/download", headers=me.headers)
@@ -254,11 +255,12 @@ async def test_export_contains_my_data_and_nobody_elses(db_session, client, org_
 
 @pytest.mark.asyncio
 async def test_nobody_else_can_download_or_see_my_export(db_session, client, org_a, org_b, store, queued):
+    org_id_str = str(org_a.org_id)  # read before commits expire the row
     me = await _member(db_session, org_a.org_id)
     colleague = await _member(db_session, org_a.org_id, role="owner")
     stranger = await _member(db_session, org_b.org_id, role="owner")
     rid = uuid.UUID((await client.post("/api/v1/privacy/exports", headers=me.headers)).json()["id"])
-    await export_async(str(rid), session_factory=_Reuse(db_session))
+    await export_async(str(rid), org_id_str, session_factory=_Reuse(db_session))
 
     for other in (colleague, stranger):
         resp = await client.get(f"/api/v1/privacy/exports/{rid}/download", headers=other.headers)
@@ -276,9 +278,10 @@ async def test_nobody_else_can_download_or_see_my_export(db_session, client, org
 
 @pytest.mark.asyncio
 async def test_export_expires_after_the_ttl(db_session, client, org_a, store, queued):
+    org_id_str = str(org_a.org_id)  # read before commits expire the row
     me = await _member(db_session, org_a.org_id)
     rid = uuid.UUID((await client.post("/api/v1/privacy/exports", headers=me.headers)).json()["id"])
-    await export_async(str(rid), session_factory=_Reuse(db_session))
+    await export_async(str(rid), org_id_str, session_factory=_Reuse(db_session))
     req = await _request(db_session, rid)
     ttl = req.expires_at.replace(tzinfo=UTC) - req.completed_at.replace(tzinfo=UTC)
     assert ttl == timedelta(hours=48)
@@ -316,6 +319,8 @@ async def test_export_queue_outage_is_reported_not_faked(db_session, client, org
 
 @pytest.mark.asyncio
 async def test_storage_failure_marks_the_export_failed(db_session, client, org_a, queued, monkeypatch):
+    org_id_str = str(org_a.org_id)  # read before commits expire the row
+
     class Broken(MemoryStore):
         def put(self, key, data):
             raise OSError("s3 down")
@@ -323,12 +328,12 @@ async def test_storage_failure_marks_the_export_failed(db_session, client, org_a
     monkeypatch.setattr(storage, "get_export_store", lambda: Broken())
     me = await _member(db_session, org_a.org_id)
     rid = uuid.UUID((await client.post("/api/v1/privacy/exports", headers=me.headers)).json()["id"])
-    assert (await export_async(str(rid), session_factory=_Reuse(db_session)))["status"] == "failed"
+    assert (await export_async(str(rid), org_id_str, session_factory=_Reuse(db_session)))["status"] == "failed"
     req = await _request(db_session, rid)
     assert req.status == "failed"
     assert "s3" not in (req.error or "")  # a user-safe message, not the exception text
     # Re-running a finished request is a no-op.
-    assert (await export_async(str(rid), session_factory=_Reuse(db_session)))["status"] == "failed"
+    assert (await export_async(str(rid), org_id_str, session_factory=_Reuse(db_session)))["status"] == "failed"
 
 
 # ---------------------------------------------------------------------------
@@ -363,6 +368,7 @@ async def test_erasure_requires_the_password(db_session, client, org_a, queued):
 
 @pytest.mark.asyncio
 async def test_grace_period_and_cancel(db_session, client, org_a, org_b, queued):
+    org_id_str = str(org_a.org_id)  # read before commits expire the row
     me = await _member(db_session, org_a.org_id, email="ada@example.com")
     stranger = await _member(db_session, org_b.org_id)
     colleague = await _member(db_session, org_a.org_id, role="owner")
@@ -382,7 +388,9 @@ async def test_grace_period_and_cancel(db_session, client, org_a, org_b, queued)
     assert dup.status_code == 409
 
     # Delivered before the grace period ends: nothing happens.
-    assert (await erase_async(str(rid), session_factory=_Reuse(db_session)))["results"][str(rid)] == "not_due"
+    assert (await erase_async(str(rid), org_id_str, session_factory=_Reuse(db_session)))["results"][
+        str(rid)
+    ] == "not_due"
     await db_session.refresh(me.user)
     assert me.user.email == "ada@example.com"
 
@@ -397,7 +405,9 @@ async def test_grace_period_and_cancel(db_session, client, org_a, org_b, queued)
 
     # Even once due, a cancelled request is never executed.
     await _make_due(db_session, rid)
-    assert (await erase_async(str(rid), session_factory=_Reuse(db_session)))["results"][str(rid)] == "cancelled"
+    assert (await erase_async(str(rid), org_id_str, session_factory=_Reuse(db_session)))["results"][
+        str(rid)
+    ] == "cancelled"
     await db_session.refresh(me.user)
     assert me.user.email == "ada@example.com"
     assert me.user.is_active
@@ -421,6 +431,7 @@ async def test_grace_period_and_cancel(db_session, client, org_a, org_b, queued)
 async def test_erasure_pseudonymises_me_preserves_audit_and_spares_everyone_else(
     db_session, client, org_a, org_b, store, queued
 ):
+    org_id_str = str(org_a.org_id)  # read before commits expire the row
     me = await _member(db_session, org_a.org_id, email="ada@example.com")
     colleague = await _member(db_session, org_a.org_id, email="grace@example.com")
     stranger = await _member(db_session, org_b.org_id, email="linus@example.com")
@@ -438,7 +449,7 @@ async def test_erasure_pseudonymises_me_preserves_audit_and_spares_everyone_else
 
     # A ready export of mine, which erasure must delete from storage.
     exp = uuid.UUID((await client.post("/api/v1/privacy/exports", headers=me.headers)).json()["id"])
-    await export_async(str(exp), session_factory=_Reuse(db_session))
+    await export_async(str(exp), org_id_str, session_factory=_Reuse(db_session))
     assert store.objects
 
     rid = uuid.UUID(
@@ -516,7 +527,9 @@ async def test_erasure_pseudonymises_me_preserves_audit_and_spares_everyone_else
     assert cv.created_by == colleague.id
 
     # Re-running is a no-op.
-    assert (await erase_async(str(rid), session_factory=_Reuse(db_session)))["results"][str(rid)] == "completed"
+    assert (await erase_async(str(rid), org_id_str, session_factory=_Reuse(db_session)))["results"][
+        str(rid)
+    ] == "completed"
 
 
 @pytest.mark.asyncio
@@ -570,6 +583,7 @@ async def test_sole_member_owner_may_erase(db_session, client, org_b, queued):
 @pytest.mark.asyncio
 async def test_last_owner_is_rechecked_when_the_erasure_runs(db_session, client, org_a, queued):
     """Ownership can change during the grace period; the task re-checks it."""
+    org_id_str = str(org_a.org_id)  # read before commits expire the row
     owner = await _member(db_session, org_a.org_id, role="owner")
     rid = uuid.UUID(
         (
@@ -583,7 +597,9 @@ async def test_last_owner_is_rechecked_when_the_erasure_runs(db_session, client,
     await db_session.commit()
     await _make_due(db_session, rid)
 
-    assert (await erase_async(str(rid), session_factory=_Reuse(db_session)))["results"][str(rid)] == "blocked"
+    assert (await erase_async(str(rid), org_id_str, session_factory=_Reuse(db_session)))["results"][
+        str(rid)
+    ] == "blocked"
     await db_session.refresh(owner.user)
     assert owner.user.is_active and owner.user.deleted_at is None
     req = await _request(db_session, rid)

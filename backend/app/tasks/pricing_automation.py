@@ -31,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask, SweepTask
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ def _run_async(coro):
 
 @celery_app.task(
     name="pricing.check_competitor_prices",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=300,
@@ -263,6 +265,7 @@ def check_competitor_prices(self, org_id: str, book_id: str) -> dict:
 
 @celery_app.task(
     name="pricing.evaluate_auto_pricing_rules",
+    base=OrgScopedTask,
     bind=True,
     max_retries=2,
     default_retry_delay=600,
@@ -465,6 +468,8 @@ def evaluate_auto_pricing_rules(self, org_id: str) -> dict:
 
 @celery_app.task(
     name="pricing.activate_scheduled_promotions",
+    base=SweepTask,
+    sweep_reason="activate due promotions across orgs",
     bind=True,
     max_retries=2,
     default_retry_delay=120,
@@ -565,6 +570,8 @@ def activate_scheduled_promotions(self) -> dict:
 
 @celery_app.task(
     name="pricing.complete_expired_promotions",
+    base=SweepTask,
+    sweep_reason="complete expired promotions across orgs",
     bind=True,
     max_retries=2,
     default_retry_delay=120,

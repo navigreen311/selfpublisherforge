@@ -37,6 +37,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 
 from app.modules.publishing_ops.listing_sync import SUPPORTED_PLATFORM_APIS
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,9 @@ def _run(coro: Coroutine[Any, Any, T]) -> T:
 
 @celery_app.task(
     name="publishing.finalize_export",
+    base=OrgScopedTask,
+    # Storage outages ("bucket unreachable") are worth retrying.
+    transient_errors=("app.modules.publishing_ops.storage.ExportStorageError",),
     bind=True,
     max_retries=3,
     default_retry_delay=60,
@@ -137,6 +141,7 @@ def task_finalize_export(self, export_id: str, org_id: str, payload: dict) -> di
 
 @celery_app.task(
     name="publishing.sync_listing",
+    base=OrgScopedTask,
     bind=True,
     max_retries=5,
     default_retry_delay=120,
@@ -149,8 +154,14 @@ def task_sync_listing(
     listing_id: str,
     platform: str,
     account_credentials: dict | None = None,
+    org_id: str | None = None,
 ) -> dict:
-    """Record a sync attempt for a listing: it is marked ``sync_pending``."""
+    """Record a sync attempt for a listing: it is marked ``sync_pending``.
+
+    ``org_id`` is required (OrgScopedTask); the listing is loaded through a
+    publishing account of that org, so a listing id from another org is
+    "not found".
+    """
     from sqlalchemy import select
 
     from app.models.publishing import Listing, PublishingAccount
@@ -162,7 +173,11 @@ def task_sync_listing(
                 await db.execute(
                     select(Listing, PublishingAccount.org_id)
                     .join(PublishingAccount, Listing.publishing_account_id == PublishingAccount.id)
-                    .where(Listing.id == uuid.UUID(listing_id), Listing.deleted_at.is_(None))
+                    .where(
+                        Listing.id == uuid.UUID(listing_id),
+                        PublishingAccount.org_id == uuid.UUID(str(org_id)),
+                        Listing.deleted_at.is_(None),
+                    )
                 )
             ).first()
             now = datetime.now(UTC)
@@ -175,9 +190,11 @@ def task_sync_listing(
                     "synced_at": now.isoformat(),
                     "message": f"Listing {listing_id} not found",
                 }
-            listing, org_id = row
+            listing, listing_org_id = row
             effective_platform = str((listing.listing_data or {}).get("platform", platform))
-            sync_status, message = await record_sync_attempt(db, listing, platform=effective_platform, org_id=org_id)
+            sync_status, message = await record_sync_attempt(
+                db, listing, platform=effective_platform, org_id=listing_org_id
+            )
             await db.commit()
             return {
                 "listing_id": listing_id,

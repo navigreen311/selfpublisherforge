@@ -25,12 +25,14 @@ from uuid import UUID
 from celery.exceptions import SoftTimeLimitExceeded
 
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask
 
 logger = logging.getLogger(__name__)
 
 
 @celery_app.task(
     name="marketing.send_scheduled_emails",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=60,
@@ -110,6 +112,7 @@ def send_scheduled_emails(self, sequence_id: str, org_id: str) -> dict:
 
 @celery_app.task(
     name="marketing.send_social_post_reminders",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=60,
@@ -186,6 +189,7 @@ def send_social_post_reminders(self, org_id: str) -> dict:
 
 @celery_app.task(
     name="marketing.send_arc_follow_ups",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=120,
@@ -249,7 +253,7 @@ def send_arc_follow_ups(self, org_id: str, days_since_send: int = 7) -> dict:
         loop.close()
 
 
-@celery_app.task(name="marketing.generate_launch_plan_async", soft_time_limit=1800, time_limit=3600)
+@celery_app.task(name="marketing.generate_launch_plan_async", base=OrgScopedTask, soft_time_limit=1800, time_limit=3600)
 def generate_launch_plan_async(
     org_id: str,
     user_id: str,

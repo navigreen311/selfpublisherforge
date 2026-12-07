@@ -30,6 +30,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import async_session
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask, SweepTask
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,14 @@ async def enqueue_agent_task(db: Any, task: Any, user_role: str = "viewer") -> s
     task.celery_task_id = celery_id
     await db.commit()
     try:
-        execute_agent_task.apply_async(args=[str(task.id), user_role], task_id=celery_id)
+        execute_agent_task.apply_async(
+            args=[str(task.id), user_role],
+            kwargs={"org_id": str(task.org_id)},
+            task_id=celery_id,
+            # The Celery id is reused when a task is re-run; a fresh key per
+            # enqueue keeps a re-run from looking like a redelivery.
+            headers={"idempotency_key": f"{celery_id}:{uuid.uuid4()}"},
+        )
     except (OSError, kombu_exceptions.OperationalError, kombu_exceptions.KombuError) as exc:
         logger.error("Could not enqueue agent task %s: %s", task.id, exc)
         raise AgentQueueUnavailable(str(exc)) from exc
@@ -130,7 +138,13 @@ async def enqueue_agent_workflow(db: Any, workflow: Any, user_role: str = "viewe
     workflow.celery_task_id = celery_id
     await db.commit()
     try:
-        execute_agent_workflow.apply_async(args=[str(workflow.id), user_role], task_id=celery_id)
+        execute_agent_workflow.apply_async(
+            args=[str(workflow.id), user_role],
+            kwargs={"org_id": str(workflow.org_id)},
+            task_id=celery_id,
+            # Resuming a paused workflow reuses its Celery id (see above).
+            headers={"idempotency_key": f"{celery_id}:{uuid.uuid4()}"},
+        )
     except (OSError, kombu_exceptions.OperationalError, kombu_exceptions.KombuError) as exc:
         logger.error("Could not enqueue agent workflow %s: %s", workflow.id, exc)
         raise AgentQueueUnavailable(str(exc)) from exc
@@ -139,6 +153,7 @@ async def enqueue_agent_workflow(db: Any, workflow: Any, user_role: str = "viewe
 
 @celery_app.task(
     name="agent_system.execute_task",
+    base=OrgScopedTask,
     bind=True,
     max_retries=2,
     default_retry_delay=30,
@@ -146,20 +161,23 @@ async def enqueue_agent_workflow(db: Any, workflow: Any, user_role: str = "viewe
     soft_time_limit=1800,
     time_limit=3600,
 )
-def execute_agent_task(self, task_id: str, user_role: str = "viewer") -> dict[str, Any]:
+def execute_agent_task(self, task_id: str, user_role: str = "viewer", org_id: str | None = None) -> dict[str, Any]:
     """Execute an agent task asynchronously.
 
     Args:
         task_id: UUID string of the AgentTask to execute.
         user_role: Role of the user who created the task.
+        org_id: The task's organization (required: OrgScopedTask refuses a
+            call without it). The row is loaded by ``(id, org_id)``, so a
+            mismatched pair finds nothing.
 
     Returns:
         Dict with task_id, status, and optional error.
     """
-    return cast("dict[str, Any]", _run_async(_execute_agent_task_async(task_id, user_role)))
+    return cast("dict[str, Any]", _run_async(_execute_agent_task_async(task_id, user_role, str(org_id))))
 
 
-async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, Any]:
+async def _execute_agent_task_async(task_id: str, user_role: str, org_id: str) -> dict[str, Any]:
     from sqlalchemy import select
 
     from app.modules.agent_system.cancellation import cancel_task_if_active, is_org_stopped
@@ -168,7 +186,10 @@ async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, A
 
     async with _session_factory() as db:
         try:
-            result = await db.execute(select(AgentTask).where(AgentTask.id == uuid.UUID(task_id)))
+            # AgentTask is not a TenantModel: filter by org explicitly.
+            result = await db.execute(
+                select(AgentTask).where(AgentTask.id == uuid.UUID(task_id), AgentTask.org_id == uuid.UUID(org_id))
+            )
             task = result.scalar_one_or_none()
 
             if task is None:
@@ -206,7 +227,7 @@ async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, A
         except SQLAlchemyError as exc:
             await db.rollback()
             logger.error("Database error executing agent task %s: %s", task_id, exc, exc_info=True)
-            await _mark_task_failed(db, task_id, "Execution error: database error")
+            await _mark_task_failed(db, task_id, org_id, "Execution error: database error")
             return {
                 "task_id": task_id,
                 "status": "failed",
@@ -215,7 +236,7 @@ async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, A
         except (ValueError, TypeError) as exc:
             await db.rollback()
             logger.error("Validation error executing agent task %s: %s", task_id, exc, exc_info=True)
-            await _mark_task_failed(db, task_id, f"Execution error: {exc}")
+            await _mark_task_failed(db, task_id, org_id, f"Execution error: {exc}")
             return {
                 "task_id": task_id,
                 "status": "failed",
@@ -224,12 +245,12 @@ async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, A
         except SoftTimeLimitExceeded:
             await db.rollback()
             logger.warning("Agent task %s hit soft time limit, cleaning up", task_id)
-            await _mark_task_failed(db, task_id, "Execution error: time limit exceeded")
+            await _mark_task_failed(db, task_id, org_id, "Execution error: time limit exceeded")
             raise
         except Exception as exc:
             await db.rollback()
             logger.error("Unexpected error executing agent task %s: %s", task_id, exc, exc_info=True)
-            await _mark_task_failed(db, task_id, "Execution error: unexpected error")
+            await _mark_task_failed(db, task_id, org_id, "Execution error: unexpected error")
             return {
                 "task_id": task_id,
                 "status": "failed",
@@ -237,7 +258,7 @@ async def _execute_agent_task_async(task_id: str, user_role: str) -> dict[str, A
             }
 
 
-async def _mark_task_failed(db: Any, task_id: str, message: str) -> None:
+async def _mark_task_failed(db: Any, task_id: str, org_id: str, message: str) -> None:
     """Best effort: a run that crashed must not leave its row RUNNING forever.
 
     Conditional on the row still being PENDING/RUNNING, so a cancel wins.
@@ -252,7 +273,11 @@ async def _mark_task_failed(db: Any, task_id: str, message: str) -> None:
     try:
         await db.execute(
             update(AgentTask)
-            .where(AgentTask.id == uuid.UUID(task_id), AgentTask.status.in_(ACTIVE_TASK_STATUSES))
+            .where(
+                AgentTask.id == uuid.UUID(task_id),
+                AgentTask.org_id == uuid.UUID(org_id),
+                AgentTask.status.in_(ACTIVE_TASK_STATUSES),
+            )
             .values(status=TaskStatus.FAILED, error_message=message[:1000], completed_at=datetime.now(UTC))
             .execution_options(synchronize_session=False)
         )
@@ -264,6 +289,7 @@ async def _mark_task_failed(db: Any, task_id: str, message: str) -> None:
 
 @celery_app.task(
     name="agent_system.execute_workflow",
+    base=OrgScopedTask,
     bind=True,
     max_retries=1,
     default_retry_delay=60,
@@ -275,22 +301,25 @@ def execute_agent_workflow(
     self,
     workflow_id: str,
     user_role: str = "viewer",
+    org_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute a workflow asynchronously.
 
     Args:
         workflow_id: UUID string of the AgentWorkflow to execute.
         user_role: Role of the user who created the workflow.
+        org_id: The workflow's organization (required; see execute_agent_task).
 
     Returns:
         Dict with workflow_id, status, and optional error.
     """
-    return cast("dict[str, Any]", _run_async(_execute_agent_workflow_async(workflow_id, user_role)))
+    return cast("dict[str, Any]", _run_async(_execute_agent_workflow_async(workflow_id, user_role, str(org_id))))
 
 
 async def _execute_agent_workflow_async(
     workflow_id: str,
     user_role: str,
+    org_id: str,
 ) -> dict[str, Any]:
     from sqlalchemy import select
 
@@ -300,7 +329,11 @@ async def _execute_agent_workflow_async(
 
     async with _session_factory() as db:
         try:
-            result = await db.execute(select(AgentWorkflow).where(AgentWorkflow.id == uuid.UUID(workflow_id)))
+            result = await db.execute(
+                select(AgentWorkflow).where(
+                    AgentWorkflow.id == uuid.UUID(workflow_id), AgentWorkflow.org_id == uuid.UUID(org_id)
+                )
+            )
             workflow = result.scalar_one_or_none()
 
             if workflow is None:
@@ -373,6 +406,8 @@ async def _execute_agent_workflow_async(
 
 @celery_app.task(
     name="agent_system.reset_daily_budgets",
+    base=SweepTask,
+    sweep_reason="reset every org's daily agent budget counters",
     bind=True,
     soft_time_limit=60,
     time_limit=120,
@@ -411,6 +446,8 @@ async def _reset_daily_budgets_async() -> dict[str, Any]:
 
 @celery_app.task(
     name="agent_system.reset_monthly_budgets",
+    base=SweepTask,
+    sweep_reason="reset every org's monthly agent budget counters",
     bind=True,
     soft_time_limit=60,
     time_limit=120,

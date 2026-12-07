@@ -682,6 +682,7 @@ async def sync_listing(db: AsyncSession, listing_id: uuid.UUID, org_id: uuid.UUI
         celery_result = celery_sync_listing.delay(
             listing_id=str(listing_id),
             platform=platform,
+            org_id=str(org_id),
         )
 
         logger.info(

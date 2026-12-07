@@ -45,16 +45,27 @@ def _ids(current_user: dict) -> tuple[uuid.UUID, uuid.UUID]:
 # Celery hand-off. Kept as module functions so tests can replace them; the
 # task module is imported lazily so the API process does not need a broker
 # connection to import this router.
+# The org is the caller's (the request was created for the current user), read
+# from the request's tenant context: the tasks are org-scoped (P-23).
+def _request_org() -> str:
+    from app.core.tenant import get_current_org
+
+    org = get_current_org()
+    if org is None:
+        raise RuntimeError("privacy task enqueued outside an org-scoped request")
+    return str(org)
+
+
 def enqueue_export(request_id: uuid.UUID) -> None:
     from app.tasks.privacy import export_user_data
 
-    export_user_data.delay(str(request_id))
+    export_user_data.delay(str(request_id), org_id=_request_org())
 
 
 def enqueue_erasure(request_id: uuid.UUID, eta: datetime | None) -> None:
     from app.tasks.privacy import erase_user
 
-    erase_user.apply_async(args=[str(request_id)], eta=eta)
+    erase_user.apply_async(args=[str(request_id)], kwargs={"org_id": _request_org()}, eta=eta)
 
 
 @router.get("/requests", response_model=PrivacyRequestList)

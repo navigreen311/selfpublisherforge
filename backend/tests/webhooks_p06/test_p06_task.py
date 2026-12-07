@@ -126,12 +126,12 @@ def test_failed_attempt_reschedules_itself_with_backoff(task_db, receiver, celer
     monkeypatch.setattr(deliver, "apply_async", lambda *a, **kw: scheduled.append(kw))
     # .run() skips Celery's prerun signal, so enter the bypass a worker would.
     with tenant_bypass("pytest: worker"):
-        result = deliver.run(delivery_id=str(delivery.id))
+        result = deliver.run(delivery_id=str(delivery.id), org_id=str(delivery.org_id))
     assert result["attempted"] is True and result["status"] == "pending" and result["retry_in"] == 60
-    assert scheduled == [{"kwargs": {"delivery_id": str(delivery.id)}, "countdown": 60}]
+    assert scheduled == [{"kwargs": {"delivery_id": str(delivery.id), "org_id": str(delivery.org_id)}, "countdown": 60}]
     assert route.call_count == 1
 
     # The duplicate/early message is a no-op: the attempt is not due yet.
     with tenant_bypass("pytest: worker"):
-        again = deliver.run(delivery_id=str(delivery.id))
+        again = deliver.run(delivery_id=str(delivery.id), org_id=str(delivery.org_id))
     assert again["attempted"] is False and route.call_count == 1

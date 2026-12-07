@@ -360,7 +360,7 @@ async def test_sync_task_marks_sync_pending(db_session: AsyncSession, org_a, cel
     from app.tasks.publishing_ops import task_sync_listing
 
     listing = await _seed_listing(db_session, org_a.org_id)
-    result = task_sync_listing.delay(listing_id=str(listing.id), platform="kdp").get()
+    result = task_sync_listing.delay(listing_id=str(listing.id), platform="kdp", org_id=str(org_a.org_id)).get()
     assert result["status"] == "sync_pending"
     row = (
         await db_session.execute(

@@ -100,9 +100,15 @@ async def test_generate_chapter_without_org_refuses(monkeypatch):
         _coro.close()
         raise AssertionError("task ran without an org")
 
+    from app.tasks.reliability import MissingOrgIdError
+
     monkeypatch.setattr(audiobook_tasks, "_run_async", _must_not_run)
-    assert audiobook_tasks.generate_chapter_audio(str(uuid.uuid4()), str(uuid.uuid4())) is None
-    assert audiobook_tasks.generate_all_chapters(str(uuid.uuid4())) is None
+    # P-23: the OrgScopedTask base refuses before the body runs (a permanent
+    # error, dead-lettered by a worker) instead of the body returning None.
+    with pytest.raises(MissingOrgIdError):
+        audiobook_tasks.generate_chapter_audio(str(uuid.uuid4()), str(uuid.uuid4()))
+    with pytest.raises(MissingOrgIdError):
+        audiobook_tasks.generate_all_chapters(str(uuid.uuid4()))
 
 
 async def test_generate_all_is_org_scoped(db_session, task_sessions, org_ids, monkeypatch):
