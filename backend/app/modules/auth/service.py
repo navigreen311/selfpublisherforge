@@ -3,6 +3,7 @@ password reset, email verification, MFA, session management, and OAuth."""
 
 import contextlib
 import hashlib
+import hmac
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -756,6 +757,21 @@ async def handle_github_callback(
 # ---------------------------------------------------------------------------
 
 
+def unknown_email_digest(email: str) -> str:
+    """HMAC-SHA256 of a normalised email, keyed by a server secret.
+
+    A plain SHA-256 of an address is linkable by anyone who can guess the
+    address (hash it and compare), including the old address of a user whose
+    data was erased. Keyed by a key derived from ``SECRET_KEY`` (domain
+    separated, so the digest key is never the signing key itself), equal
+    inputs still give equal digests on this deployment -- repeated probing
+    stays visible -- but nobody without the secret can test a guess.
+    """
+    secret = get_settings().SECRET_KEY.encode("utf-8")
+    key = hmac.new(secret, b"auth.login_failed.unknown_email.v1", hashlib.sha256).digest()
+    return hmac.new(key, email.strip().lower().encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 async def _record_failed_login(
     db: AsyncSession,
     *,
@@ -769,9 +785,9 @@ async def _record_failed_login(
 
     Committed here, because the caller is about to raise and ``get_db`` does
     not commit a request that ends in an error: without this the record would
-    roll back with it. For an unknown email only a SHA-256 of the normalised
-    address is kept, so the log shows repeated probing without storing
-    whatever was typed.
+    roll back with it. For an unknown email only a keyed HMAC of the
+    normalised address is kept (``unknown_email_digest``), so the log shows
+    repeated probing without storing whatever was typed.
     """
     metadata: dict[str, Any] = {"reason": reason}
     if user_agent:
@@ -781,7 +797,7 @@ async def _record_failed_login(
         user.last_failed_login_at = datetime.now(UTC)
         metadata["failed_login_count"] = user.failed_login_count
     else:
-        metadata["email_sha256"] = hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()
+        metadata["email_hmac"] = unknown_email_digest(email)
     await record_audit(
         db,
         actor_user_id=user.id if user is not None else None,

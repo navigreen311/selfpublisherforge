@@ -55,7 +55,6 @@ SKIPPED_BY_DESIGN: dict[str, str] = {
 # unchanged). Not leaks, but not the 404 they should be. Each needs a reason.
 _AGGREGATE = "aggregates org-scoped rows for a book id; an id outside the org yields an empty result, not 404"
 _GUARDED_200 = "lookup is scoped (TenantModel + explicit filter) but the route answers 200 when nothing matched"
-_MOCK = "mock endpoint that never touches the database (P-06 replaces it with real webhooks)"
 KNOWN_NON_404: dict[str, str] = {
     "GET /api/v1/analytics/books/{book_id}/performance": _AGGREGATE,
     "GET /api/v1/audience/also-bought/{book_id}": _AGGREGATE,
@@ -67,20 +66,7 @@ KNOWN_NON_404: dict[str, str] = {
     "GET /api/v1/reviews/reputation/{book_id}": _AGGREGATE,
     "GET /api/v1/reviews/sentiment/{book_id}": _AGGREGATE,
     "GET /api/v1/reviews/velocity/{book_id}": _AGGREGATE,
-    "GET /api/v1/market/categories/{category_id}/analysis": "market categories are a shared catalog (nullable org_id)",
-    "GET /api/v1/market/categories/{category_id}/metrics": "market categories are a shared catalog (nullable org_id)",
-    "GET /api/v1/specialty/batch/{job_id}/status": "the guard scopes the lookup; the route returns 200 with an error body",
-    "PATCH /api/v1/competitors/alerts/{alert_id}": _GUARDED_200,
-    "DELETE /api/v1/competitors/alerts/{alert_id}": _GUARDED_200,
-    "PATCH /api/v1/reviews/alerts/{alert_id}": _GUARDED_200,
-    "DELETE /api/v1/reviews/alerts/{alert_id}": _GUARDED_200,
-    "PATCH /api/v1/reviews/{review_id}": _GUARDED_200,
     "POST /api/v1/ads/campaigns/{campaign_id}/optimize-bids": _GUARDED_200,
-    "POST /api/v1/marketing/arc-campaigns/{campaign_id}/send-reminder": _GUARDED_200,
-    "POST /api/v1/reviews/arc-campaigns/{campaign_id}/send-reminder": _GUARDED_200,
-    "PATCH /api/v1/settings/webhooks/{webhook_id}": _MOCK,
-    "POST /api/v1/settings/webhooks/{webhook_id}/test": _MOCK,
-    "DELETE /api/v1/settings/webhooks/{webhook_id}": _MOCK,
 }
 
 # Path parameters that are not row ids.
@@ -438,3 +424,7 @@ async def test_org_b_cannot_reach_org_a_rows_on_any_route(db_session, org_a, org
     assert not leaks, "Cross-tenant reads/writes:\n" + "\n".join(leaks) + summary
     assert not wrong_status, "Org B should get 404:\n" + "\n".join(wrong_status) + summary
     assert len(covered) >= MIN_COVERED_ROUTES, summary
+    # An exemption that no longer applies (route gone, or it now answers 404)
+    # must be removed, so the list cannot quietly outlive the reason for it.
+    stale = sorted(set(KNOWN_NON_404) - set(non_404))
+    assert not stale, "KNOWN_NON_404 entries no longer needed (remove them):\n" + "\n".join(stale)

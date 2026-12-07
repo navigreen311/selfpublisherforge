@@ -175,7 +175,7 @@ async def test_failed_login_for_unknown_email_is_audited_without_the_address(cli
     assert rows[0].actor_user_id is None
     assert rows[0].metadata_["reason"] == "unknown_email"
     assert "nobody@example.com" not in str(rows[0].metadata_)
-    assert len(rows[0].metadata_["email_sha256"]) == 64
+    assert len(rows[0].metadata_["email_hmac"]) == 64
 
 
 @pytest.mark.asyncio

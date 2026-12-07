@@ -35,10 +35,14 @@ router = APIRouter()
 # How long one wait for a client frame lasts before Redis is polled again.
 _CLIENT_POLL_SECONDS = 0.1
 
-# NOTE: app.main mounts the realtime router first, and it serves the same path
-# (/api/v1/ws/audiobook/{project_id}), so requests reach realtime's handler.
-# This endpoint is kept authenticated and org-checked identically in case the
-# mount order changes.
+
+def progress_channel(project_id: str) -> str:
+    """The Redis pub/sub channel audiobook tasks publish a project's events on.
+
+    One definition for both ends: ``app.tasks.audiobook_tasks._publish_event``
+    publishes here and this socket subscribes here.
+    """
+    return f"audiobook:{project_id}:events"
 
 
 @router.websocket("/ws/audiobook/{project_id}")
@@ -65,7 +69,7 @@ async def audiobook_progress_ws(
     import redis.asyncio as aioredis
 
     redis = aioredis.from_url(get_settings().REDIS_URL)
-    channel_name = f"audiobook:progress:{project_id}"
+    channel_name = progress_channel(project_id)
     pubsub = redis.pubsub()
     await pubsub.subscribe(channel_name)
 

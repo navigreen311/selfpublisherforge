@@ -218,18 +218,13 @@ async def add_competitor(db: AsyncSession, org_id: uuid.UUID, req: AddCompetitor
         if not asin:
             raise AppException(status_code=404, code="NOT_FOUND", message="No book matched that title.")
 
-    existing = (await db.execute(select(CompetitorBook).where(CompetitorBook.asin == asin))).scalar_one_or_none()
-    if existing is not None and existing.org_id == org_id and existing.deleted_at is None:
+    # One row per (org, ASIN) (migration 046): another organisation tracking
+    # the same book has its own row and is never read here.
+    existing = (
+        await db.execute(select(CompetitorBook).where(CompetitorBook.org_id == org_id, CompetitorBook.asin == asin))
+    ).scalar_one_or_none()
+    if existing is not None and existing.deleted_at is None:
         raise AppException(status_code=409, code="ALREADY_TRACKED", message="You already track this book.")
-    if existing is not None and existing.org_id != org_id:
-        # competitor_books.asin is unique across the whole table (migration 001),
-        # so a second organisation cannot get its own row for the same ASIN until
-        # that constraint becomes (org_id, asin). Escalated; see the PR.
-        raise AppException(
-            status_code=409,
-            code="ASIN_NOT_TRACKABLE",
-            message="This book cannot be tracked right now. Please try again later.",
-        )
 
     if req.type != "title":
         lookup = await market_data.lookup_product(asin, marketplace)

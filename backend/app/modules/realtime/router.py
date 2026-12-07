@@ -222,15 +222,6 @@ async def ws_publishing(
     await _ws_handler(websocket, WSChannel.PUBLISHING, book_id, token)
 
 
-@router.websocket("/api/v1/ws/audiobook/{project_id}")
-async def ws_audiobook(
-    websocket: WebSocket,
-    project_id: str,
-    token: str | None = Query(default=None),
-) -> None:
-    """Audiobook generation progress.
-
-    Events: chapter_generation_started/progress/complete/failed,
-    mastering_progress/complete, validation_complete, cost_update.
-    """
-    await _ws_handler(websocket, WSChannel.AUDIOBOOK, project_id, token)
+# /api/v1/ws/audiobook/{project_id} is served by app.modules.audiobook.websocket,
+# which relays the Redis channel the audiobook tasks publish to. A generic
+# handler here used to shadow it (mounted first, same path) and relayed nothing.

@@ -8,8 +8,7 @@ is marked ``GUESSED:``; verify each against the sandbox
 production. The tests in ``tests/p11_proof_orders/`` use
 *contract fixtures, not recordings* (``tests/p11_proof_orders/fixtures/lulu``).
 
-Configuration (environment; see PARALLEL_BUILD_ESCALATION.md -- these belong
-in ``app/config.py`` but that file is not this package's to edit):
+Configuration (``app/config.py`` settings, read from the environment):
 
 * ``LULU_CLIENT_KEY`` / ``LULU_CLIENT_SECRET`` -- API client credentials.
 * ``LULU_API_BASE_URL`` -- defaults to the **sandbox**; production is
@@ -20,7 +19,6 @@ in ``app/config.py`` but that file is not this package's to edit):
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from decimal import Decimal, InvalidOperation
@@ -144,13 +142,19 @@ class LuluVendor:
 
     @classmethod
     def from_env(cls) -> LuluVendor:
-        key = os.environ.get("LULU_CLIENT_KEY", "").strip()
-        secret = os.environ.get("LULU_CLIENT_SECRET", "").strip()
+        # A fresh Settings() rather than the cached get_settings(): the adapter
+        # is built once per order, and credentials set after start-up (or by a
+        # test) must be seen.
+        from app.config import Settings
+
+        settings = Settings()
+        key = settings.LULU_CLIENT_KEY.strip()
+        secret = settings.LULU_CLIENT_SECRET.strip()
         if not key or not secret:
             raise VendorNotConfiguredError(
                 "Proof ordering is unavailable: PROOF_VENDOR=lulu but LULU_CLIENT_KEY / LULU_CLIENT_SECRET are not set."
             )
-        base = os.environ.get("LULU_API_BASE_URL", "").strip() or SANDBOX_BASE_URL
+        base = settings.LULU_API_BASE_URL.strip() or SANDBOX_BASE_URL
         if not base.startswith("https://"):
             raise VendorNotConfiguredError("Proof ordering is unavailable: LULU_API_BASE_URL must be an https URL.")
         return cls(client_key=key, client_secret=secret, base_url=base)

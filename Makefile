@@ -161,17 +161,28 @@ rollback-prod: ## Rollback production to previous version
 # ---------------------------------------------------------------------------
 # Terraform
 # ---------------------------------------------------------------------------
-tf-init: ## Initialize Terraform
-	cd infra/terraform && terraform init
+# Every target names its environment, and each one re-points the S3 state
+# backend at that environment first (-reconfigure), so a plan/apply can never
+# run staging variables against production state or the other way round.
+# The backend block in main.tf is empty; its settings live in
+# backends/<env>.s3.tfbackend (see infra/terraform/environments/README.md).
+TF_DIR := infra/terraform
+TF_INIT = cd $(TF_DIR) && terraform init -reconfigure -backend-config=backends/$(ENV).s3.tfbackend
 
-tf-plan: ## Plan Terraform changes (usage: make tf-plan ENV=staging)
-	cd infra/terraform && terraform plan -var-file="environments/$(ENV).tfvars"
+tf-check-env:
+	@case "$(ENV)" in staging|production) ;; *) echo "Set ENV=staging or ENV=production" >&2; exit 1 ;; esac
 
-tf-apply: ## Apply Terraform changes (usage: make tf-apply ENV=staging)
-	cd infra/terraform && terraform apply -var-file="environments/$(ENV).tfvars"
+tf-init: tf-check-env ## Initialize Terraform for one environment (usage: make tf-init ENV=staging)
+	$(TF_INIT)
 
-tf-destroy: ## Destroy Terraform resources (usage: make tf-destroy ENV=staging)
-	cd infra/terraform && terraform destroy -var-file="environments/$(ENV).tfvars"
+tf-plan: tf-check-env ## Plan Terraform changes (usage: make tf-plan ENV=staging)
+	$(TF_INIT) && terraform plan -var-file="environments/$(ENV).tfvars"
+
+tf-apply: tf-check-env ## Apply Terraform changes (usage: make tf-apply ENV=staging)
+	$(TF_INIT) && terraform apply -var-file="environments/$(ENV).tfvars"
+
+tf-destroy: tf-check-env ## Destroy Terraform resources (usage: make tf-destroy ENV=staging)
+	$(TF_INIT) && terraform destroy -var-file="environments/$(ENV).tfvars"
 
 # ---------------------------------------------------------------------------
 # Cleanup

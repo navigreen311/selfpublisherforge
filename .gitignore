@@ -46,3 +46,6 @@ frontend/playwright-report/
 # Local dev databases and generated output
 *.db
 backend/generated_reports/
+
+# Claude Code agent worktrees (local only)
+.claude/worktrees/

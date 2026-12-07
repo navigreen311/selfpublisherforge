@@ -166,9 +166,17 @@ class Settings(BaseSettings):
     PUBLIC_WIDGET_RATE_LIMIT: str = "60/60"
     # Notifications (P-08): timezone for quiet hours when a user has none.
     QUIET_HOURS_DEFAULT_TZ: str = "UTC"
-    # Proof orders (P-11): which print vendor adapter to use ("mock" needs
-    # no credentials and is the only safe default).
+    # Proof orders (P-11): which print vendor adapter to use. The only real
+    # one is "lulu". "mock" (the default) means proof ordering is OFF: there is
+    # no mock vendor, and ordering answers 503 PROOF_VENDOR_NOT_CONFIGURED
+    # rather than report orders nobody prints.
     PROOF_VENDOR: str = "mock"
+    # Lulu Print API (used when PROOF_VENDOR=lulu). Empty key/secret = not
+    # configured. The base URL defaults to Lulu's SANDBOX; production is
+    # https://api.lulu.com, and only after a real sandbox order has passed.
+    LULU_CLIENT_KEY: str = ""
+    LULU_CLIENT_SECRET: str = ""
+    LULU_API_BASE_URL: str = "https://api.sandbox.lulu.com"
     # Privacy (P-12): how long a data-export download link stays valid.
     PRIVACY_EXPORT_TTL_HOURS: int = 48
     # Illustrations (P-13): image generation provider ("openai" or "none").

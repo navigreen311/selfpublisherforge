@@ -440,6 +440,13 @@ class TaskExecutor:
                 await self.db.flush()
                 return task
 
+            # Commit before the LLM call. The RUNNING write above holds the
+            # task's row lock until this transaction ends; held across a call
+            # that can take a minute, it blocks the emergency stop's UPDATE of
+            # this row (and hides RUNNING from everyone else), so the stop
+            # could neither land nor be seen by the checkpoint after the call.
+            await self.db.commit()
+
             # 4. Call LLM
             llm_result = await _call_llm(
                 model_id=agent.model_id,

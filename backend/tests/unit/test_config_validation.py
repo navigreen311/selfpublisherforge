@@ -67,11 +67,12 @@ def _build_settings(monkeypatch, extra_env: dict[str, str] | None = None) -> Set
         for key, value in extra_env.items():
             monkeypatch.setenv(key, value)
 
-    # Clear lru_cache so Settings() reads fresh env
-    from app.config import get_settings
-
-    get_settings.cache_clear()
-
+    # Settings() reads the environment itself; the cached get_settings() is
+    # deliberately left alone. Clearing it here (as this used to) made the
+    # next caller build a new Settings from this test's patched environment,
+    # while modules holding the old object (generator.settings) kept it:
+    # tests that patch one and read the other then failed depending on
+    # which xdist worker ran first.
     return Settings(_env_file=None)
 
 
