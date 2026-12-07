@@ -1,4 +1,4 @@
-"""Frontend/backend API contract check (P-00: REPORT-ONLY; P-24 enforces).
+"""Frontend/backend API contract check (P-00 report-only; enforced in CI since P-24).
 
 Lists every ``/api/v1`` call the frontend makes (method + path) that matches
 no operation in the backend's OpenAPI document. Such a call is a guaranteed
@@ -7,7 +7,7 @@ no operation in the backend's OpenAPI document. Such a call is a guaranteed
 Usage (from the repository root)::
 
     python .github/scripts/contract_check.py            # report, exit 0
-    python .github/scripts/contract_check.py --enforce  # exit 1 on mismatches
+    python .github/scripts/contract_check.py --enforce  # exit 1 on a call not in KNOWN_DEAD
 
 Frontend calls are found statically: ``api.get("/api/v1/...")`` style calls on
 the shared axios instance (any ``.get/.post/.put/.patch/.delete`` whose first
@@ -42,6 +42,21 @@ CONST_RE = re.compile(r"\bconst\s+([A-Za-z_]\w*)\s*=\s*([`\"'])(/api/v1[^`\"'$]*
 CONST_CALL_RE = re.compile(r"\.(get|post|put|patch|delete)\s*(?:<[^()]*?>)?\s*\(\s*`\$\{([A-Za-z_]\w*)\}([^`]*)`", re.S)
 CONST_FETCH_RE = re.compile(r"fetch\s*\(\s*`\$\{([A-Za-z_]\w*)\}([^`]*)`")
 SKIP_PARTS = ("__tests__", "__mocks__", ".test.", ".spec.", "/e2e/", "test-utils")
+
+
+# Calls already known to have no backend operation, each with who owns the
+# fix. --enforce fails on any call NOT listed here, and on a listed entry that
+# has started to match (so the list only shrinks). Added 2026-12-07 (P-24A),
+# when the check learned to resolve `${CONST}/...` paths and found these four
+# in specialty frontend code (also listed by P-24B in PR #62): features the
+# frontend offers and the backend never had. Fix = remove the UI or build the
+# route; then delete the entry.
+KNOWN_DEAD: dict[tuple[str, str], str] = {
+    ("GET", "/api/v1/specialty/childrens-books/{x}/validate-translation"): "specialty frontend (BilingualEditor)",
+    ("POST", "/api/v1/specialty/childrens-books/{x}/sync-translations"): "specialty frontend (BilingualEditor)",
+    ("POST", "/api/v1/specialty/childrens-books/{x}/fix-rhymes"): "specialty frontend (TextAnalysisPanel)",
+    ("POST", "/api/v1/specialty/shared/review-feedback/analyze"): "specialty frontend (useAnalyzeFeedback)",
+}
 
 
 def backend_operations() -> set[tuple[str, str]]:
@@ -130,7 +145,19 @@ def main() -> int:
         more = f" (+{len(files) - 2} more)" if len(files) > 2 else ""
         print(f"  {method:6} {path}    <- {', '.join(files[:2])}{more}")
 
-    if args.enforce and missing:
+    known = {key for key in missing if key in KNOWN_DEAD}
+    new = sorted(set(missing) - known)
+    stale = sorted(set(KNOWN_DEAD) - set(missing))
+    if known:
+        print(f"known (KNOWN_DEAD, listed with an owner): {len(known)}")
+    if stale:
+        print("KNOWN_DEAD entries that now match a backend operation (remove them):")
+        for method, path in stale:
+            print(f"  {method:6} {path}")
+    if new:
+        print(f"NEW frontend calls with no backend operation: {len(new)}")
+
+    if args.enforce and (new or stale):
         return 1
     return 0
 

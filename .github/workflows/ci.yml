@@ -168,13 +168,17 @@ jobs:
           path: backend/coverage.xml
 
   # ---------------------------------------------------------------------------
-  # API contract check (REPORT-ONLY until P-24 switches on --enforce)
+  # API contract check (ENFORCING since 2026-12-07, P-24A)
   # ---------------------------------------------------------------------------
   # Lists frontend /api/v1 calls (method + path) that match no backend
   # operation in app.openapi(). Each one is a request that 404s/405s in
-  # production. Report-only: it prints the list and never fails the build.
+  # production. Report-only from P-00 until P-24B (PR #62) cleared the
+  # frontend's dead calls; now --enforce fails the build on any such call
+  # not in the script's KNOWN_DEAD list (four specialty calls, each with an
+  # owner), and on a KNOWN_DEAD entry that has started to match, so the list
+  # can only shrink.
   contract-check:
-    name: API Contract Check (report-only)
+    name: API Contract Check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -190,11 +194,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Report frontend calls with no backend operation
+      - name: Fail on frontend calls with no backend operation
         env:
           ENVIRONMENT: test
           SECRET_KEY: test-secret-key-for-ci-only
-        run: python .github/scripts/contract_check.py
+        run: python .github/scripts/contract_check.py --enforce
 
   # ---------------------------------------------------------------------------
   # Backend: Security Scan
