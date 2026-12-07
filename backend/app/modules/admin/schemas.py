@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from app.schemas.common import PlanTier
 
@@ -25,7 +25,21 @@ class FeatureFlagUpdateRequest(BaseModel):
     """Request to update a feature flag."""
 
     enabled: bool
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class FeatureFlagCreateRequest(BaseModel):
+    """Request to create a feature flag."""
+
+    key: str = Field(min_length=1, max_length=100)
+    enabled: bool = False
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class FeatureFlagOverrideRequest(BaseModel):
+    """Request to set one organization's override of a flag."""
+
+    enabled: bool
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +71,16 @@ class FeatureFlag(BaseModel):
     key: str
     enabled: bool
     description: str | None = None
+    # org id (str) -> override value
+    overrides: dict[str, bool] = Field(default_factory=dict)
+    # False for a flag the code knows (with a default) that no admin has written yet
+    persisted: bool = True
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def flag_key(self) -> str:
+        """Alias of ``key`` (the name the admin tests and older clients use)."""
+        return self.key
 
 
 class FeatureFlagsResponse(BaseModel):
@@ -89,15 +113,18 @@ class PlatformStatsResponse(BaseModel):
 
 
 class ActivityLogEntry(BaseModel):
-    """Individual activity log entry."""
+    """One platform audit log row (``platform_audit_log``)."""
 
     id: UUID
+    user_id: UUID | None = None
     user_name: str
     user_email: str
+    org_id: UUID | None = None
     action: str
     resource_type: str | None
-    resource_id: UUID | None
+    resource_id: str | None
     details: dict | None
+    ip_address: str | None = None
     created_at: datetime
 
 
@@ -111,11 +138,14 @@ class ActivityLogResponse(BaseModel):
 class ActivityLogFilters(BaseModel):
     """Filters for activity log queries."""
 
-    action: str | None = None
-    resource_type: str | None = None
+    action: str | None = Field(default=None, max_length=100)
+    resource_type: str | None = Field(default=None, max_length=100)
+    org_id: UUID | None = None
+    actor_user_id: UUID | None = None
     from_date: datetime | None = None
     to_date: datetime | None = None
-    limit: int = 50
+    limit: int = Field(default=50, ge=1, le=500)
+    offset: int = Field(default=0, ge=0)
 
 
 # ---------------------------------------------------------------------------
@@ -143,9 +173,11 @@ class AdminUserDetail(BaseModel):
 class InviteUserRequest(BaseModel):
     """Request to invite a new user."""
 
-    email: str
-    role: str = "author"
-    message: str | None = None
+    email: str = Field(min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+$")
+    role: str = "writer"
+    message: str | None = Field(default=None, max_length=2000)
+    # Organization to invite into; defaults to the platform admin's own org.
+    org_id: UUID | None = None
 
 
 class UpdateUserRequest(BaseModel):
@@ -168,9 +200,11 @@ class AdminOrgDetail(BaseModel):
     name: str
     slug: str
     plan_tier: str
+    subscription_status: str | None = None
     owner_name: str
     member_count: int
     books_count: int
+    projects_count: int = 0
     storage_used_bytes: int
     storage_limit_bytes: int
     feature_toggles: dict
@@ -192,8 +226,15 @@ class UpdateOrgRequest(BaseModel):
 class BillingOverview(BaseModel):
     """Billing overview for an organization."""
 
+    org_id: UUID | None = None
+    plan_tier: str = "free"
     plan_name: str
     plan_price: float
+    subscription_status: str | None = None
+    stripe_subscription_id: str | None = None
+    has_stripe_customer: bool = False
+    cancel_at_period_end: bool = False
+    current_period_start: datetime | None = None
     next_billing: datetime | None
     usage: dict
     invoices: list[dict]

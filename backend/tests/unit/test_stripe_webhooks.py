@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.modules.billing.webhook_handlers import (
-    get_payment_attempt_count,
     handle_invoice_paid,
     handle_payment_failure,
     handle_subscription_canceled,
@@ -22,7 +21,6 @@ from app.modules.billing.webhook_handlers import (
     handle_subscription_upgrade,
     handle_trial_will_end,
     is_event_processed,
-    mark_event_processed,
 )
 from app.schemas.common import PlanTier
 
@@ -79,6 +77,7 @@ def _mock_db_execute_result(rows: list[dict] | None = None) -> AsyncMock:
         mock_result.scalar_one.return_value = len(rows) - 1 if len(rows) > 1 else 0
 
     mock_db.execute = AsyncMock(return_value=mock_result)
+    mock_db.add = MagicMock()  # Session.add is synchronous
     mock_db.flush = AsyncMock()
     return mock_db
 
@@ -450,10 +449,17 @@ class TestInvoicePaid:
 
         invoice = _make_invoice_dict()
 
+        mock_db.add = MagicMock()
+
         await handle_invoice_paid(mock_db, org_id, invoice)
 
-        # Verify database operations were called (org update + billing event)
-        assert mock_db.execute.call_count >= 2  # At least org update + billing event
+        # Org update ran, and the billing event was recorded. Without a Stripe
+        # event id (a direct call) the event is a new ORM row (db.add) rather
+        # than an UPDATE of the event's claim row, so it is not an execute().
+        mock_db.execute.assert_called()
+        logged = mock_db.add.call_args.args[0]
+        assert logged.event_type == "invoice_paid"
+        assert logged.event_data["invoice_id"] == "inv_test"
 
 
 # ===========================================================================
@@ -486,29 +492,10 @@ class TestIdempotency:
 
         assert result is True
 
-    @pytest.mark.asyncio
-    async def test_mark_event_processed_creates_record(self):
-        """mark_event_processed should insert a record."""
-        mock_db = _mock_db_execute_result([])
-
-        await mark_event_processed(mock_db, "evt_new_456", "invoice.paid")
-
-        # Verify INSERT was called
-        mock_db.execute.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_get_payment_attempt_count_returns_correct_count(self):
-        """get_payment_attempt_count should count existing failures."""
-        org_id = uuid.uuid4()
-        mock_db = _mock_db_execute_result([{"count": 2}])
-
-        # Mock the scalar_one return specifically for this query
-        mock_db.execute.return_value.scalar_one.return_value = 2
-
-        count = await get_payment_attempt_count(mock_db, org_id, "inv_123")
-
-        # Should return count + 1 (current attempt)
-        assert count == 3
+    # P-19: mark_event_processed (the "act" half of check-then-act) is gone;
+    # the atomic claim_event replaces it and is tested against a real
+    # database in tests/unit/test_p19_stripe_webhooks.py, as is
+    # get_payment_attempt_count (which now counts with db.scalar).
 
 
 # ===========================================================================

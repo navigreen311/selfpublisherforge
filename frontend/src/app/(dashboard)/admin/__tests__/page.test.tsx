@@ -21,6 +21,12 @@ jest.mock("@/modules/admin/components/AuditLog", () => ({
   AuditLog: () => <div data-testid="audit-log">Audit log</div>,
 }));
 
+// P-19: the overview page now also renders the feature-flag panel (tested in
+// modules/admin/components/__tests__/FeatureFlagsPanel.test.tsx).
+jest.mock("@/modules/admin/components/FeatureFlagsPanel", () => ({
+  FeatureFlagsPanel: () => <div data-testid="feature-flags">Feature flags</div>,
+}));
+
 import { useDetailedPlatformStats } from "@/modules/admin/hooks";
 
 function createQueryClient() {

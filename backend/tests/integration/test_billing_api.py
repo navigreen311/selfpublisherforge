@@ -61,6 +61,19 @@ def _make_mock_db():
     mock_result.scalar_one_or_none.return_value = None
     mock_result.scalar.return_value = None
     mock_db.execute = AsyncMock(return_value=mock_result)
+
+    # Usage counts (P-19): COUNTs over projects / agent_tasks, answered here
+    # from the fake org's numbers (the org row has no such columns).
+    async def _scalar(query, params=None):
+        sql = str(query)
+        if "FROM projects" in sql:
+            return TEST_ORG_ROW["projects_count"]
+        if "FROM agent_tasks" in sql:
+            return TEST_ORG_ROW["ai_generations_today"]
+        return 0
+
+    mock_db.scalar = AsyncMock(side_effect=_scalar)
+    mock_db.add = MagicMock()
     mock_db.flush = AsyncMock()
     mock_db.commit = AsyncMock()
     mock_db.rollback = AsyncMock()
@@ -319,8 +332,11 @@ class TestInvoicesEndpoint:
 class TestWebhookEndpoint:
     """Tests for POST /api/v1/billing/webhook."""
 
+    # The atomic claim is an INSERT ... ON CONFLICT the stand-in db cannot run;
+    # it is exercised against a real database in test_p19_stripe_webhooks.py.
+    @patch("app.modules.billing.webhook_handlers.claim_event", new_callable=AsyncMock, return_value=True)
     @patch("app.modules.billing.service.stripe")
-    def test_webhook_processes_event(self, mock_stripe, client):
+    def test_webhook_processes_event(self, mock_stripe, _mock_claim, client):
         mock_stripe.Webhook.construct_event.return_value = {
             # Real Stripe events carry a top-level evt_ id, and the handler
             # dedupes on it — billing_events has a unique constraint. The mock

@@ -1,38 +1,65 @@
-"""FastAPI router for admin endpoints (/api/v1/admin/...)."""
+"""FastAPI router for admin endpoints (/api/v1/admin/...).
+
+Every endpoint here is platform-wide: it lists users across all tenants,
+manages global feature flags, enumerates every organization and reads the
+platform audit log. The guard is therefore ``require_platform_admin`` on the
+router (the ``users.is_platform_admin`` bit, read from the database on every
+request), so an endpoint added later cannot quietly omit it. An organization
+owner or admin who is not a platform administrator gets 403 on all of it —
+an org role is the wrong question for a cross-org view.
+
+Admin actions that change something are written to the platform audit log
+(``record_audit``, action ``admin.<verb>``) in the same transaction.
+"""
+
+from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import require_platform_admin, require_role
-from app.core.tier_guard import require_module
+from app.core.audit import record_audit
+from app.core.dependencies import require_platform_admin
 from app.database import get_db
 from app.modules.admin import schemas, service
 from app.schemas.common import MessageResponse
 
-# Every endpoint in this router is platform-wide: `list_users` selects across
-# all tenants, the feature flags carry no org_id, and `get_organizations`
-# enumerates every organization. The guard therefore belongs on the router, so
-# an endpoint added later cannot quietly omit it.
-#
-# `require_admin` below is a *tier* check despite its name — require_module
-# asks whether the org's plan includes the admin module. It is not a role or a
-# permission check, and on its own it let any Enterprise org's owner read
-# every tenant's users.
 router = APIRouter(dependencies=[Depends(require_platform_admin)])
 
+# The principal of the platform admin making the request (FastAPI caches the
+# dependency, so this is the same call the router-level guard made).
+PlatformAdmin = Depends(require_platform_admin)
 
-# Admin access requires all three:
-# 1. Platform administrator (router-level, above)
-# 2. Enterprise tier (module-level)
-# 3. Admin or owner role (endpoint-level)
-require_admin = require_module("admin")
+
+async def _audit(
+    db: AsyncSession,
+    request: Request,
+    actor: dict[str, Any],
+    action: str,
+    *,
+    org_id: UUID | None = None,
+    target_type: str | None = None,
+    target_id: UUID | str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    await record_audit(
+        db,
+        actor_user_id=actor["user_id"],
+        org_id=org_id,
+        action=action,
+        target_type=target_type,
+        target_id=target_id,
+        metadata={"platform_admin": True, **(metadata or {})},
+        ip=request.client.host if request.client else None,
+    )
+    await db.commit()
 
 
 # ---------------------------------------------------------------------------
-# GET /users
+# Users
 # ---------------------------------------------------------------------------
 @router.get(
     "/users",
@@ -45,153 +72,13 @@ async def list_users(
     offset: int = 0,
     search: str | None = None,
     tier: str | None = None,
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
+    current_user: dict = PlatformAdmin,
     db: AsyncSession = Depends(get_db),
 ):
-    """List all users (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    request = schemas.UserListRequest(
-        limit=limit,
-        offset=offset,
-        search=search,
-        tier=tier,
-    )
+    request = schemas.UserListRequest(limit=limit, offset=offset, search=search, tier=tier)
     return await service.list_users(db, request)
 
 
-# ---------------------------------------------------------------------------
-# GET /feature-flags
-# ---------------------------------------------------------------------------
-@router.get(
-    "/feature-flags",
-    response_model=schemas.FeatureFlagsResponse,
-    summary="Get feature flags",
-    description="Retrieve all platform feature flags.",
-)
-async def get_feature_flags(
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Get all feature flags (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    return await service.get_feature_flags(db)
-
-
-# ---------------------------------------------------------------------------
-# PUT /feature-flags/{flag_key}
-# ---------------------------------------------------------------------------
-@router.put(
-    "/feature-flags/{flag_key}",
-    response_model=schemas.FeatureFlag,
-    summary="Update feature flag",
-    description="Enable or disable a feature flag.",
-)
-async def update_feature_flag(
-    flag_key: str,
-    body: schemas.FeatureFlagUpdateRequest,
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Update a feature flag (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    return await service.update_feature_flag(
-        db,
-        flag_key=flag_key,
-        enabled=body.enabled,
-        description=body.description,
-    )
-
-
-# ---------------------------------------------------------------------------
-# DELETE /users/{user_id}
-# ---------------------------------------------------------------------------
-@router.delete(
-    "/users/{user_id}",
-    response_model=MessageResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Deactivate user",
-    description="Deactivate a user account.",
-)
-async def deactivate_user(
-    user_id: UUID,
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Deactivate a user account (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    result = await service.deactivate_user(db, user_id)
-    return MessageResponse(message=result["message"])
-
-
-# ---------------------------------------------------------------------------
-# GET /stats
-# ---------------------------------------------------------------------------
-@router.get(
-    "/stats",
-    response_model=schemas.PlatformStatsResponse,
-    summary="Get platform statistics",
-    description="Get platform-wide statistics including users, organizations, and books.",
-)
-async def get_platform_stats(
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Get platform statistics (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    return await service.get_platform_stats(db)
-
-
-# ---------------------------------------------------------------------------
-# GET /activity
-# ---------------------------------------------------------------------------
-@router.get(
-    "/activity",
-    response_model=schemas.ActivityLogResponse,
-    summary="Get activity log",
-    description="Get activity log with optional filtering.",
-)
-async def get_activity_log(
-    action: str | None = Query(None, description="Filter by action type"),
-    resource_type: str | None = Query(None, description="Filter by resource type"),
-    from_date: datetime | None = Query(None, description="Filter from date"),
-    to_date: datetime | None = Query(None, description="Filter to date"),
-    limit: int = Query(50, ge=1, le=500, description="Number of entries to return"),
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Get activity log (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    filters = schemas.ActivityLogFilters(
-        action=action,
-        resource_type=resource_type,
-        from_date=from_date,
-        to_date=to_date,
-        limit=limit,
-    )
-    return await service.get_activity_log(db, filters)
-
-
-# ---------------------------------------------------------------------------
-# GET /users/{user_id}
-# ---------------------------------------------------------------------------
 @router.get(
     "/users/{user_id}",
     response_model=schemas.AdminUserDetail,
@@ -200,44 +87,40 @@ async def get_activity_log(
 )
 async def get_user_detail(
     user_id: UUID,
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
+    current_user: dict = PlatformAdmin,
     db: AsyncSession = Depends(get_db),
 ):
-    """Get user detail (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
     return await service.get_user_detail(db, user_id)
 
 
-# ---------------------------------------------------------------------------
-# POST /users/invite
-# ---------------------------------------------------------------------------
 @router.post(
     "/users/invite",
     response_model=MessageResponse,
     status_code=status.HTTP_200_OK,
     summary="Invite user",
-    description="Invite a new user to the platform.",
+    description="Invite someone to an organization (the admin's own unless org_id is given).",
 )
 async def invite_user(
     body: schemas.InviteUserRequest,
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
+    request: Request,
+    current_user: dict = PlatformAdmin,
     db: AsyncSession = Depends(get_db),
 ):
-    """Invite a user (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    result = await service.invite_user(db, current_user.organization_id, body)
+    org_id = body.org_id or current_user["org_id"]
+    result = await service.invite_user(db, org_id, body, current_user)
+    await _audit(
+        db,
+        request,
+        current_user,
+        "admin.user_invited",
+        org_id=org_id,
+        target_type="invitation",
+        target_id=result.get("invitation_id"),
+        metadata={"role": body.role},
+    )
     return MessageResponse(message=result["message"])
 
 
-# ---------------------------------------------------------------------------
-# PATCH /users/{user_id}
-# ---------------------------------------------------------------------------
 @router.patch(
     "/users/{user_id}",
     response_model=MessageResponse,
@@ -247,45 +130,63 @@ async def invite_user(
 async def update_user(
     user_id: UUID,
     body: schemas.UpdateUserRequest,
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
+    request: Request,
+    current_user: dict = PlatformAdmin,
     db: AsyncSession = Depends(get_db),
 ):
-    """Update user (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
     result = await service.update_user(db, user_id, body)
+    await _audit(
+        db,
+        request,
+        current_user,
+        "admin.user_updated",
+        target_type="user",
+        target_id=user_id,
+        metadata={"role": body.role, "status": body.status},
+    )
     return MessageResponse(message=result["message"])
 
 
-# ---------------------------------------------------------------------------
-# POST /users/{user_id}/reset-password
-# ---------------------------------------------------------------------------
 @router.post(
     "/users/{user_id}/reset-password",
     response_model=MessageResponse,
     status_code=status.HTTP_200_OK,
     summary="Reset user password",
-    description="Send password reset email to user.",
+    description="Send the user a password reset email (same flow as forgot-password).",
 )
 async def reset_user_password(
     user_id: UUID,
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
+    request: Request,
+    current_user: dict = PlatformAdmin,
     db: AsyncSession = Depends(get_db),
 ):
-    """Reset user password (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
     result = await service.reset_user_password(db, user_id)
+    await _audit(db, request, current_user, "admin.password_reset_sent", target_type="user", target_id=user_id)
     return MessageResponse(message=result["message"])
 
 
-# ---------------------------------------------------------------------------
-# POST /users/{user_id}/deactivate
-# ---------------------------------------------------------------------------
+async def _deactivate(db: AsyncSession, request: Request, current_user: dict, user_id: UUID) -> MessageResponse:
+    result = await service.deactivate_user(db, user_id)
+    await _audit(db, request, current_user, "admin.user_deactivated", target_type="user", target_id=user_id)
+    return MessageResponse(message=result["message"])
+
+
+@router.delete(
+    "/users/{user_id}",
+    response_model=MessageResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Deactivate user",
+    description="Deactivate a user account.",
+)
+async def deactivate_user(
+    user_id: UUID,
+    request: Request,
+    current_user: dict = PlatformAdmin,
+    db: AsyncSession = Depends(get_db),
+):
+    return await _deactivate(db, request, current_user, user_id)
+
+
 @router.post(
     "/users/{user_id}/deactivate",
     response_model=MessageResponse,
@@ -295,20 +196,203 @@ async def reset_user_password(
 )
 async def deactivate_user_post(
     user_id: UUID,
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
+    request: Request,
+    current_user: dict = PlatformAdmin,
     db: AsyncSession = Depends(get_db),
 ):
-    """Deactivate a user account (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    result = await service.deactivate_user(db, user_id)
-    return MessageResponse(message=result["message"])
+    return await _deactivate(db, request, current_user, user_id)
 
 
 # ---------------------------------------------------------------------------
-# GET /organizations
+# Feature flags
+# ---------------------------------------------------------------------------
+@router.get(
+    "/feature-flags",
+    response_model=schemas.FeatureFlagsResponse,
+    summary="Get feature flags",
+    description="All platform feature flags with their per-organization overrides.",
+)
+async def get_feature_flags(current_user: dict = PlatformAdmin, db: AsyncSession = Depends(get_db)):
+    return await service.get_feature_flags(db)
+
+
+@router.post(
+    "/feature-flags",
+    response_model=schemas.FeatureFlag,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create feature flag",
+    description="Create a feature flag (409 if the key exists).",
+)
+async def create_feature_flag(
+    body: schemas.FeatureFlagCreateRequest,
+    request: Request,
+    current_user: dict = PlatformAdmin,
+    db: AsyncSession = Depends(get_db),
+):
+    flag = await service.create_feature_flag(
+        db, flag_key=body.key, enabled=body.enabled, description=body.description, actor_id=current_user["user_id"]
+    )
+    await _audit(
+        db,
+        request,
+        current_user,
+        "admin.feature_flag_created",
+        target_type="feature_flag",
+        target_id=body.key,
+        metadata={"enabled": body.enabled},
+    )
+    return flag
+
+
+@router.put(
+    "/feature-flags/{flag_key}",
+    response_model=schemas.FeatureFlag,
+    summary="Update feature flag",
+    description="Enable or disable a feature flag globally (404 for an unknown key).",
+)
+async def update_feature_flag(
+    flag_key: str,
+    body: schemas.FeatureFlagUpdateRequest,
+    request: Request,
+    current_user: dict = PlatformAdmin,
+    db: AsyncSession = Depends(get_db),
+):
+    flag = await service.update_feature_flag(
+        db, flag_key=flag_key, enabled=body.enabled, description=body.description, actor_id=current_user["user_id"]
+    )
+    await _audit(
+        db,
+        request,
+        current_user,
+        "admin.feature_flag_updated",
+        target_type="feature_flag",
+        target_id=flag_key,
+        metadata={"enabled": body.enabled},
+    )
+    return flag
+
+
+@router.delete(
+    "/feature-flags/{flag_key}",
+    response_model=MessageResponse,
+    summary="Delete feature flag",
+    description="Delete a feature flag and its per-organization overrides.",
+)
+async def delete_feature_flag(
+    flag_key: str,
+    request: Request,
+    current_user: dict = PlatformAdmin,
+    db: AsyncSession = Depends(get_db),
+):
+    await service.delete_feature_flag(db, flag_key)
+    await _audit(
+        db, request, current_user, "admin.feature_flag_deleted", target_type="feature_flag", target_id=flag_key
+    )
+    return MessageResponse(message=f"Feature flag {flag_key} deleted")
+
+
+@router.put(
+    "/feature-flags/{flag_key}/orgs/{org_id}",
+    response_model=schemas.FeatureFlag,
+    summary="Set organization override",
+    description="Turn a feature flag on or off for one organization.",
+)
+async def set_feature_flag_override(
+    flag_key: str,
+    org_id: UUID,
+    body: schemas.FeatureFlagOverrideRequest,
+    request: Request,
+    current_user: dict = PlatformAdmin,
+    db: AsyncSession = Depends(get_db),
+):
+    flag = await service.set_feature_flag_override(
+        db, flag_key, org_id, enabled=body.enabled, actor_id=current_user["user_id"]
+    )
+    await _audit(
+        db,
+        request,
+        current_user,
+        "admin.feature_flag_override_set",
+        org_id=org_id,
+        target_type="feature_flag",
+        target_id=flag_key,
+        metadata={"enabled": body.enabled},
+    )
+    return flag
+
+
+@router.delete(
+    "/feature-flags/{flag_key}/orgs/{org_id}",
+    response_model=schemas.FeatureFlag,
+    summary="Clear organization override",
+    description="Remove an organization's override; it falls back to the global value.",
+)
+async def clear_feature_flag_override(
+    flag_key: str,
+    org_id: UUID,
+    request: Request,
+    current_user: dict = PlatformAdmin,
+    db: AsyncSession = Depends(get_db),
+):
+    flag = await service.clear_feature_flag_override(db, flag_key, org_id)
+    await _audit(
+        db,
+        request,
+        current_user,
+        "admin.feature_flag_override_cleared",
+        org_id=org_id,
+        target_type="feature_flag",
+        target_id=flag_key,
+    )
+    return flag
+
+
+# ---------------------------------------------------------------------------
+# Stats and activity
+# ---------------------------------------------------------------------------
+@router.get(
+    "/stats",
+    response_model=schemas.PlatformStatsResponse,
+    summary="Get platform statistics",
+    description="Get platform-wide statistics including users, organizations, and books.",
+)
+async def get_platform_stats(current_user: dict = PlatformAdmin, db: AsyncSession = Depends(get_db)):
+    return await service.get_platform_stats(db)
+
+
+@router.get(
+    "/activity",
+    response_model=schemas.ActivityLogResponse,
+    summary="Get activity log",
+    description="Read the platform audit log, newest first, with optional filters.",
+)
+async def get_activity_log(
+    action: str | None = Query(None, max_length=100, description="Exact action, or a prefix ending in '.' or '*'"),
+    resource_type: str | None = Query(None, max_length=100, description="Filter by target type"),
+    org_id: UUID | None = Query(None, description="Filter by organization"),
+    actor_user_id: UUID | None = Query(None, description="Filter by acting user"),
+    from_date: datetime | None = Query(None, description="Filter from date (inclusive)"),
+    to_date: datetime | None = Query(None, description="Filter to date (inclusive)"),
+    limit: int = Query(50, ge=1, le=500, description="Number of entries to return"),
+    offset: int = Query(0, ge=0, description="Entries to skip"),
+    current_user: dict = PlatformAdmin,
+    db: AsyncSession = Depends(get_db),
+):
+    filters = schemas.ActivityLogFilters(
+        action=action,
+        resource_type=resource_type,
+        org_id=org_id,
+        actor_user_id=actor_user_id,
+        from_date=from_date,
+        to_date=to_date,
+        limit=limit,
+        offset=offset,
+    )
+    return await service.get_activity_log(db, filters)
+
+
+# ---------------------------------------------------------------------------
+# Organizations
 # ---------------------------------------------------------------------------
 @router.get(
     "/organizations",
@@ -316,121 +400,85 @@ async def deactivate_user_post(
     summary="List organizations",
     description="Get a list of all organizations with details.",
 )
-async def get_organizations(
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """List organizations (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
+async def get_organizations(current_user: dict = PlatformAdmin, db: AsyncSession = Depends(get_db)):
     return await service.get_organizations(db)
 
 
-# ---------------------------------------------------------------------------
-# GET /organizations/{org_id}
-# ---------------------------------------------------------------------------
 @router.get(
     "/organizations/{org_id}",
     response_model=schemas.AdminOrgDetail,
     summary="Get organization detail",
     description="Get detailed information about a specific organization.",
 )
-async def get_org_detail(
-    org_id: UUID,
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Get organization detail (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
+async def get_org_detail(org_id: UUID, current_user: dict = PlatformAdmin, db: AsyncSession = Depends(get_db)):
     return await service.get_org_detail(db, org_id)
 
 
-# ---------------------------------------------------------------------------
-# PATCH /organizations/{org_id}
-# ---------------------------------------------------------------------------
 @router.patch(
     "/organizations/{org_id}",
     response_model=MessageResponse,
     summary="Update organization",
-    description="Update organization settings.",
+    description="Rename an organization and/or set its feature-flag overrides.",
 )
 async def update_org(
     org_id: UUID,
     body: schemas.UpdateOrgRequest,
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
+    request: Request,
+    current_user: dict = PlatformAdmin,
     db: AsyncSession = Depends(get_db),
 ):
-    """Update organization (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    result = await service.update_org(db, org_id, body)
+    result = await service.update_org(db, org_id, body, actor_id=current_user["user_id"])
+    await _audit(
+        db,
+        request,
+        current_user,
+        "admin.organization_updated",
+        org_id=org_id,
+        target_type="organization",
+        target_id=org_id,
+        metadata={"name_changed": body.name is not None, "feature_toggles": body.feature_toggles or {}},
+    )
     return MessageResponse(message=result["message"])
 
 
 # ---------------------------------------------------------------------------
-# GET /billing
+# Billing (an organization's: the admin's own unless org_id is given)
 # ---------------------------------------------------------------------------
 @router.get(
     "/billing",
     response_model=schemas.BillingOverview,
     summary="Get billing overview",
-    description="Get billing overview for the current organization.",
+    description="Plan, Stripe subscription state and usage for an organization (default: your own).",
 )
 async def get_billing_overview(
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
+    org_id: UUID | None = Query(None, description="Organization (default: your own)"),
+    current_user: dict = PlatformAdmin,
     db: AsyncSession = Depends(get_db),
 ):
-    """Get billing overview (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    return await service.get_billing_overview(db, current_user.organization_id)
+    return await service.get_billing_overview(db, org_id or current_user["org_id"])
 
 
-# ---------------------------------------------------------------------------
-# GET /billing/usage
-# ---------------------------------------------------------------------------
 @router.get(
     "/billing/usage",
     summary="Get billing usage",
-    description="Get current billing usage for the organization.",
+    description="Usage against plan limits for an organization (default: your own).",
 )
 async def get_billing_usage(
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
+    org_id: UUID | None = Query(None, description="Organization (default: your own)"),
+    current_user: dict = PlatformAdmin,
     db: AsyncSession = Depends(get_db),
 ):
-    """Get billing usage (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    return await service.get_billing_usage(db, current_user.organization_id)
+    return await service.get_billing_usage(db, org_id or current_user["org_id"])
 
 
-# ---------------------------------------------------------------------------
-# GET /billing/invoices
-# ---------------------------------------------------------------------------
 @router.get(
     "/billing/invoices",
     summary="Get billing invoices",
-    description="Get invoice history for the organization.",
+    description="Invoices recorded for an organization (default: your own).",
 )
 async def get_billing_invoices(
-    current_user=Depends(require_role("admin", "owner")),
-    _tier_check=Depends(require_admin),
+    org_id: UUID | None = Query(None, description="Organization (default: your own)"),
+    current_user: dict = PlatformAdmin,
     db: AsyncSession = Depends(get_db),
 ):
-    """Get billing invoices (admin only).
-
-    Requires Enterprise tier and admin/owner role.
-    """
-    # Return empty list for now - would integrate with billing service
-    return {"invoices": []}
+    return {"invoices": await service.list_org_invoices(db, org_id or current_user["org_id"])}

@@ -2,23 +2,50 @@
 Dedicated Stripe webhook handlers for billing events.
 
 Handles subscription upgrades, downgrades, payment failures, cancellations,
-and trial events with proper idempotency, notifications, and logging.
+and trial events with notifications and an audit row per Stripe event.
+
+Idempotency (P-19)
+------------------
+Stripe delivers at least once, and retries concurrently. Two layers:
+
+1. ``claim_event`` — the dispatcher (``service.handle_webhook_event``) first
+   INSERTs the event id into ``billing_events`` with ``ON CONFLICT
+   (stripe_event_id) DO NOTHING RETURNING id``. Exactly one delivery gets the
+   row back and processes the event; on Postgres a racing delivery blocks on
+   the unique index until the winner commits, then gets nothing and answers
+   "duplicate". A failed handler rolls the claim back with the rest of the
+   transaction, so Stripe's retry processes it again.
+2. Every handler takes the Stripe ``event_id`` and records its outcome on that
+   event's row (``_log_billing_event``). Called again with the same event id
+   it finds its own outcome already there and returns without re-applying the
+   change or re-sending the notification.
+
+The handlers used to key their audit rows by the *subscription* or *invoice*
+id in the unique ``stripe_event_id`` column with ``ON CONFLICT DO NOTHING``,
+so the second event about the same subscription (an upgrade after a
+creation, a second payment failure on one invoice) was silently dropped — and
+the payment-failure counter could never pass 2.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.sql import assert_known_columns
 from app.models.organization import Organization as _OrgModel
+from app.models.user import User, UserRole
+from app.modules.billing.models import BillingEvent
 from app.modules.billing.plans import get_plan_limits
 from app.modules.notifications.models import NotificationType
+from app.modules.notifications.schemas import CreateNotification
 from app.modules.notifications.service import create_notification
 from app.schemas.common import PlanTier
 
@@ -36,6 +63,8 @@ async def handle_subscription_upgrade(
     subscription: dict[str, Any],
     old_tier: PlanTier,
     new_tier: PlanTier,
+    *,
+    event_id: str | None = None,
 ) -> None:
     """Handle subscription upgrade to a higher tier.
 
@@ -44,6 +73,10 @@ async def handle_subscription_upgrade(
     - Send upgrade confirmation notification
     - Log billing event
     """
+    if await _already_applied(db, event_id, "subscription_upgraded"):
+        logger.info("Stripe event %s already applied (subscription_upgraded); skipping", event_id)
+        return
+
     logger.info(
         "Processing subscription upgrade for org %s: %s -> %s",
         org_id,
@@ -84,7 +117,7 @@ async def handle_subscription_upgrade(
             "new_tier": new_tier.value,
             "subscription_id": subscription.get("id"),
         },
-        stripe_event_id=subscription.get("id"),  # Will be updated with actual event ID
+        stripe_event_id=event_id,
     )
 
     # Get org owner for notification
@@ -93,26 +126,22 @@ async def handle_subscription_upgrade(
         new_limits = get_plan_limits(new_tier)
         await create_notification(
             db,
-            payload=type(
-                "Payload",
-                (),
-                {
-                    "user_id": user_id,
-                    "org_id": org_id,
-                    "type": NotificationType.SUCCESS,
-                    "title": f"Upgraded to {new_tier.value.title()} Plan",
-                    "message": (
-                        f'Your subscription has been upgraded. You now have access to '
-                        f'{new_limits.max_projects or "unlimited"} projects and '
-                        f'{new_limits.ai_generations_per_day} AI generations per day.'
-                    ),
-                    "data": {
-                        "tier": new_tier.value,
-                        "max_projects": new_limits.max_projects,
-                        "ai_generations_per_day": new_limits.ai_generations_per_day,
-                    },
+            payload=CreateNotification(
+                user_id=user_id,
+                org_id=org_id,
+                type=NotificationType.SUCCESS,
+                title=f"Upgraded to {new_tier.value.title()} Plan",
+                message=(
+                    f'Your subscription has been upgraded. You now have access to '
+                    f'{new_limits.max_projects or "unlimited"} projects and '
+                    f'{new_limits.ai_generations_per_day} AI generations per day.'
+                ),
+                data={
+                    "tier": new_tier.value,
+                    "max_projects": new_limits.max_projects,
+                    "ai_generations_per_day": new_limits.ai_generations_per_day,
                 },
-            )(),
+            ),
             recipient_email=user_email,
         )
 
@@ -125,6 +154,8 @@ async def handle_subscription_downgrade(
     subscription: dict[str, Any],
     old_tier: PlanTier,
     new_tier: PlanTier,
+    *,
+    event_id: str | None = None,
 ) -> None:
     """Handle subscription downgrade to a lower tier.
 
@@ -133,6 +164,10 @@ async def handle_subscription_downgrade(
     - Send downgrade notification
     - Grace period handling (if cancel_at_period_end is true)
     """
+    if await _already_applied(db, event_id, "subscription_downgraded"):
+        logger.info("Stripe event %s already applied (subscription_downgraded); skipping", event_id)
+        return
+
     logger.info(
         "Processing subscription downgrade for org %s: %s -> %s",
         org_id,
@@ -172,7 +207,7 @@ async def handle_subscription_downgrade(
             "scheduled": cancel_at_period_end,
             "effective_date": current_period_end.isoformat() if current_period_end else None,
         },
-        stripe_event_id=subscription.get("id"),
+        stripe_event_id=event_id,
     )
 
     # Get org owner for notification
@@ -191,22 +226,18 @@ async def handle_subscription_downgrade(
 
         await create_notification(
             db,
-            payload=type(
-                "Payload",
-                (),
-                {
-                    "user_id": user_id,
-                    "org_id": org_id,
-                    "type": NotificationType.WARNING,
-                    "title": "Subscription Downgrade Scheduled",
-                    "message": message,
-                    "data": {
-                        "old_tier": old_tier.value,
-                        "new_tier": new_tier.value,
-                        "effective_date": current_period_end.isoformat() if current_period_end else None,
-                    },
+            payload=CreateNotification(
+                user_id=user_id,
+                org_id=org_id,
+                type=NotificationType.WARNING,
+                title="Subscription Downgrade Scheduled",
+                message=message,
+                data={
+                    "old_tier": old_tier.value,
+                    "new_tier": new_tier.value,
+                    "effective_date": current_period_end.isoformat() if current_period_end else None,
                 },
-            )(),
+            ),
             recipient_email=user_email,
         )
 
@@ -218,6 +249,8 @@ async def handle_payment_failure(
     org_id: UUID,
     invoice: dict[str, Any],
     attempt_count: int,
+    *,
+    event_id: str | None = None,
 ) -> None:
     """Handle invoice payment failure.
 
@@ -227,6 +260,10 @@ async def handle_payment_failure(
     - Restrict access to free tier modules only after 3 failures
     - Log all payment attempts
     """
+    if await _already_applied(db, event_id, "payment_failed"):
+        logger.info("Stripe event %s already applied (payment_failed); skipping", event_id)
+        return
+
     logger.warning(
         "Payment failure for org %s: invoice %s (attempt %d)",
         org_id,
@@ -267,7 +304,7 @@ async def handle_payment_failure(
             "amount_due": invoice.get("amount_due"),
             "status": new_status,
         },
-        stripe_event_id=invoice.get("id"),
+        stripe_event_id=event_id,
     )
 
     # Get org owner for notification
@@ -298,22 +335,18 @@ async def handle_payment_failure(
 
         await create_notification(
             db,
-            payload=type(
-                "Payload",
-                (),
-                {
-                    "user_id": user_id,
-                    "org_id": org_id,
-                    "type": notif_type,
-                    "title": title,
-                    "message": message,
-                    "data": {
-                        "invoice_id": invoice.get("id"),
-                        "attempt_count": attempt_count,
-                        "amount_due": invoice.get("amount_due"),
-                    },
+            payload=CreateNotification(
+                user_id=user_id,
+                org_id=org_id,
+                type=notif_type,
+                title=title,
+                message=message,
+                data={
+                    "invoice_id": invoice.get("id"),
+                    "attempt_count": attempt_count,
+                    "amount_due": invoice.get("amount_due"),
                 },
-            )(),
+            ),
             recipient_email=user_email,
         )
 
@@ -324,6 +357,8 @@ async def handle_subscription_canceled(
     db: AsyncSession,
     org_id: UUID,
     subscription: dict[str, Any],
+    *,
+    event_id: str | None = None,
 ) -> None:
     """Handle subscription cancellation.
 
@@ -332,6 +367,10 @@ async def handle_subscription_canceled(
     - Send cancellation confirmation
     - Trigger win-back email sequence after 7 days (via event log)
     """
+    if await _already_applied(db, event_id, "subscription_canceled"):
+        logger.info("Stripe event %s already applied (subscription_canceled); skipping", event_id)
+        return
+
     logger.info(
         "Processing subscription cancellation for org %s: sub %s",
         org_id,
@@ -358,7 +397,7 @@ async def handle_subscription_canceled(
             "subscription_id": subscription.get("id"),
             "canceled_at": datetime.now(UTC).isoformat(),
         },
-        stripe_event_id=subscription.get("id"),
+        stripe_event_id=event_id,
     )
 
     # Get org owner for notification
@@ -366,23 +405,19 @@ async def handle_subscription_canceled(
     if user_id:
         await create_notification(
             db,
-            payload=type(
-                "Payload",
-                (),
-                {
-                    "user_id": user_id,
-                    "org_id": org_id,
-                    "type": NotificationType.INFO,
-                    "title": "Subscription Canceled",
-                    "message": (
-                        "Your subscription has been canceled. Your account has been moved to the Free tier. "
-                        "All your data has been preserved and you can resubscribe at any time."
-                    ),
-                    "data": {
-                        "subscription_id": subscription.get("id"),
-                    },
+            payload=CreateNotification(
+                user_id=user_id,
+                org_id=org_id,
+                type=NotificationType.INFO,
+                title="Subscription Canceled",
+                message=(
+                    "Your subscription has been canceled. Your account has been moved to the Free tier. "
+                    "All your data has been preserved and you can resubscribe at any time."
+                ),
+                data={
+                    "subscription_id": subscription.get("id"),
                 },
-            )(),
+            ),
             recipient_email=user_email,
         )
 
@@ -394,12 +429,18 @@ async def handle_trial_will_end(
     org_id: UUID,
     subscription: dict[str, Any],
     days_remaining: int,
+    *,
+    event_id: str | None = None,
 ) -> None:
     """Handle trial ending soon.
 
     - Send reminder 3 days before trial ends
     - Send reminder on trial end day
     """
+    if await _already_applied(db, event_id, "trial_will_end"):
+        logger.info("Stripe event %s already applied (trial_will_end); skipping", event_id)
+        return
+
     logger.info(
         "Trial ending soon for org %s: %d days remaining",
         org_id,
@@ -418,21 +459,17 @@ async def handle_trial_will_end(
 
         await create_notification(
             db,
-            payload=type(
-                "Payload",
-                (),
-                {
-                    "user_id": user_id,
-                    "org_id": org_id,
-                    "type": NotificationType.WARNING,
-                    "title": title,
-                    "message": message,
-                    "data": {
-                        "days_remaining": days_remaining,
-                        "subscription_id": subscription.get("id"),
-                    },
+            payload=CreateNotification(
+                user_id=user_id,
+                org_id=org_id,
+                type=NotificationType.WARNING,
+                title=title,
+                message=message,
+                data={
+                    "days_remaining": days_remaining,
+                    "subscription_id": subscription.get("id"),
                 },
-            )(),
+            ),
             recipient_email=user_email,
         )
 
@@ -445,7 +482,7 @@ async def handle_trial_will_end(
             "days_remaining": days_remaining,
             "subscription_id": subscription.get("id"),
         },
-        stripe_event_id=subscription.get("id"),
+        stripe_event_id=event_id,
     )
 
     logger.info("Trial ending notification sent for org %s", org_id)
@@ -455,6 +492,8 @@ async def handle_invoice_paid(
     db: AsyncSession,
     org_id: UUID,
     invoice: dict[str, Any],
+    *,
+    event_id: str | None = None,
 ) -> None:
     """Handle successful invoice payment.
 
@@ -462,6 +501,10 @@ async def handle_invoice_paid(
     - Clear any past_due status
     - Log successful payment
     """
+    if await _already_applied(db, event_id, "invoice_paid"):
+        logger.info("Stripe event %s already applied (invoice_paid); skipping", event_id)
+        return
+
     logger.info("Invoice paid for org %s: %s", org_id, invoice.get("id"))
 
     await _update_org(
@@ -482,7 +525,7 @@ async def handle_invoice_paid(
             "amount_paid": invoice.get("amount_paid"),
             "currency": invoice.get("currency"),
         },
-        stripe_event_id=invoice.get("id"),
+        stripe_event_id=event_id,
     )
 
 
@@ -490,50 +533,73 @@ async def handle_invoice_paid(
 # Idempotency helpers
 # ---------------------------------------------------------------------------
 
+# org_id of a claim row before its handler has resolved the organization (the
+# column is NOT NULL). A row still carrying it after commit is an event whose
+# org could not be resolved; its event_type says so ("unresolved").
+UNRESOLVED_ORG_ID = UUID("00000000-0000-0000-0000-000000000000")
+
+
+def _insert_for(db: AsyncSession) -> Any:
+    """The dialect's INSERT construct that supports ON CONFLICT."""
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        return postgresql.insert
+    if dialect == "sqlite":
+        return sqlite.insert
+    raise RuntimeError(f"claim_event needs INSERT ... ON CONFLICT; unsupported dialect {dialect!r}")
+
+
+async def claim_event(
+    db: AsyncSession,
+    stripe_event_id: str,
+    event_type: str,
+) -> bool:
+    """Atomically claim a Stripe event for processing. True = this caller owns it.
+
+    One statement: ``INSERT ... ON CONFLICT (stripe_event_id) DO NOTHING
+    RETURNING id``. There is no window between "is it processed?" and "mark it
+    processed" for a concurrent delivery to slip through — the unique index is
+    the arbiter. The claim lives in the caller's transaction: commit keeps it,
+    rollback (a handler failed) releases it so Stripe's retry can try again.
+    """
+    insert = _insert_for(db)
+    stmt = (
+        insert(BillingEvent)
+        .values(
+            id=uuid.uuid4(),
+            org_id=UNRESOLVED_ORG_ID,
+            event_type=event_type,
+            stripe_event_id=stripe_event_id,
+            event_data={"stripe_event_type": event_type, "status": "processing"},
+        )
+        .on_conflict_do_nothing(index_elements=["stripe_event_id"])
+        .returning(BillingEvent.id)
+    )
+    claimed = (await db.execute(stmt)).scalar_one_or_none()
+    return claimed is not None
+
 
 async def is_event_processed(
     db: AsyncSession,
     stripe_event_id: str,
 ) -> bool:
-    """Check if a Stripe webhook event has already been processed.
+    """Whether a Stripe event id has a row in billing_events (read-only check).
 
-    Returns True if the event ID exists in billing_events table.
+    Informational only: deciding whether to process must go through
+    ``claim_event``, never through this check followed by a write.
     """
-    result = await db.execute(
-        text("SELECT 1 FROM billing_events WHERE stripe_event_id = :event_id LIMIT 1"),
-        {"event_id": stripe_event_id},
-    )
+    result = await db.execute(select(BillingEvent.id).where(BillingEvent.stripe_event_id == stripe_event_id).limit(1))
     return result.scalar_one_or_none() is not None
 
 
-async def mark_event_processed(
-    db: AsyncSession,
-    stripe_event_id: str,
-    event_type: str,
-) -> None:
-    """Mark a Stripe webhook event as processed for idempotency.
-
-    This is a simple marker. The actual event data is logged via _log_billing_event.
-    """
-    await db.execute(
-        text(
-            """
-            INSERT INTO billing_events (org_id, event_type, stripe_event_id, event_data, created_at)
-            VALUES (
-                '00000000-0000-0000-0000-000000000000',
-                :event_type,
-                :stripe_event_id,
-                '{}',
-                NOW()
-            )
-            ON CONFLICT (stripe_event_id) DO NOTHING
-            """
-        ),
-        {
-            "event_type": event_type,
-            "stripe_event_id": stripe_event_id,
-        },
-    )
+async def _already_applied(db: AsyncSession, event_id: str | None, outcome: str) -> bool:
+    """True when this Stripe event's row already records ``outcome``."""
+    if not event_id:
+        return False
+    recorded = (
+        await db.execute(select(BillingEvent.event_type).where(BillingEvent.stripe_event_id == event_id))
+    ).scalar_one_or_none()
+    return recorded == outcome
 
 
 async def get_payment_attempt_count(
@@ -541,28 +607,22 @@ async def get_payment_attempt_count(
     org_id: UUID,
     invoice_id: str,
 ) -> int:
-    """Get the number of payment failure attempts for an invoice.
+    """The attempt number of the current payment failure for an invoice.
 
-    Counts billing_events with event_type='payment_failed' for this invoice.
+    Counts this org's recorded ``payment_failed`` events for the invoice (one
+    row per Stripe event, so retries of one invoice accumulate) and adds one
+    for the failure being processed now.
     """
-    result = await db.execute(
-        text(
-            """
-            SELECT COUNT(*)
-            FROM billing_events
-            WHERE org_id = :org_id
-            AND event_type = 'payment_failed'
-            AND event_data->>'invoice_id' = :invoice_id
-            """
-        ),
-        {
-            "org_id": str(org_id),
-            "invoice_id": invoice_id,
-        },
+    count = await db.scalar(
+        select(func.count())
+        .select_from(BillingEvent)
+        .where(
+            BillingEvent.org_id == org_id,
+            BillingEvent.event_type == "payment_failed",
+            BillingEvent.event_data["invoice_id"].as_string() == invoice_id,
+        )
     )
-    count = result.scalar_one()
-    # Return count + 1 because this is the current attempt
-    return (count or 0) + 1
+    return int(count or 0) + 1
 
 
 # ---------------------------------------------------------------------------
@@ -579,12 +639,11 @@ async def _update_org(
     if not data:
         return
     assert_known_columns(_OrgModel, data)
-    set_clauses = ", ".join(f"{key} = :{key}" for key in data)
-    params = {**data, "org_id": str(org_id)}
-    # Dynamic column names, but values are parameterized (safe from SQL injection)
     await db.execute(
-        text(f"UPDATE organizations SET {set_clauses}, updated_at = NOW() WHERE id = :org_id"),  # noqa: S608  # column names validated by assert_known_columns; values are bound
-        params,
+        update(_OrgModel)
+        .where(_OrgModel.id == org_id)
+        .values(**data, updated_at=func.now())
+        .execution_options(synchronize_session=False)
     )
     await db.flush()
 
@@ -595,28 +654,30 @@ async def _get_org_owner(
 ) -> tuple[UUID | None, str | None]:
     """Get the owner user_id and email for an organization.
 
-    Returns (user_id, email) or (None, None) if not found.
+    Returns (user_id, email) or (None, None) if not found. Reads ``users``
+    (``org_id`` + ``role``): the ``organization_members`` table the old raw SQL
+    joined never existed, so every handler failed on Postgres before it could
+    notify anyone.
     """
-    result = await db.execute(
-        text(
-            """
-            SELECT u.id, u.email
-            FROM users u
-            JOIN organization_members om ON u.id = om.user_id
-            WHERE om.org_id = :org_id AND om.role = 'owner'
-            LIMIT 1
-            """
-        ),
-        {"org_id": str(org_id)},
+    row = (
+        (
+            await db.execute(
+                select(User.id, User.email)
+                .where(
+                    User.org_id == org_id,
+                    User.role == UserRole.OWNER,
+                    User.deleted_at.is_(None),
+                    User.is_active.is_(True),
+                )
+                .order_by(User.created_at)
+                .limit(1)
+            )
+        )
+        .mappings()
+        .first()
     )
-    row = result.mappings().first()
-    if row:
-        # result.mappings() is keyed by column name; the positional
-        # fallbacks that used to be here could never match.
-        user_id_value = row.get("id")
-        email_value = row.get("email")
-        if user_id_value and email_value:
-            return UUID(str(user_id_value)), email_value
+    if row and row.get("id") and row.get("email"):
+        return UUID(str(row["id"])), row["email"]
     return None, None
 
 
@@ -627,25 +688,29 @@ async def _log_billing_event(
     event_data: dict[str, Any],
     stripe_event_id: str | None = None,
 ) -> None:
-    """Log a billing event for audit trail and win-back triggers.
+    """Record a billing outcome for the audit trail and win-back triggers.
 
-    Creates a record in the billing_events table.
+    With a Stripe event id, the outcome is written onto that event's single
+    row (the claim row ``claim_event`` created, or a new one when a handler
+    is called directly), so one Stripe event is one row however many times it
+    is delivered. Without one, a new row is added.
     """
-    import json
-
-    await db.execute(
-        text(
-            """
-            INSERT INTO billing_events (org_id, event_type, event_data, stripe_event_id, created_at)
-            VALUES (:org_id, :event_type, :event_data::jsonb, :stripe_event_id, NOW())
-            ON CONFLICT (stripe_event_id) DO NOTHING
-            """
-        ),
-        {
-            "org_id": str(org_id),
-            "event_type": event_type,
-            "event_data": json.dumps(event_data),
-            "stripe_event_id": stripe_event_id,
-        },
+    if stripe_event_id:
+        existing = (
+            await db.execute(select(BillingEvent).where(BillingEvent.stripe_event_id == stripe_event_id))
+        ).scalar_one_or_none()
+        if existing is not None:
+            existing.org_id = org_id
+            existing.event_type = event_type
+            existing.event_data = {**event_data, "stripe_event_id": stripe_event_id}
+            await db.flush()
+            return
+    db.add(
+        BillingEvent(
+            org_id=org_id,
+            event_type=event_type,
+            event_data={**event_data, "stripe_event_id": stripe_event_id} if stripe_event_id else dict(event_data),
+            stripe_event_id=stripe_event_id,
+        )
     )
     await db.flush()
