@@ -70,9 +70,11 @@ from app.modules.analytics.models import AnalyticsEvent, Report
 from app.modules.cover_design.models import GenerationJob
 from app.modules.dictation.models import DictationSettings
 from app.modules.notifications.models import Notification, NotificationPreference
+from app.modules.preferences.models import Favorite, UserPreference
 from app.modules.privacy.models import PrivacyRequest
 from app.modules.production_pipeline.models import PipelineActivity
 from app.modules.review_intelligence.models import ReviewAlert
+from app.modules.settings.integrations.models import IntegrationConnection
 from app.modules.tax.models import TaxExpense
 from app.modules.team.models import TeamInvitation
 from app.modules.webhooks.models import WebhookEndpoint
@@ -351,6 +353,16 @@ INVENTORY: tuple[InventoryEntry, ...] = (
     ),
     InventoryEntry("emergency_stops", AgentOrgControl, "stopped_by", ("org_id", "stopped_at"), "keep"),
     InventoryEntry("emergency_resumes", AgentOrgControl, "resumed_by", ("org_id", "resumed_at"), "keep"),
+    # P-22: the user's own settings and pins go; the org keeps its integrations.
+    InventoryEntry(
+        "user_preferences",
+        UserPreference,
+        "user_id",
+        (*_T, "theme", "language", "default_landing_page", "date_format"),
+        "delete",
+    ),
+    InventoryEntry("favorites", Favorite, "user_id", (*_T, "item_type", "item_id", "label"), "delete"),
+    InventoryEntry("integration_connections", IntegrationConnection, "connected_by", (*_T, "provider"), "detach"),
     # Org records that name the user as the actor: the org keeps them, the link goes.
     InventoryEntry("team_invitations_sent", TeamInvitation, "invited_by", (*_T, "email", "role", "status"), "detach"),
     InventoryEntry("team_invitations_accepted", TeamInvitation, "accepted_by", (*_T, "accepted_at"), "detach"),
