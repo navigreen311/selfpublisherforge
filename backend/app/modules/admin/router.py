@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.audit import record_audit
 from app.core.dependencies import require_platform_admin
 from app.database import get_db
-from app.modules.admin import schemas, service
+from app.modules.admin import dead_letters, schemas, service
 from app.schemas.common import MessageResponse
 
 router = APIRouter(dependencies=[Depends(require_platform_admin)])
@@ -482,3 +482,85 @@ async def get_billing_invoices(
     db: AsyncSession = Depends(get_db),
 ):
     return {"invoices": await service.list_org_invoices(db, org_id or current_user["org_id"])}
+
+
+# ---------------------------------------------------------------------------
+# Dead-letter queue (Q-04): tasks that failed for good, across all orgs
+# ---------------------------------------------------------------------------
+@router.get(
+    "/dead-letters",
+    response_model=schemas.DeadLetterListResponse,
+    summary="List dead letters",
+    description="Failed tasks, newest first. Payloads are redacted.",
+)
+async def list_dead_letters(
+    status_filter: str | None = Query(None, alias="status", description="pending | retried | discarded"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    current_user: dict = PlatformAdmin,
+):
+    return dead_letters.list_dead_letters(offset=offset, limit=limit, status=status_filter)
+
+
+@router.get(
+    "/dead-letters/{dl_id}",
+    response_model=schemas.DeadLetterItem,
+    summary="Get a dead letter",
+    description="One failed task with its (redacted) arguments and error.",
+)
+async def get_dead_letter(dl_id: UUID, current_user: dict = PlatformAdmin):
+    return dead_letters.get_dead_letter(str(dl_id))
+
+
+@router.post(
+    "/dead-letters/{dl_id}/replay",
+    response_model=schemas.DeadLetterReplayResponse,
+    summary="Replay a dead letter",
+    description="Re-enqueue the original task with its original arguments and a new idempotency key.",
+)
+async def replay_dead_letter(
+    dl_id: UUID,
+    request: Request,
+    current_user: dict = PlatformAdmin,
+    db: AsyncSession = Depends(get_db),
+):
+    dl, key = dead_letters.replay_dead_letter(str(dl_id), actor_id=str(current_user["user_id"]))
+    await _audit(
+        db,
+        request,
+        current_user,
+        "admin.dlq_replayed",
+        org_id=dead_letters.audit_org_id(dl),
+        target_type="dead_letter",
+        target_id=dl.id,
+        metadata={"task": dl.source_name, "new_task_id": dl.replay_task_id, "idempotency_key": key},
+    )
+    return schemas.DeadLetterReplayResponse(
+        dead_letter=dead_letters.to_item(dl), task_id=dl.replay_task_id, idempotency_key=key
+    )
+
+
+@router.post(
+    "/dead-letters/{dl_id}/discard",
+    response_model=schemas.DeadLetterItem,
+    summary="Discard a dead letter",
+    description="Mark a failed task as discarded: kept for the record, never replayed.",
+)
+async def discard_dead_letter(
+    dl_id: UUID,
+    request: Request,
+    current_user: dict = PlatformAdmin,
+    db: AsyncSession = Depends(get_db),
+):
+    dl = dead_letters.discard_dead_letter(str(dl_id), actor_id=str(current_user["user_id"]))
+    await _audit(
+        db,
+        request,
+        current_user,
+        "admin.dlq_discarded",
+        org_id=dead_letters.audit_org_id(dl),
+        target_type="dead_letter",
+        target_id=dl.id,
+        metadata={"task": dl.source_name},
+    )
+    return dead_letters.to_item(dl)
