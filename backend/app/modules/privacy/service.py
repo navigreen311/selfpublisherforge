@@ -32,10 +32,12 @@ from app.core.exceptions import AppException
 from app.core.security import hash_password, verify_password
 from app.core.tenant import tenant_bypass, tenant_context
 from app.database import TenantModel
+from app.models.dictation import DictationSession
 from app.models.organization import Invitation
 from app.models.platform import PlatformAuditLog
 from app.models.user import User, UserRole
 from app.modules.privacy import storage
+from app.tasks.reliability import TransientTaskError
 from app.modules.privacy.models import (
     KIND_ERASURE,
     KIND_EXPORT,
@@ -502,6 +504,61 @@ async def _apply_entry(db: AsyncSession, entry: InventoryEntry, user: User, now:
     return int(getattr(result, "rowcount", 0) or 0)
 
 
+class ErasureStorageError(TransientTaskError):
+    """A recording could not be deleted from storage; the erasure is retried.
+
+    Transient (``app.tasks.reliability``): the erase task retries with
+    backoff, and the request stays ``scheduled`` for the next sweep, because
+    an erasure that drops the link but leaves the voice in the bucket is not
+    an erasure.
+    """
+
+
+async def _erase_dictation_audio(
+    db: AsyncSession, user: User, store: storage.ExportStore | None = None
+) -> dict[str, int]:
+    """Delete the user's dictation recordings from storage (Q-04).
+
+    Runs before the registry's ``anonymise`` entry clears the links. Raises
+    :class:`ErasureStorageError` (nothing in the database changed yet) when a
+    delete fails. A link that does not point into the platform bucket cannot
+    be deleted by us; it is counted as ``unmanaged`` and its link is still
+    removed by the registry entry.
+    """
+    urls = (
+        (
+            await db.execute(
+                select(DictationSession.audio_recording_url).where(
+                    DictationSession.user_id == user.id,
+                    DictationSession.org_id == user.org_id,
+                    DictationSession.audio_recording_url.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    keys: list[str] = []
+    unmanaged = 0
+    for url in urls:
+        key = storage.dictation_audio_key(url)
+        if key is None:
+            unmanaged += 1
+        elif key not in keys:
+            keys.append(key)
+    if keys:
+        target = store or storage.get_export_store()
+        for key in keys:
+            try:
+                target.delete(key)  # S3 DeleteObject is idempotent: a gone object is fine
+            except Exception as exc:
+                logger.warning("privacy: could not delete a dictation recording; erasure will retry", exc_info=True)
+                raise ErasureStorageError("a dictation recording could not be deleted from storage") from exc
+    if unmanaged:
+        logger.warning("privacy: %d dictation recording link(s) point outside the platform bucket", unmanaged)
+    return {"dictation_audio_deleted": len(keys), "dictation_audio_unmanaged": unmanaged}
+
+
 async def _pseudonymise_user(db: AsyncSession, user: User, now: datetime) -> str:
     original_email = user.email
     user.email = tombstone_email(user.id)
@@ -563,10 +620,13 @@ async def execute_erasure(
             )
             return STATUS_BLOCKED
 
+        # Recordings first: if storage fails, nothing has changed yet.
+        audio_counts = await _erase_dictation_audio(db, user, store)
+
         req.status = STATUS_PROCESSING
         await db.flush()
 
-        counts: dict[str, int] = {}
+        counts: dict[str, int] = dict(audio_counts)
         for entry in INVENTORY:
             counts[entry.key] = await _apply_entry(db, entry, user, now)
 

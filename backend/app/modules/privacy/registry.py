@@ -35,8 +35,9 @@ Erasure policy (right to be forgotten)
   linked to the tombstone id, which no longer identifies anyone (``keep``).
 * **Dictation recordings**: the link to the audio recording is removed (a
   voice is personal data); the transcript text is manuscript content and stays.
-  The audio object itself is not deleted from storage by this package (see
-  the PR's follow-ups).
+  Before the link is cleared, the audio object itself is deleted from the
+  platform bucket (``service._erase_dictation_audio``, Q-04); if storage is
+  down the erasure fails and is retried rather than orphaning the recording.
 
 Not in the registry (personal data with no link to a user account)
 ------------------------------------------------------------------
