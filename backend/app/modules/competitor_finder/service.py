@@ -329,7 +329,7 @@ class CompetitorFinderService:
         """Get competitor alerts for an organization."""
         stmt = (
             select(CompetitorAlert)
-            .where(CompetitorAlert.org_id == org_id)
+            .where(CompetitorAlert.org_id == org_id, CompetitorAlert.deleted_at.is_(None))
             .order_by(CompetitorAlert.created_at.desc())
             .limit(limit)
         )

@@ -398,5 +398,15 @@ async def resume(
         details={"action": "emergency_stop_resumed", "was_stopped": was_stopped},
         ip_address=ip_address,
     )
+    await record_platform_audit(
+        db,
+        actor_user_id=actor_id,
+        org_id=org_id,
+        action="agents.emergency_stop_resumed",
+        target_type="organization",
+        target_id=org_id,
+        metadata={"was_stopped": was_stopped},
+        ip=ip_address,
+    )
     await db.flush()
     return was_stopped

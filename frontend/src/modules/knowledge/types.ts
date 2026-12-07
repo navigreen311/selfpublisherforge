@@ -32,6 +32,9 @@ export interface SearchResult {
   hits: SearchHit[];
   total: number;
   query: string;
+  /** Which engine served the results: "elasticsearch", or the database
+   * fallback ("postgres" / "sql_like") while Elasticsearch is unavailable. */
+  backend?: "elasticsearch" | "postgres" | "sql_like";
 }
 
 export interface SummarizeResult {

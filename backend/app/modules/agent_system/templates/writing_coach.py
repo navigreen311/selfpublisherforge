@@ -18,7 +18,6 @@ TEMPLATE: dict[str, Any] = {
     "tier": "pro",
     "default_config": {
         "max_budget_usd": 3.0,
-        "model": "claude-sonnet-4-5-20250929",
         "max_tokens": 16384,
         "temperature": 0.5,
         "coaching_style": "constructive",  # constructive, detailed, encouraging

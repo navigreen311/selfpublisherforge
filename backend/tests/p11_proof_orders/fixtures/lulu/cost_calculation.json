@@ -1,0 +1,21 @@
+{
+  "_fixture": "contract fixture, not a recording: written from Lulu Print API documentation (https://api.lulu.com/docs/); replace with a real sandbox response when one is captured",
+  "currency": "USD",
+  "total_cost_excl_tax": "11.47",
+  "total_tax": "0.92",
+  "total_cost_incl_tax": "12.39",
+  "shipping_cost": {
+    "total_cost_excl_tax": "4.99",
+    "total_cost_incl_tax": "5.39",
+    "total_tax": "0.40"
+  },
+  "line_item_costs": [
+    {
+      "cost_excl_discounts": "6.48",
+      "total_tax": "0.52",
+      "total_cost_excl_tax": "6.48",
+      "total_cost_incl_tax": "7.00",
+      "quantity": 1
+    }
+  ]
+}

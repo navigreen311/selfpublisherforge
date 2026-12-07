@@ -3,7 +3,14 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { useBooks, useChapters } from "@/modules/writing/hooks";
-import { useExportEpub, useExportPdf, type ExportRequest } from "../hooks";
+import {
+  useDownloadExport,
+  useExportHistory,
+  usePreflightedExport,
+  type ExportRequest,
+} from "../hooks";
+import { PreflightReport } from "./PreflightReport";
+import { ExportJobStatus } from "./ExportJobStatus";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,8 +25,6 @@ import {
 } from "@/components/ui/select";
 import {
   BookOpen,
-  FileText,
-  FileDown,
   Printer,
   Eye,
   Download,
@@ -30,7 +35,9 @@ import {
 // Constants
 // ---------------------------------------------------------------------------
 
-type ExportFormat = "epub" | "pdf" | "docx" | "kpf";
+// Only the formats the backend generates. DOCX and KPF were offered here and
+// silently produced an EPUB; they return when there is a generator for them.
+type ExportFormat = "epub" | "pdf";
 
 interface FormatOption {
   id: ExportFormat;
@@ -51,18 +58,6 @@ const FORMAT_OPTIONS: FormatOption[] = [
     label: "Print PDF",
     description: "Print-ready for KDP & IngramSpark",
     icon: <Printer className="h-6 w-6" />,
-  },
-  {
-    id: "docx",
-    label: "DOCX",
-    description: "Word document for editors & agents",
-    icon: <FileText className="h-6 w-6" />,
-  },
-  {
-    id: "kpf",
-    label: "KPF",
-    description: "Kindle Package Format for KDP",
-    icon: <FileDown className="h-6 w-6" />,
   },
 ];
 
@@ -91,24 +86,6 @@ const LINE_SPACING_OPTIONS = [
   { value: "2.0", label: "Double (2.0)" },
 ];
 
-const DOCX_STYLES = [
-  {
-    value: "manuscript",
-    label: "Manuscript",
-    description: "Standard submission format — double-spaced, Courier/TNR",
-  },
-  {
-    value: "galley",
-    label: "Galley",
-    description: "Typeset-like — single-spaced, serif font, chapter headings",
-  },
-  {
-    value: "clean",
-    label: "Clean",
-    description: "Minimal formatting — easy to restyle in Word",
-  },
-];
-
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -120,7 +97,7 @@ export function ExportsTab() {
   // Step 2 — Format
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>("epub");
 
-  // Step 3 — EPUB / KPF config
+  // Step 3 — EPUB config
   const [epubFont, setEpubFont] = useState("Garamond");
   const [epubFontSize, setEpubFontSize] = useState("12");
   const [epubLineSpacing, setEpubLineSpacing] = useState("1.5");
@@ -137,16 +114,16 @@ export function ExportsTab() {
   const [pdfPageNumbers, setPdfPageNumbers] = useState(true);
   const [pdfIsbn, setPdfIsbn] = useState("");
 
-  // Step 3 — DOCX config
-  const [docxStyle, setDocxStyle] = useState("manuscript");
 
   // Data hooks
   const { data: books = [], isLoading: booksLoading } = useBooks();
   const { data: chapters = [] } = useChapters(selectedBookId);
-  const exportEpub = useExportEpub();
-  const exportPdf = useExportPdf();
+  const preflighted = usePreflightedExport();
+  const { data: history = [], isLoading: historyLoading } = useExportHistory();
+  const downloadExport = useDownloadExport();
 
-  const isExporting = exportEpub.isPending || exportPdf.isPending;
+  const isExporting = preflighted.isValidating || preflighted.isExporting;
+  const selectedBook = books.find((b) => b.id === selectedBookId);
 
   // ---------------------------------------------------------------------------
   // Handlers
@@ -169,54 +146,46 @@ export function ExportsTab() {
       return;
     }
 
-    if (selectedFormat === "epub" || selectedFormat === "kpf") {
-      const payload: ExportRequest = {
-        book_id: selectedBookId,
-        format: "epub",
-        chapters: chapterInputs,
-        include_toc: epubIncludeToc,
-        include_cover: epubIncludeCover,
-        isbn: epubIsbn || null,
-        include_isbn_barcode: !!epubIsbn,
-      };
-      exportEpub.mutate(payload, {
-        onSuccess: (data) => {
-          toast.success(
-            `${selectedFormat.toUpperCase()} export completed! ${data.message}`
-          );
-        },
+    const payload: ExportRequest =
+      selectedFormat === "epub"
+        ? {
+            book_id: selectedBookId,
+            format: "epub",
+            chapters: chapterInputs,
+            include_toc: epubIncludeToc,
+            include_cover: epubIncludeCover,
+            isbn: epubIsbn || null,
+            include_isbn_barcode: !!epubIsbn,
+          }
+        : {
+            book_id: selectedBookId,
+            format: "pdf",
+            chapters: chapterInputs,
+            trim_size: pdfTrimSize,
+            include_toc: true,
+            include_cover: true,
+            isbn: pdfIsbn || null,
+            include_isbn_barcode: !!pdfIsbn,
+          };
+    const label = selectedFormat === "epub" ? "EPUB" : "Print PDF";
+
+    // KDP pre-flight first; the export starts only if it finds no errors.
+    preflighted
+      .run(payload, { bookTitle: selectedBook?.title })
+      .then(({ preflight, export: job }) => {
+        if (!job) {
+          toast.error(`KDP pre-flight found ${preflight.total_errors} error(s); nothing was exported`);
+        } else if (job.status === "failed") {
+          toast.error(`${label} export failed`);
+        } else if (job.status === "completed") {
+          toast.success(`${label} ready to download`);
+        } else {
+          toast.success(`${label} export queued`);
+        }
+      })
+      .catch(() => {
+        // The hooks already reported the API error.
       });
-    } else if (selectedFormat === "pdf") {
-      const payload: ExportRequest = {
-        book_id: selectedBookId,
-        format: "pdf",
-        chapters: chapterInputs,
-        trim_size: pdfTrimSize,
-        include_toc: true,
-        include_cover: true,
-        isbn: pdfIsbn || null,
-        include_isbn_barcode: !!pdfIsbn,
-      };
-      exportPdf.mutate(payload, {
-        onSuccess: (data) => {
-          toast.success(`Print PDF export completed! ${data.message}`);
-        },
-      });
-    } else if (selectedFormat === "docx") {
-      // DOCX uses the EPUB endpoint as a placeholder for now
-      const payload: ExportRequest = {
-        book_id: selectedBookId,
-        format: "epub",
-        chapters: chapterInputs,
-        include_toc: true,
-        include_cover: false,
-      };
-      exportEpub.mutate(payload, {
-        onSuccess: () => {
-          toast.success("DOCX export completed!");
-        },
-      });
-    }
   };
 
   const handlePreview = () => {
@@ -226,8 +195,6 @@ export function ExportsTab() {
   // ---------------------------------------------------------------------------
   // Render helpers
   // ---------------------------------------------------------------------------
-
-  const selectedBook = books.find((b) => b.id === selectedBookId);
 
   return (
     <div className="space-y-8">
@@ -314,8 +281,8 @@ export function ExportsTab() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {/* ---------- EPUB / KPF Config ---------- */}
-          {(selectedFormat === "epub" || selectedFormat === "kpf") && (
+          {/* ---------- EPUB Config ---------- */}
+          {selectedFormat === "epub" && (
             <div className="grid gap-6 sm:grid-cols-2">
               {/* Font */}
               <div className="space-y-2">
@@ -500,31 +467,6 @@ export function ExportsTab() {
             </div>
           )}
 
-          {/* ---------- DOCX Config ---------- */}
-          {selectedFormat === "docx" && (
-            <div className="space-y-4">
-              <Label>Formatting Style</Label>
-              <div className="grid gap-3 sm:grid-cols-3">
-                {DOCX_STYLES.map((style) => (
-                  <button
-                    key={style.value}
-                    type="button"
-                    onClick={() => setDocxStyle(style.value)}
-                    className={`rounded-lg border-2 p-4 text-left transition-colors ${
-                      docxStyle === style.value
-                        ? "border-primary bg-primary/5"
-                        : "border-border hover:border-primary/40"
-                    }`}
-                  >
-                    <span className="text-sm font-semibold">{style.label}</span>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {style.description}
-                    </p>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </CardContent>
       </Card>
 
@@ -554,6 +496,9 @@ export function ExportsTab() {
         </CardContent>
       </Card>
 
+      {preflighted.preflight && <PreflightReport report={preflighted.preflight} />}
+      {preflighted.exportResult && <ExportJobStatus job={preflighted.exportResult} />}
+
       {/* ----------------------------------------------------------------- */}
       {/* Export History                                                     */}
       {/* ----------------------------------------------------------------- */}
@@ -565,9 +510,40 @@ export function ExportsTab() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <p className="text-sm text-muted-foreground">
-            Export history coming soon
-          </p>
+          {historyLoading ? (
+            <p className="text-sm text-muted-foreground">Loading export history...</p>
+          ) : history.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No exports yet.</p>
+          ) : (
+            <ul className="divide-y text-sm" aria-label="Export history">
+              {history.map((entry) => (
+                <li key={entry.id} className="flex items-center justify-between gap-4 py-2">
+                  <span>
+                    <span className="font-medium">{entry.format.toUpperCase()}</span>{" "}
+                    <span className="text-muted-foreground">
+                      {new Date(entry.created_at).toLocaleString()}
+                    </span>
+                    {entry.status === "failed" && entry.error && (
+                      <span className="block text-red-600">{entry.error}</span>
+                    )}
+                  </span>
+                  {entry.status === "completed" ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => downloadExport.mutate(entry.id)}
+                      disabled={downloadExport.isPending}
+                    >
+                      <Download className="mr-2 h-4 w-4" />
+                      Download
+                    </Button>
+                  ) : (
+                    <span className="capitalize text-muted-foreground">{entry.status}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </CardContent>
       </Card>
     </div>

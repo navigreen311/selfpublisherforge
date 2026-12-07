@@ -12,9 +12,11 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import AppException, NotFoundError
+from app.modules.specialty.models.enums import SERIES_BOOK_TYPES
 from app.modules.specialty.models.shared import BookBundle, BookSeries
 
 # ---------------------------------------------------------------------------
@@ -108,7 +110,9 @@ async def create_series(
     name:
         Human-readable series name (e.g. "Animal Coloring Adventures").
     book_type:
-        One of ``childrens``, ``coloring``, ``puzzle``.
+        A ``BookType`` value: a specialty type (``childrens``, ``coloring``,
+        ``puzzle``, ``comic``, ``cookbook``) or a trade type (``fiction``,
+        ``nonfiction``). Anything else is a 422.
     naming_format:
         Title template with placeholders, e.g.
         ``"{series_name} Vol. {volume} - {theme}"``.
@@ -116,6 +120,14 @@ async def create_series(
         Cover & spine branding settings.  Falls back to
         ``DEFAULT_BRANDING_CONFIG`` when ``None``.
     """
+    if book_type not in SERIES_BOOK_TYPES:
+        raise AppException(
+            status_code=422,
+            code="INVALID_BOOK_TYPE",
+            message=f"book_type must be one of: {', '.join(SERIES_BOOK_TYPES)}.",
+        )
+    if not name.strip():
+        raise AppException(status_code=422, code="INVALID_SERIES_NAME", message="A series needs a name.")
     config = branding_config or dict(DEFAULT_BRANDING_CONFIG)
 
     row = BookSeries(
@@ -136,19 +148,25 @@ async def create_series(
 async def get_series(
     db: AsyncSession,
     series_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
 ) -> SeriesInfo:
     """Return a series with its associated volumes (from bundles).
 
     Raises ``ValueError`` if the series does not exist.
     """
-    stmt = select(BookSeries).where(BookSeries.id == series_id)
+    stmt = select(BookSeries).where(BookSeries.id == series_id, BookSeries.org_id == org_id)
     result = await db.execute(stmt)
     row = result.scalar_one_or_none()
     if row is None:
-        raise ValueError(f"Series {series_id} not found")
+        raise NotFoundError("Series")
 
     # Gather volumes from bundles linked to this series.
-    bundle_stmt = select(BookBundle).where(BookBundle.series_id == series_id).order_by(BookBundle.created_at.asc())
+    bundle_stmt = (
+        select(BookBundle)
+        .where(BookBundle.series_id == series_id, BookBundle.org_id == org_id)
+        .order_by(BookBundle.created_at.asc())
+    )
     bundle_result = await db.execute(bundle_stmt)
     volumes: list[dict[str, Any]] = []
     for bundle in bundle_result.scalars().all():
@@ -167,6 +185,8 @@ async def get_series(
 async def lock_branding(
     db: AsyncSession,
     series_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
 ) -> SeriesInfo:
     """Lock branding configuration so new volumes inherit the template.
 
@@ -176,11 +196,11 @@ async def lock_branding(
     * Volume badge style and position
     * Spine layout
     """
-    stmt = update(BookSeries).where(BookSeries.id == series_id).values(branding_locked=True).returning(BookSeries)
-    result = await db.execute(stmt)
-    row = result.scalar_one_or_none()
+    stmt = select(BookSeries).where(BookSeries.id == series_id, BookSeries.org_id == org_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
-        raise ValueError(f"Series {series_id} not found")
+        raise NotFoundError("Series")
+    row.branding_locked = True
     await db.flush()
     return _row_to_series(row)
 
@@ -188,6 +208,8 @@ async def lock_branding(
 async def check_coherence(
     db: AsyncSession,
     series_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
 ) -> CoherenceResult:
     """Evaluate theme and style consistency across all volumes in a series.
 
@@ -201,7 +223,7 @@ async def check_coherence(
     images and metadata.  The current version performs structural checks
     against the branding_config and naming_format fields.
     """
-    series = await get_series(db, series_id)
+    series = await get_series(db, series_id, org_id=org_id)
     issues: list[dict[str, str]] = []
     score = 100.0
 
@@ -277,6 +299,8 @@ async def add_volume(
     db: AsyncSession,
     series_id: uuid.UUID,
     book_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
 ) -> SeriesInfo:
     """Add a book to a series as the next volume.
 
@@ -284,11 +308,11 @@ async def add_volume(
     locked, the caller should apply the locked template to the new book's
     cover.
     """
-    stmt = select(BookSeries).where(BookSeries.id == series_id)
+    stmt = select(BookSeries).where(BookSeries.id == series_id, BookSeries.org_id == org_id)
     result = await db.execute(stmt)
     row = result.scalar_one_or_none()
     if row is None:
-        raise ValueError(f"Series {series_id} not found")
+        raise NotFoundError("Series")
 
     row.volume_count = (row.volume_count or 0) + 1
     await db.flush()

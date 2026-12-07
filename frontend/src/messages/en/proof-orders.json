@@ -1,1 +1,87 @@
-{}
+{
+  "title": "Proof orders",
+  "subtitle": "Order a physical proof copy of a book from its print-ready PDF and track it to your door.",
+  "newOrder": "New proof order",
+  "closeForm": "Close",
+  "loading": "Loading…",
+  "loadError": "Could not load proof orders.",
+  "empty": "No proof orders yet.",
+  "vendorUnavailable": "Proof ordering is unavailable",
+  "vendorLabel": "Print vendor: {vendor}",
+  "columns": {
+    "book": "Book",
+    "status": "Status",
+    "quantity": "Qty",
+    "total": "Quoted total",
+    "created": "Created"
+  },
+  "status": {
+    "draft": "Draft",
+    "submitted": "Submitted",
+    "in_production": "In production",
+    "shipped": "Shipped",
+    "delivered": "Delivered",
+    "cancelled": "Cancelled",
+    "failed": "Failed"
+  },
+  "form": {
+    "export": "Book and print-ready export",
+    "exportPlaceholder": "Choose an export",
+    "exportOption": "{title} — PDF, {pages} pages, {date}",
+    "noExports": "No completed print-ready PDF exports yet. Run a PDF export from Publishing first.",
+    "coverUrl": "Cover PDF URL (https)",
+    "quantity": "Copies",
+    "shippingLevel": "Shipping",
+    "address": "Shipping address",
+    "name": "Full name",
+    "street1": "Street address",
+    "street2": "Apartment, suite (optional)",
+    "city": "City",
+    "stateCode": "State / region code",
+    "postcode": "Postcode",
+    "countryCode": "Country code (2 letters)",
+    "phone": "Phone",
+    "email": "Email",
+    "create": "Create draft",
+    "creating": "Creating…",
+    "privacy": "The address is stored with the order and sent only to the print vendor."
+  },
+  "shipping": {
+    "MAIL": "Mail",
+    "PRIORITY_MAIL": "Priority mail",
+    "GROUND": "Ground",
+    "EXPEDITED": "Expedited",
+    "EXPRESS": "Express"
+  },
+  "detail": {
+    "back": "All proof orders",
+    "notFound": "Proof order not found.",
+    "vendorJob": "Vendor job {id} ({status})",
+    "tracking": "Track shipment",
+    "failure": "Failure reason",
+    "quote": "Quote",
+    "subtotal": "Printing",
+    "shippingCost": "Shipping",
+    "tax": "Tax",
+    "total": "Total",
+    "quoteExpires": "Quote valid until {date}",
+    "getQuote": "Get quote",
+    "requote": "Get a new quote",
+    "quoting": "Quoting…",
+    "submit": "Submit order for {total} {currency}",
+    "submitting": "Submitting…",
+    "submitHint": "Submitting confirms the quoted total above.",
+    "cancel": "Cancel order",
+    "cancelling": "Cancelling…",
+    "cancelHint": "Cancelling is possible only before production starts.",
+    "refresh": "Check status now",
+    "markDelivered": "I received it",
+    "history": "Status history",
+    "source": {
+      "user": "you",
+      "vendor": "vendor",
+      "system": "system"
+    },
+    "address": "Ships to"
+  }
+}

@@ -109,10 +109,10 @@ export default function CookbookDetailPage() {
   const createChapter = useCreateChapter(bookId);
   const createRecipe = useCreateRecipe(bookId);
   const generateRecipe = useGenerateRecipe(bookId);
-  const generateImage = useGenerateRecipeImage(selectedRecipeId ?? "");
+  const generateImage = useGenerateRecipeImage(bookId, selectedRecipeId ?? "");
   const improveInstructions = useImproveInstructions(bookId);
-  const calculateNutrition = useCalculateNutrition(selectedRecipeId ?? "");
-  const scaleRecipe = useScaleRecipe(selectedRecipeId ?? "");
+  const calculateNutrition = useCalculateNutrition(bookId, selectedRecipeId ?? "");
+  const scaleRecipe = useScaleRecipe(bookId, selectedRecipeId ?? "");
 
 
   const selectedRecipe = chapters
@@ -540,27 +540,37 @@ function RecipeEditor({ recipe }: { recipe: CookbookRecipe }) {
         <div className="flex items-center justify-between mb-3">
           <h3 className="font-semibold text-sm flex items-center gap-1.5">
             <Calculator className="h-3.5 w-3.5" /> Nutrition (per serving)
+            {recipe.nutrition?.estimate && (
+              <Badge variant="outline" className="text-[10px]" data-testid="nutrition-estimate-badge">
+                Estimate
+              </Badge>
+            )}
           </h3>
-          <Button variant="ghost" size="sm" className="h-7 text-xs gap-1">
-            <Calculator className="h-3 w-3" /> Calculate
-          </Button>
         </div>
         <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
           {[
             { label: "Calories", value: recipe.nutrition?.calories, unit: "" },
-            { label: "Fat", value: recipe.nutrition?.fat, unit: "g" },
-            { label: "Protein", value: recipe.nutrition?.protein, unit: "g" },
-            { label: "Carbs", value: recipe.nutrition?.carbs, unit: "g" },
-            { label: "Fiber", value: recipe.nutrition?.fiber, unit: "g" },
-            { label: "Sodium", value: recipe.nutrition?.sodium, unit: "mg" },
+            { label: "Fat", value: recipe.nutrition?.fat_g ?? recipe.nutrition?.fat, unit: "g" },
+            { label: "Protein", value: recipe.nutrition?.protein_g ?? recipe.nutrition?.protein, unit: "g" },
+            { label: "Carbs", value: recipe.nutrition?.carbs_g ?? recipe.nutrition?.carbs, unit: "g" },
+            { label: "Fiber", value: recipe.nutrition?.fiber_g ?? recipe.nutrition?.fiber, unit: "g" },
+            { label: "Sodium", value: recipe.nutrition?.sodium_mg ?? recipe.nutrition?.sodium, unit: "mg" },
           ].map((n) => (
             <div key={n.label} className="space-y-1">
               <Label className="text-[10px]">{n.label}</Label>
-              <Input type="number" className="h-7 text-xs" defaultValue={n.value ?? ""} placeholder="\u2014" />
+              <Input type="number" className="h-7 text-xs" defaultValue={n.value ?? ""} placeholder="—" />
               {n.unit && <span className="text-[9px] text-muted-foreground">{n.unit}</span>}
             </div>
           ))}
         </div>
+        {recipe.nutrition?.estimate && (
+          <p className="mt-2 text-[10px] text-muted-foreground">
+            {recipe.nutrition.disclaimer}
+            {recipe.nutrition.unmatched_ingredients?.length
+              ? ` Not counted: ${recipe.nutrition.unmatched_ingredients.join(", ")}.`
+              : ""}
+          </p>
+        )}
       </div>
 
       <Separator />

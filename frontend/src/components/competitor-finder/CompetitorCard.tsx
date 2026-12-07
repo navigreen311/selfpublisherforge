@@ -127,6 +127,13 @@ export function CompetitorCard({
             </p>
           )}
 
+          {/* No live market data: only the identifier is stored */}
+          {competitor.data_source === "unavailable" && (
+            <p className="text-xs text-amber-700 dark:text-amber-400" data-testid="no-market-data">
+              {t("card.noMarketData")}
+            </p>
+          )}
+
           {/* Estimated monthly revenue */}
           {competitor.estimated_monthly_revenue != null && (
             <p className="text-xs">

@@ -457,11 +457,11 @@ class TestRefineTranscriptFull:
         """Full pipeline uses regex fallback when LLM is unavailable."""
         refiner = DictationRefiner()
 
-        # Monkeypatch _claude_cleanup to use the regex fallback directly
+        # P-16: the LLM step is _llm_cleanup (factory-backed); force the regex fallback
         async def _fake_cleanup(self, raw_text):
-            return self._regex_cleanup(raw_text)
+            return self._regex_cleanup(raw_text), "regex_fallback", "not configured"
 
-        monkeypatch.setattr(DictationRefiner, "_claude_cleanup", _fake_cleanup)
+        monkeypatch.setattr(DictationRefiner, "_llm_cleanup", _fake_cleanup)
 
         result = await refiner.refine_transcript(FILLER_TEXT)
 
@@ -483,19 +483,21 @@ class TestRefineTranscriptFull:
         refiner = DictationRefiner()
 
         async def _fake_cleanup(self, raw_text):
-            return self._regex_cleanup(raw_text)
+            return raw_text, "llm", None
 
         async def _fake_style(self, text, profile_id):
-            return text  # passthrough
+            return text, True  # passthrough
 
-        monkeypatch.setattr(DictationRefiner, "_claude_cleanup", _fake_cleanup)
-        monkeypatch.setattr(DictationRefiner, "apply_style", _fake_style)
+        monkeypatch.setattr(DictationRefiner, "_llm_cleanup", _fake_cleanup)
+        monkeypatch.setattr(DictationRefiner, "_apply_style", _fake_style)
 
         result = await refiner.refine_transcript(FILLER_TEXT, style_profile_id="test-profile")
 
         assert isinstance(result, RefinedText)
-        # style_match_score is set when style_profile_id is provided
-        assert result.style_match_score is not None
+        assert result.style_applied is True
+        # P-16: no style-match measurement exists, so no score is reported
+        # (was a hard-coded 0.85 whenever a profile id was passed).
+        assert result.style_match_score is None
 
     @pytest.mark.asyncio
     async def test_changes_summary_counts(self, monkeypatch):
@@ -503,9 +505,9 @@ class TestRefineTranscriptFull:
         refiner = DictationRefiner()
 
         async def _fake_cleanup(self, raw_text):
-            return self._regex_cleanup(raw_text)
+            return self._regex_cleanup(raw_text), "regex_fallback", "not configured"
 
-        monkeypatch.setattr(DictationRefiner, "_claude_cleanup", _fake_cleanup)
+        monkeypatch.setattr(DictationRefiner, "_llm_cleanup", _fake_cleanup)
 
         result = await refiner.refine_transcript(FILLER_TEXT)
 

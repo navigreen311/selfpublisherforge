@@ -1,1 +1,55 @@
-{}
+{
+  "title": "Pen names",
+  "subtitle": "The author identities your books are published under",
+  "new": "New pen name",
+  "error": {
+    "title": "Failed to load pen names",
+    "fallback": "Something went wrong. Please try again."
+  },
+  "empty": {
+    "title": "No pen names yet",
+    "description": "Create an author identity with its own bio, photo and website, then assign it to projects.",
+    "action": "Create pen name"
+  },
+  "card": {
+    "default": "Default",
+    "photoAlt": "Photo of {name}",
+    "projects": "Projects",
+    "books": "Books",
+    "revenue": "Revenue",
+    "noRevenue": "None recorded"
+  },
+  "actions": {
+    "edit": "Edit",
+    "editNamed": "Edit {name}",
+    "makeDefault": "Make default",
+    "unsetDefault": "Remove default",
+    "delete": "Delete",
+    "deleteNamed": "Delete {name}"
+  },
+  "revenueBasis": "How revenue is counted: {basis}",
+  "form": {
+    "createTitle": "New pen name",
+    "editTitle": "Edit pen name",
+    "description": "New projects without a pen name get the default one.",
+    "name": "Name",
+    "bio": "Bio",
+    "photoUrl": "Photo URL",
+    "website": "Website",
+    "isDefault": "Use as the default for new projects",
+    "nameRequired": "Name is required.",
+    "cancel": "Cancel",
+    "save": "Save"
+  },
+  "delete": {
+    "title": "Delete {name}?",
+    "description": "The pen name is removed. Projects keep their content.",
+    "inUse": "{count} project(s) use this pen name. Move them to another pen name, or leave them without one.",
+    "reassignLabel": "Move projects to",
+    "reassignPlaceholder": "Choose a pen name…",
+    "reassign": "Move and delete",
+    "unassign": "Clear and delete",
+    "confirm": "Delete",
+    "cancel": "Cancel"
+  }
+}

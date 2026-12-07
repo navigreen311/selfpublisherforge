@@ -16,7 +16,7 @@ import dataclasses
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.contracts import SuccessResponse
@@ -24,6 +24,7 @@ from app.core.dependencies import get_current_user
 from app.database import get_db
 from app.modules.specialty.shared import (
     accessibility,
+    asset_store,
     back_matter,
     batch_factory,
     color_management,
@@ -41,6 +42,36 @@ from app.modules.specialty.shared import distributor as distributor_svc
 from app.modules.specialty.shared import metadata_advisor as metadata_advisor_svc
 
 router = APIRouter(prefix="/specialty", tags=["specialty"])
+
+
+# ---------------------------------------------------------------------------
+# Stored specialty assets (illustrations, uploads, line art, SVGs, photos)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/assets/{asset_id}/content",
+    summary="Download a stored specialty-book asset",
+    response_class=Response,
+)
+async def get_specialty_asset_content(
+    asset_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+) -> Response:
+    """Return the bytes of one of the caller's org's specialty assets (404 otherwise)."""
+    data, content_type, file_name = await asset_store.read_asset(db, current_user["org_id"], asset_id)
+    safe_name = "".join(c for c in file_name if c.isalnum() or c in "._-") or "asset"
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_name}"',
+            "Cache-Control": "private, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -119,7 +150,7 @@ async def get_provenance(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    records = await provenance.get_provenance(db, book_type, book_id)
+    records = await provenance.get_provenance(db, book_type, book_id, org_id=current_user["org_id"])
     return SuccessResponse(data={"records": [vars(r) for r in records]})
 
 
@@ -134,7 +165,7 @@ async def export_provenance(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    report = await provenance.export_provenance_report(db, book_type, book_id)
+    report = await provenance.export_provenance_report(db, book_type, book_id, org_id=current_user["org_id"])
     return SuccessResponse(data=report)
 
 
@@ -386,7 +417,7 @@ async def get_batch_job_status(
     current_user: dict = Depends(get_current_user),
 ):
     """Return current status, progress, and cost tracking for a batch job."""
-    result = await batch_factory.get_batch_status(db=db, job_id=job_id)
+    result = await batch_factory.get_batch_status(db=db, job_id=job_id, org_id=current_user["org_id"])
     return SuccessResponse(data=result)
 
 
@@ -459,7 +490,7 @@ async def get_series(
     current_user: dict = Depends(get_current_user),
 ):
     """Return series metadata, branding config, and volume list."""
-    result = await series_manager.get_series(db=db, series_id=series_id)
+    result = await series_manager.get_series(db=db, series_id=series_id, org_id=current_user["org_id"])
     return SuccessResponse(data=dataclasses.asdict(result))
 
 
@@ -476,7 +507,7 @@ async def series_coherence_check(
     """Run a coherence check across all volumes in a series, validating
     branding, naming format, spine layout, and theme consistency.
     """
-    result = await series_manager.check_coherence(db=db, series_id=series_id)
+    result = await series_manager.check_coherence(db=db, series_id=series_id, org_id=current_user["org_id"])
     return SuccessResponse(data=dataclasses.asdict(result))
 
 

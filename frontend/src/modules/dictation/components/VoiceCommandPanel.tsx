@@ -19,7 +19,8 @@ import type { DictationCommand } from "../types";
 
 interface VoiceCommandPanelProps {
   commands: DictationCommand[];
-  onToggle: (id: string, active: boolean) => void;
+  /** Omit when commands cannot be switched off (the server has no toggle). */
+  onToggle?: (id: string, active: boolean) => void;
   onAdd: (phrase: string, action: string) => void;
   onDelete: (id: string) => void;
   isOpen: boolean;
@@ -44,7 +45,7 @@ function CommandRow({
   onDelete,
 }: {
   command: DictationCommand;
-  onToggle: (id: string, active: boolean) => void;
+  onToggle?: (id: string, active: boolean) => void;
   onDelete?: (id: string) => void;
 }) {
   return (
@@ -52,11 +53,13 @@ function CommandRow({
       className="flex items-center gap-3 rounded-md px-3 py-2 transition-colors hover:bg-muted/50"
       role="listitem"
     >
-      <Switch
-        checked={command.active}
-        onCheckedChange={(checked) => onToggle(command.id, checked)}
-        aria-label={`Toggle command: ${command.phrase}`}
-      />
+      {onToggle && (
+        <Switch
+          checked={command.active}
+          onCheckedChange={(checked) => onToggle(command.id, checked)}
+          aria-label={`Toggle command: ${command.phrase}`}
+        />
+      )}
       <div className="flex-1 min-w-0">
         <p className="truncate text-sm font-medium">{command.phrase}</p>
         <p className="truncate text-xs text-muted-foreground">

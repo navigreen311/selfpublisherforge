@@ -1,1 +1,37 @@
-{}
+{
+  "title": "Dictation",
+  "subtitle": "Speak your draft, then refine the transcript into prose",
+  "sessions": {
+    "heading": "Sessions",
+    "new": "New session",
+    "untitled": "Untitled session",
+    "empty": "No dictation sessions yet. Start one to begin dictating.",
+    "loading": "Loading sessions…",
+    "loadError": "Sessions could not be loaded.",
+    "words": "{count} words",
+    "refined": "Refined"
+  },
+  "workspace": {
+    "selectPrompt": "Select a session or start a new one.",
+    "connecting": "Connecting to the dictation service…",
+    "disconnected": "Not connected to the dictation service.",
+    "ended": "This session has ended. You can still refine its transcript.",
+    "transcript": "Transcript",
+    "noTranscript": "Nothing dictated yet.",
+    "saved": "Transcript saved.",
+    "commands": "Voice commands",
+    "refine": "Refine transcript",
+    "refining": "Refining…",
+    "refineNeedsTranscript": "Dictate or save a transcript before refining.",
+    "accepted": "Refined text",
+    "copy": "Copy",
+    "copied": "Copied to clipboard"
+  },
+  "refine": {
+    "aiRefined": "Refined with AI.",
+    "basicOnly": "Basic cleanup only.",
+    "quickHeading": "Refine any text",
+    "quickPlaceholder": "Paste dictated text to clean it up…",
+    "quickButton": "Refine text"
+  }
+}

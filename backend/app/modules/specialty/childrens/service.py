@@ -31,6 +31,9 @@ from app.modules.specialty.models.enums import (
     BookStatus,
     PageLayout,
 )
+from app.modules.specialty.shared import asset_store, image_gen, provenance
+from app.modules.specialty.shared.asset_store import StoredAsset
+from app.modules.specialty.shared.image_gen import GeneratedImage
 
 logger = logging.getLogger(__name__)
 
@@ -147,19 +150,22 @@ async def _llm_generate(prompt: str, system_prompt: str = "", max_tokens: int = 
     )
 
 
-async def _llm_generate_image(prompt: str) -> dict[str, str]:
-    """Refuse: no image-generation provider is wired into specialty books.
+async def _generate_and_store_image(
+    db: AsyncSession,
+    org_id: UUID,
+    path: str,
+    prompt: str,
+    *,
+    orientation: str = "square",
+    metadata: dict[str, Any] | None = None,
+) -> tuple[StoredAsset, GeneratedImage]:
+    """Generate an illustration with the shared image provider and store it.
 
-    This used to ask the *text* LLM to "return a JSON object with
-    'image_url'", which can never yield a real image: with no provider it
-    returned an empty URL (stored and returned with a 200), and with a
-    provider it would return a made-up URL. It now fails loudly with a 503
-    until a real image provider is integrated here.
+    Raises ``SpecialtyImageNotConfiguredError`` (503) when no image provider
+    is configured and a storage error (503) when it cannot be kept -- the
+    caller saves nothing in either case.
     """
-    from app.modules.llm_orchestration.factory import ImageGenerationNotConfiguredError
-
-    logger.warning("Illustration requested but no image provider is integrated (prompt length=%d)", len(prompt))
-    raise ImageGenerationNotConfiguredError()
+    return await image_gen.generate_and_store(db, org_id, path, prompt, orientation=orientation, metadata=metadata)
 
 
 # ---------------------------------------------------------------------------
@@ -666,10 +672,21 @@ async def generate_character_references(db: AsyncSession, org_id: UUID, book_id:
     views = ["front view", "side view", "happy expression close-up", "scared expression close-up"]
     reference_urls: list[str] = []
 
-    for view in views:
+    # All four images are generated and stored before the character row is
+    # touched, so a failure part-way leaves the existing references in place.
+    for index, view in enumerate(views):
         prompt = f"{base_desc}, {view}, {style} illustration style, character reference sheet, white background"
-        result = await _llm_generate_image(prompt)
-        reference_urls.append(result.get("image_url", ""))
+        stored, image = await _generate_and_store_image(
+            db,
+            org_id,
+            f"childrens/{book_id}/characters/{char_id}/reference-{index}",
+            prompt,
+            metadata={"view": view},
+        )
+        reference_urls.append(stored.url)
+        await provenance.create_provenance_record(
+            db, org_id, "childrens", book_id, None, "reference_image", image.model, prompt, None, {"view": view}
+        )
 
     char.reference_images = reference_urls
     await db.flush()
@@ -1343,17 +1360,24 @@ async def generate_illustration(
         f"children's book illustration, high quality, 300 DPI print-ready"
     ).strip()
 
-    result = await _llm_generate_image(full_prompt)
+    stored, image = await _generate_and_store_image(
+        db, org_id, f"childrens/{book_id}/pages/{page_id}/illustration", full_prompt
+    )
 
-    page.illustration_url = result.get("image_url", "")
-    page.metadata_json = page.metadata_json or {}
-    page.metadata_json["illustration_prompt_used"] = full_prompt
-    page.metadata_json["generation_timestamp"] = datetime.now(UTC).isoformat()
-    page.metadata_json["provenance"] = {
-        "model": "image_generation",
-        "prompt_hash": str(hash(full_prompt)),
+    page.illustration_url = stored.url
+    metadata = dict(page.metadata_json or {})
+    metadata["illustration_prompt_used"] = full_prompt
+    metadata["generation_timestamp"] = datetime.now(UTC).isoformat()
+    metadata["illustration_asset_id"] = str(stored.asset_id)
+    metadata["provenance"] = {
+        "model": image.model,
+        "prompt_hash": image.prompt_hash,
         "date": datetime.now(UTC).isoformat(),
     }
+    page.metadata_json = metadata
+    await provenance.create_provenance_record(
+        db, org_id, "childrens", book_id, page_id, "illustration", image.model, full_prompt, None
+    )
     await db.flush()
     await db.refresh(page)
 
@@ -1389,11 +1413,14 @@ async def generate_illustration_variations(
     variations: list[dict[str, Any]] = []
     for i, modifier in enumerate(variation_modifiers, start=1):
         prompt = f"{base_prompt}, {modifier}, {style} style, children's book illustration"
-        result = await _llm_generate_image(prompt)
+        stored, _image = await _generate_and_store_image(
+            db, org_id, f"childrens/{book_id}/pages/{page_id}/variation-{i}", prompt, metadata={"modifier": modifier}
+        )
         variations.append(
             {
                 "variation_index": i,
-                "image_url": result.get("image_url", ""),
+                "image_url": stored.url,
+                "asset_id": str(stored.asset_id),
                 "prompt_used": prompt,
                 "modifier": modifier,
             }
@@ -1409,37 +1436,50 @@ async def upload_page_image(
     page_id: UUID,
     file: UploadFile,
 ) -> dict[str, Any]:
-    """Handle upload of a user's own image for a page.
+    """Store a user's own image for a page through the storage layer.
 
-    In production this would store the file via the storage service.
+    The bytes are checked to be a real PNG/JPEG/WEBP/GIF image; the page's
+    ``illustration_url`` then points at the stored asset.
     """
     await _get_book_or_404(db, org_id, book_id)
     page = await _get_page_or_404(db, org_id, book_id, page_id)
 
-    # Read file content (in production, stream to object storage)
     content = await file.read()
-    file_size = len(content)
-    filename = file.filename or "upload.png"
+    content_type, width, height = asset_store.validate_image(content)
+    filename = (file.filename or "upload").rsplit("/", 1)[-1].rsplit("\\", 1)[-1] or "upload"
 
-    # Placeholder URL (production would use storage service)
-    image_url = f"uploads/childrens/{book_id}/{page_id}/{filename}"
+    stored = await asset_store.store_bytes(
+        db,
+        org_id,
+        f"childrens/{book_id}/pages/{page_id}/illustration.{asset_store.extension_for(content_type)}",
+        content,
+        content_type=content_type,
+        file_name=filename,
+        metadata={"uploaded": True},
+    )
 
-    page.illustration_url = image_url
-    page.metadata_json = page.metadata_json or {}
-    page.metadata_json["upload"] = {
+    page.illustration_url = stored.url
+    metadata = dict(page.metadata_json or {})
+    metadata["illustration_asset_id"] = str(stored.asset_id)
+    metadata["upload"] = {
         "filename": filename,
-        "content_type": file.content_type,
-        "file_size": file_size,
+        "content_type": content_type,
+        "file_size": len(content),
+        "width": width,
+        "height": height,
         "uploaded_at": datetime.now(UTC).isoformat(),
     }
+    page.metadata_json = metadata
     await db.flush()
     await db.refresh(page)
 
     return {
         "page_id": str(page_id),
-        "image_url": image_url,
+        "image_url": stored.url,
+        "asset_id": str(stored.asset_id),
         "filename": filename,
-        "file_size": file_size,
+        "file_size": len(content),
+        "content_type": content_type,
     }
 
 

@@ -163,3 +163,43 @@ def reindex_all_task(self, org_id: str):
         return loop.run_until_complete(_run())
     finally:
         loop.close()
+
+
+@celery_app.task(
+    name="knowledge_vault.reindex_pending",
+    bind=True,
+    max_retries=0,
+    soft_time_limit=300,
+    time_limit=600,
+)
+def reindex_pending_task(self, limit: int = 500):
+    """Drain the durable search-index outbox (``knowledge_index_outbox``).
+
+    Entries written while Elasticsearch was down are queued there in the same
+    transaction as the write. The service also drains a few rows on every
+    successful search or write (beat-free), so this task is only needed to
+    catch up an idle vault; it is safe to run at any interval. Runs under the
+    Celery tenant bypass, so it drains every org's queue.
+    """
+    import asyncio
+
+    from app.database import async_session
+    from app.modules.knowledge_vault.search import KnowledgeSearchService
+    from app.modules.knowledge_vault.service import KnowledgeService
+
+    async def _run():
+        search = KnowledgeSearchService()
+        try:
+            async with async_session() as db:
+                summary = await KnowledgeService(db=db, search=search).reindex_pending(limit=limit)
+                await db.commit()
+        finally:
+            await search.close()
+        logger.info("Knowledge outbox drain: %s", summary)
+        return summary
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(_run())
+    finally:
+        loop.close()

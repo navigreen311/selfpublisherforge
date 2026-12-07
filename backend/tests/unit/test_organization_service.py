@@ -291,123 +291,59 @@ class TestListMembers:
 
 
 # ===========================================================================
-# Invitation Tests
+# Invitations and member removal
 # ===========================================================================
+#
+# P-04 replaced the stubs these classes used to pin (create_invitation saved
+# nothing and returned a made-up row; list_invitations always returned [];
+# remove_member only logged). The real behaviour -- persisted, hashed-token,
+# emailed, accepted, revoked invitations and removal that revokes access -- is
+# tested end to end against a database in
+# tests/integration/test_p04_team.py. What stays here is the part that is
+# still meaningful with a mocked session: the refusals before any write.
 
 
-class TestCreateInvitation:
-    """Tests for create_invitation service function."""
-
-    @pytest.mark.asyncio
-    async def test_creates_invitation(self):
-        """Should create an invitation with correct details (stub)."""
-        mock_db = AsyncMock()
-        org_id = uuid.uuid4()
-
-        result = await service.create_invitation(mock_db, org_id, email="newuser@test.com", role="member")
-
-        assert result.email == "newuser@test.com"
-        assert result.role == "member"
-        assert result.status == "pending"
-        assert result.id is not None
-        assert result.invited_at is not None
-        assert result.expires_at is not None
-
-    @pytest.mark.asyncio
-    async def test_invitation_expiry_is_7_days(self):
-        """Should set invitation to expire in 7 days."""
-        mock_db = AsyncMock()
-        org_id = uuid.uuid4()
-
-        result = await service.create_invitation(mock_db, org_id, email="test@test.com", role="viewer")
-
-        # Check that expires_at is approximately 7 days from invited_at
-        delta = result.expires_at - result.invited_at
-        assert 6 <= delta.days <= 7
-
-    @pytest.mark.asyncio
-    async def test_creates_admin_invitation(self):
-        """Should create invitation with admin role."""
-        mock_db = AsyncMock()
-        org_id = uuid.uuid4()
-
-        result = await service.create_invitation(mock_db, org_id, email="admin@test.com", role="admin")
-
-        assert result.role == "admin"
-
-
-class TestListInvitations:
-    """Tests for list_invitations service function."""
-
-    @pytest.mark.asyncio
-    async def test_returns_empty_list(self):
-        """Should return empty invitations list (stub implementation)."""
-        mock_db = AsyncMock()
-        org_id = uuid.uuid4()
-
-        result = await service.list_invitations(mock_db, org_id)
-
-        assert result.total == 0
-        assert len(result.invitations) == 0
-
-
-# ===========================================================================
-# Member Removal Tests
-# ===========================================================================
+_OWNER = {"user_id": uuid.uuid4(), "org_id": uuid.uuid4(), "role": "owner"}
 
 
 class TestRemoveMember:
-    """Tests for remove_member service function."""
-
-    @pytest.mark.asyncio
-    async def test_removes_member(self):
-        """Should remove an existing member."""
-        org_id = uuid.uuid4()
-        user_id = uuid.uuid4()
-
-        user_row = _make_user_row(user_id=user_id, org_id=org_id)
-        mock_db = AsyncMock()
-
-        user_mock = _mock_user_orm(user_row)
-        result = MagicMock()
-        result.scalar_one_or_none.return_value = user_mock
-        mock_db.execute = AsyncMock(return_value=result)
-
-        # Should not raise
-        await service.remove_member(mock_db, org_id, user_id)
+    """Refusals of remove_member that happen before anything is written."""
 
     @pytest.mark.asyncio
     async def test_member_not_found_raises_404(self):
         """Should raise MEMBER_NOT_FOUND when user doesn't exist."""
-        org_id = uuid.uuid4()
-        user_id = uuid.uuid4()
-
         mock_db = AsyncMock()
         result = MagicMock()
         result.scalar_one_or_none.return_value = None
         mock_db.execute = AsyncMock(return_value=result)
 
         with pytest.raises(AppException) as exc_info:
-            await service.remove_member(mock_db, org_id, user_id)
+            await service.remove_member(mock_db, uuid.uuid4(), uuid.uuid4(), _OWNER)
 
         assert exc_info.value.status_code == 404
         assert exc_info.value.code == "MEMBER_NOT_FOUND"
 
     @pytest.mark.asyncio
-    async def test_member_from_different_org_raises_404(self):
-        """Should raise MEMBER_NOT_FOUND when user belongs to different org."""
-        org_id = uuid.uuid4()
-        different_org_id = uuid.uuid4()
-        user_id = uuid.uuid4()
-
-        # User exists but belongs to different org
+    async def test_non_manager_is_refused_before_any_query(self):
         mock_db = AsyncMock()
-        result = MagicMock()
-        result.scalar_one_or_none.return_value = None  # Query filters by org_id
-        mock_db.execute = AsyncMock(return_value=result)
-
         with pytest.raises(AppException) as exc_info:
-            await service.remove_member(mock_db, org_id, user_id)
+            await service.remove_member(mock_db, uuid.uuid4(), uuid.uuid4(), {**_OWNER, "role": "editor"})
+        assert exc_info.value.status_code == 403
+        mock_db.execute.assert_not_called()
 
-        assert exc_info.value.status_code == 404
-        assert exc_info.value.code == "MEMBER_NOT_FOUND"
+    @pytest.mark.asyncio
+    async def test_cannot_remove_yourself(self):
+        mock_db = AsyncMock()
+        with pytest.raises(AppException) as exc_info:
+            await service.remove_member(mock_db, uuid.uuid4(), _OWNER["user_id"], _OWNER)
+        assert exc_info.value.code == "SELF_REMOVE"
+
+
+class TestCreateInvitationRefusals:
+    @pytest.mark.asyncio
+    async def test_admin_cannot_grant_owner(self):
+        mock_db = AsyncMock()
+        with pytest.raises(AppException) as exc_info:
+            await service.create_invitation(mock_db, uuid.uuid4(), "a@b.com", "owner", {**_OWNER, "role": "admin"})
+        assert exc_info.value.code == "ROLE_ESCALATION"
+        mock_db.execute.assert_not_called()

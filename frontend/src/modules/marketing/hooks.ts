@@ -28,6 +28,7 @@ import type {
   RecentActivityItem,
   SocialGenerateRequest,
   ARCRecipientAdd,
+  ARCSendResult,
 } from "./types";
 
 export type * from "./types";
@@ -230,15 +231,38 @@ export function useCreateARCCampaign() {
   });
 }
 
-export function useSendARCCopies(campaignId: string) {
+/** Toast what the mail server actually accepted (never a blanket "sent"). */
+function toastDelivery(result: ARCSendResult, kind: "copies" | "reminders") {
+  const { sent, failed, attempted } = result.delivery;
+  const noun = kind === "copies" ? "ARC emails" : "reminders";
+  if (attempted === 0) {
+    toast.info(kind === "copies" ? "No pending recipients to send to." : "No recipients are waiting for a review.");
+    return;
+  }
+  if (sent > 0) toast.success(`${sent} of ${attempted} ${noun} sent.`);
+  if (failed.length > 0) {
+    toast.error(`${failed.length} could not be delivered: ${failed.map((f) => f.email).join(", ")}`);
+  }
+}
+
+/**
+ * Email ARC copies (POST /arc/{id}/send). The campaign id is given to the hook
+ * or, for a table of campaigns, per call as `campaign_id`. The server answers
+ * 503 when email is not configured; nothing is marked sent then.
+ */
+export function useSendARCCopies(campaignId?: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (payload: { recipient_ids?: string[]; custom_message?: string }) => {
-      const { data } = await api.post<SuccessResponse<ARCCampaign>>(`/api/v1/marketing/arc/${campaignId}/send`, payload);
-      return data.data;
+    mutationFn: async (payload: { campaign_id?: string; recipient_ids?: string[]; custom_message?: string }) => {
+      const { campaign_id, ...body } = payload;
+      const id = campaign_id ?? campaignId;
+      if (!id) throw new Error("No ARC campaign selected");
+      const { data } = await api.post<ARCSendResult>(`/api/v1/marketing/arc/${id}/send`, body);
+      return data;
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
+      if (result?.delivery) toastDelivery(result, "copies");
       queryClient.invalidateQueries({ queryKey: MARKETING_KEYS.arcCampaigns });
     },
     onError: (error) => {
@@ -386,20 +410,21 @@ export function useAddARCRecipients(campaignId: string) {
   });
 }
 
+/** Email a review reminder to this campaign's recipients who have not reviewed yet. */
 export function useSendARCReminder(campaignId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: async (payload?: { custom_message?: string }) => {
-      const { data } = await api.post<SuccessResponse<ARCCampaign>>(
+      const { data } = await api.post<ARCSendResult>(
         `/api/v1/marketing/arc/${campaignId}/send-reminder`,
         payload || {}
       );
-      return data.data;
+      return data;
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
+      if (result?.delivery) toastDelivery(result, "reminders");
       queryClient.invalidateQueries({ queryKey: MARKETING_KEYS.arcCampaign(campaignId) });
-      toast.success("Reminder sent successfully");
     },
     onError: (error) => {
       toast.error(extractApiError(error));

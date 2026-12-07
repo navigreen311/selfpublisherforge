@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -12,7 +12,14 @@ import {
   Loader2,
   CheckCircle2,
 } from "lucide-react";
-import { OnboardingWizard, type WizardStep } from "@/components/shared/onboarding-wizard";
+import type { WizardStep } from "@/components/shared/onboarding-wizard";
+import { PageSkeleton } from "@/components/ui/skeleton";
+import {
+  useOnboardingState,
+  useSaveOnboardingState,
+  type OnboardingStep,
+} from "@/modules/preferences/hooks";
+import { ResumableWizard } from "./_components/ResumableWizard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -30,10 +37,10 @@ import { cn } from "@/lib/utils";
 // Types
 // ---------------------------------------------------------------------------
 
-interface CreateBookResponse {
+interface CreateProjectResponse {
   id: string;
   title: string;
-  type: string;
+  type?: string;
   status: string;
 }
 
@@ -353,8 +360,17 @@ function AIGenerationStep({
 // Onboarding Page
 // ---------------------------------------------------------------------------
 
+const STEP_IDS: OnboardingStep[] = ["welcome", "project", "kdp", "ai"];
+
 export default function OnboardingPage() {
   const router = useRouter();
+
+  // -- Persisted progress (User.onboarding_state via /api/v1/preferences/onboarding) --
+  const onboarding = useOnboardingState();
+  const saveOnboarding = useSaveOnboardingState();
+  const [restored, setRestored] = useState(false);
+  const [initialStep, setInitialStep] = useState(0);
+  const restoreStarted = useRef(false);
 
   // -- Step 2 state: Create Project --
   const [bookTitle, setBookTitle] = useState("");
@@ -377,16 +393,71 @@ export default function OnboardingPage() {
     setTouched((prev) => ({ ...prev, [field]: true }));
   }, []);
 
+  // -- Persistence helpers --
+
+  const persist = useCallback(
+    (body: Parameters<typeof saveOnboarding.mutate>[0]) => {
+      // Progress saving must never block the wizard; a failed save only
+      // means the next visit resumes from the previous saved step.
+      saveOnboarding.mutate(body);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  // Restore the saved resume point once.
+  useEffect(() => {
+    if (restoreStarted.current || onboarding.isLoading) return;
+    restoreStarted.current = true;
+    const state = onboarding.data;
+    (async () => {
+      if (state?.status === "in_progress" && state.step) {
+        setInitialStep(Math.max(0, STEP_IDS.indexOf(state.step)));
+      }
+      if (state?.status === "in_progress" && state.project_id) {
+        try {
+          const { data } = await api.get<CreateProjectResponse>(`/api/v1/projects/${state.project_id}`);
+          setProjectId(data.id);
+          setBookTitle(data.title);
+          setProjectCreated(true);
+        } catch {
+          // The project is gone; the user can create a new one.
+        }
+      }
+      setRestored(true);
+    })();
+  }, [onboarding.isLoading, onboarding.data]);
+
+  const handleStepChange = useCallback(
+    (index: number) => {
+      persist({ status: "in_progress", step: STEP_IDS[index], project_id: projectId });
+    },
+    [persist, projectId]
+  );
+
+  const finish = useCallback(
+    async (status: "completed" | "skipped") => {
+      try {
+        await saveOnboarding.mutateAsync({ status, project_id: projectId });
+      } catch {
+        // Still let the user leave; the wizard will offer itself again.
+      }
+      router.push("/dashboard");
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectId, router]
+  );
+
   // -- Mutations --
 
-  // Step 2: Create a project via POST /api/v1/books
+  // Step 2: Create a project via POST /api/v1/projects/ (there is no /api/v1/books route)
   const createProjectMutation = useMutation<
-    CreateBookResponse,
+    CreateProjectResponse,
     Error,
     { title: string; type: string; genre: string }
   >({
     mutationFn: async (payload) => {
-      const { data } = await api.post<CreateBookResponse>("/api/v1/books", {
+      const { data } = await api.post<CreateProjectResponse>("/api/v1/projects/", {
         title: payload.title,
         type: payload.type,
         genre: payload.genre,
@@ -397,6 +468,7 @@ export default function OnboardingPage() {
       setProjectId(data.id);
       setProjectCreated(true);
       toast.success("Project created successfully!");
+      persist({ status: "in_progress", step: "project", project_id: data.id });
     },
     onError: (error) => {
       toast.error(extractApiError(error));
@@ -548,12 +620,18 @@ export default function OnboardingPage() {
     },
   ];
 
+  if (!restored) {
+    return <PageSkeleton />;
+  }
+
   return (
     <div className="min-h-[80vh] flex items-center justify-center py-8">
-      <OnboardingWizard
+      <ResumableWizard
         steps={steps}
-        onComplete={() => router.push("/dashboard")}
-        onSkip={() => router.push("/dashboard")}
+        initialStep={initialStep}
+        onStepChange={handleStepChange}
+        onComplete={() => finish("completed")}
+        onSkip={() => finish("skipped")}
         isLoading={createProjectMutation.isPending}
       />
     </div>

@@ -253,6 +253,15 @@ export interface EmergencyStopResponse {
   tasks_cancelled: number;
   workflows_cancelled: number;
   message: string;
+  emergency_stop_active?: boolean;
+}
+
+/** GET /agents/emergency-stop and POST /agents/emergency-stop/resume. */
+export interface EmergencyStopStatus {
+  emergency_stop_active: boolean;
+  stopped_at: string | null;
+  resumed_at: string | null;
+  message?: string | null;
 }
 
 // ---------------------------------------------------------------------------

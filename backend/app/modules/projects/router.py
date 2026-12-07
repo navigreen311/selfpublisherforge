@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, require_role
 from app.database import get_db
+from app.modules.pen_names.schemas import ProjectPenNameRequest
 from app.modules.projects import schemas, service
 from app.schemas.common import MessageResponse
 
@@ -57,6 +58,7 @@ async def create_project(
         content_rating=body.content_rating,
         has_ai_content=body.has_ai_content,
         is_public_domain=body.is_public_domain,
+        pen_name_id=body.pen_name_id,
     )
 
 
@@ -77,6 +79,8 @@ async def list_projects(
     book_type: str | None = None,
     search: str | None = None,
     sort: str | None = None,
+    tag: str | None = None,
+    pen_name_id: UUID | None = None,
     current_user=Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -91,6 +95,8 @@ async def list_projects(
         book_type=book_type,
         search=search,
         sort=sort,
+        tag=tag,
+        pen_name_id=pen_name_id,
     )
 
     return await service.list_projects(db, org_id, request)
@@ -179,5 +185,24 @@ async def delete_project(
         project_id=project_id,
         org_id=current_user["org_id"],
         user_role=current_user["role"],
+        actor_user_id=current_user.get("user_id"),
     )
     return MessageResponse(message=f"Project {project_id} deleted successfully")
+
+
+# ---------------------------------------------------------------------------
+# PUT /projects/{project_id}/pen-name
+# ---------------------------------------------------------------------------
+@router.put(
+    "/{project_id}/pen-name",
+    response_model=schemas.ProjectResponse,
+    summary="Assign pen name",
+    description="Assign one of the organization's pen names to the project; `null` clears it.",
+)
+async def assign_pen_name(
+    project_id: UUID,
+    body: ProjectPenNameRequest,
+    current_user=Depends(require_role(*WRITE_ROLES)),
+    db: AsyncSession = Depends(get_db),
+):
+    return await service.assign_pen_name(db, current_user["org_id"], project_id, body.pen_name_id)

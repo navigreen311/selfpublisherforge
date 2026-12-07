@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
   Card,
   CardHeader,
@@ -10,11 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useTranslations } from "@/hooks/use-translations";
-import {
-  useARCCampaigns,
-  useSendARCReminder,
-  useCreateARCCampaign,
-} from "@/modules/reviews/hooks";
+import { useARCCampaigns, useCreateARCCampaign } from "@/modules/reviews/hooks";
 import type { ARCCampaign } from "@/modules/reviews/hooks";
 
 interface ARCManagerProps {
@@ -38,17 +35,12 @@ function getDaysRemaining(deadline: string | null): number | null {
 export function ARCManager({ bookId }: ARCManagerProps) {
   const t = useTranslations("reviews");
   const { data: campaigns, isLoading } = useARCCampaigns();
-  const sendReminder = useSendARCReminder();
   const createCampaign = useCreateARCCampaign();
   const [creatingCampaign, setCreatingCampaign] = useState(false);
 
   const filteredCampaigns = bookId
     ? campaigns?.filter((c) => c.book_id === bookId)
     : campaigns;
-
-  const handleSendReminder = (campaignId: string) => {
-    sendReminder.mutate(campaignId);
-  };
 
   const handleCreateCampaign = () => {
     if (!bookId) return;
@@ -138,20 +130,13 @@ export function ARCManager({ bookId }: ARCManagerProps) {
                     </div>
                   </div>
 
-                  {/* Right: action buttons */}
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Button variant="outline" size="sm">
-                      {t("acquisition.viewDetails")}
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => handleSendReminder(campaign.id)}
-                      disabled={
-                        sendReminder.isPending || campaign.status === "completed"
-                      }
-                    >
-                      {t("acquisition.sendReminder")}
+                  {/* Recipients and sending are managed with the campaign in Marketing. */}
+                  <div className="flex shrink-0 items-center gap-2 text-sm text-muted-foreground">
+                    <span>
+                      {t("acquisition.recipients", { count: campaign.recipients.length })}
+                    </span>
+                    <Button variant="outline" size="sm" asChild>
+                      <Link href="/marketing">{t("acquisition.manageInMarketing")}</Link>
                     </Button>
                   </div>
                 </div>

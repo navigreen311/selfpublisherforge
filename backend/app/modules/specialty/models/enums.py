@@ -188,13 +188,24 @@ class AnswerKeyPosition(str, enum.Enum):
 
 
 class BookType(str, enum.Enum):
-    """Type of specialty book."""
+    """Type of book a specialty record (series, provenance, batch...) refers to.
+
+    The first five are the specialty studios. ``fiction`` and ``nonfiction``
+    are general trade books, so ``book_series`` can hold a trade series (the
+    KENP read-through case P-10's series analytics reads); migration 042 adds
+    them, and the missing ``comic``/``cookbook``, to the Postgres enum.
+    """
 
     childrens = "childrens"
     coloring = "coloring"
     puzzle = "puzzle"
     comic = "comic"
     cookbook = "cookbook"
+    fiction = "fiction"
+    nonfiction = "nonfiction"
+
+
+SERIES_BOOK_TYPES: tuple[str, ...] = tuple(t.value for t in BookType)
 
 
 class CookbookType(str, enum.Enum):
