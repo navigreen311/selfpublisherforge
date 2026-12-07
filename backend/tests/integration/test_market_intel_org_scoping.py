@@ -47,6 +47,7 @@ def _sample_market_client(monkeypatch):
 
     monkeypatch.setattr(mi_service, "get_amazon_client", MockAmazonClient)
 
+
 ORG_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
 ORG_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
