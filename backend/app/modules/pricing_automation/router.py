@@ -403,6 +403,26 @@ async def run_strategy(
     return SuccessResponse(data=result)
 
 
+@router.get(
+    "/recommendations",
+    response_model=SuccessResponse[list[dict]],
+    summary="Price recommendations",
+    description=(
+        "Price recommendation for each book in the organization's active strategies, computed from the "
+        "book's own royalty history (or tracked competitor prices for competitive_match). Each item states "
+        "its method and data_state; insufficient data gives no price."
+    ),
+)
+async def list_recommendations(
+    book_id: UUID | None = Query(default=None),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List price recommendations without running (or applying) any strategy."""
+    result = await strategy_manager.list_recommendations(db, current_user["org_id"], book_id=book_id)
+    return SuccessResponse(data=result)
+
+
 # ──────────────────── Scheduled Price Changes ────────────────────
 
 

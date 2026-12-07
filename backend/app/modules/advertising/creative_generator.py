@@ -140,6 +140,9 @@ CONSTRAINTS:
 - Body text max length: {constraints["body_max_length"]} characters
 - Available CTAs: {cta_options}
 - {constraints["guidelines"]}
+- Do not invent reviews, quotes, star ratings, awards, sales figures, rankings or
+  popularity claims (e.g. "bestselling", "thousands of readers"). Use only facts
+  given in the book details above.
 
 OUTPUT FORMAT (JSON array):
 [
@@ -220,14 +223,17 @@ Respond ONLY with the JSON array, no other text."""
                 reasoning="Discovery angle - appeals to reader curiosity",
             ),
             GeneratedCreative(
-                headline=_truncate(f"{title} - A Must-Read", constraints["headline_max_length"]),
+                headline=_truncate(f"{title} - Made for {audience}", constraints["headline_max_length"]),
                 body_text=_truncate(
-                    f"Join thousands of {audience} who have already discovered {title}. "
-                    f"This {genre} masterpiece will keep you turning pages.",
+                    f"Written for {audience} who want a {genre} story that keeps them turning pages. "
+                    f"Read the first chapter of {title} today.",
                     constraints["body_max_length"],
                 ),
                 call_to_action=cta_options[1] if len(cta_options) > 1 else cta_options[0],
-                reasoning="Social proof angle - emphasizes popularity",
+                # The template used to claim "thousands of readers" for a book
+                # it knows nothing about. Social proof belongs in an ad only
+                # when it is real, so the template uses a reader-identity angle.
+                reasoning="Reader-identity angle - speaks to the target audience",
             ),
             GeneratedCreative(
                 headline=_truncate(f"New Release: {title}", constraints["headline_max_length"]),

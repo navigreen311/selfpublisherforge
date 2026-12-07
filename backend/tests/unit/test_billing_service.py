@@ -63,10 +63,24 @@ def _make_org_row(
 
 
 def _mock_db_with_row(row: dict) -> AsyncMock:
-    """Return an AsyncMock db session whose execute returns the given row."""
+    """Return an AsyncMock db session whose execute returns the given row.
+
+    ``scalar`` answers the usage COUNTs (projects / agent_tasks, P-19) from
+    the row's ``projects_count`` / ``ai_generations_today`` stand-in numbers.
+    """
     mock_db = AsyncMock()
     mock_result = MagicMock()
     mock_result.mappings.return_value.first.return_value = row
+
+    async def _scalar(query, params=None):
+        sql = str(query)
+        if "FROM projects" in sql:
+            return row.get("projects_count", 0)
+        if "FROM agent_tasks" in sql:
+            return row.get("ai_generations_today", 0)
+        return 0
+
+    mock_db.scalar = AsyncMock(side_effect=_scalar)
     mock_db.execute = AsyncMock(return_value=mock_result)
     mock_db.flush = AsyncMock()
     return mock_db
@@ -414,11 +428,11 @@ class TestWebhookHandling:
         """Helper to mock idempotency checks."""
         return patch(
             "app.modules.billing.webhook_handlers.is_event_processed", new_callable=AsyncMock, return_value=False
-        ), patch("app.modules.billing.webhook_handlers.mark_event_processed", new_callable=AsyncMock)
+        ), patch("app.modules.billing.webhook_handlers.claim_event", new_callable=AsyncMock, return_value=True)
 
     @pytest.mark.asyncio
     @patch("app.modules.billing.webhook_handlers.is_event_processed", new_callable=AsyncMock)
-    @patch("app.modules.billing.webhook_handlers.mark_event_processed", new_callable=AsyncMock)
+    @patch("app.modules.billing.webhook_handlers.claim_event", new_callable=AsyncMock, return_value=True)
     @patch("app.modules.billing.service.stripe")
     async def test_subscription_created_updates_org(self, mock_stripe, mock_mark, mock_is_processed):
         mock_is_processed.return_value = False  # Event not processed yet
@@ -456,7 +470,7 @@ class TestWebhookHandling:
 
     @pytest.mark.asyncio
     @patch("app.modules.billing.webhook_handlers.is_event_processed", new_callable=AsyncMock)
-    @patch("app.modules.billing.webhook_handlers.mark_event_processed", new_callable=AsyncMock)
+    @patch("app.modules.billing.webhook_handlers.claim_event", new_callable=AsyncMock, return_value=True)
     @patch("app.modules.billing.service.stripe")
     async def test_subscription_deleted_sets_free(self, mock_stripe, mock_mark, mock_is_processed):
         mock_is_processed.return_value = False
@@ -497,7 +511,7 @@ class TestWebhookHandling:
 
     @pytest.mark.asyncio
     @patch("app.modules.billing.webhook_handlers.is_event_processed", new_callable=AsyncMock)
-    @patch("app.modules.billing.webhook_handlers.mark_event_processed", new_callable=AsyncMock)
+    @patch("app.modules.billing.webhook_handlers.claim_event", new_callable=AsyncMock, return_value=True)
     @patch("app.modules.billing.service.stripe")
     async def test_subscription_updated_processed(self, mock_stripe, mock_mark, mock_is_processed):
         """customer.subscription.updated events should be processed."""
@@ -566,7 +580,7 @@ class TestWebhookHandling:
 
     @pytest.mark.asyncio
     @patch("app.modules.billing.webhook_handlers.is_event_processed", new_callable=AsyncMock)
-    @patch("app.modules.billing.webhook_handlers.mark_event_processed", new_callable=AsyncMock)
+    @patch("app.modules.billing.webhook_handlers.claim_event", new_callable=AsyncMock, return_value=True)
     @patch("app.modules.billing.service.stripe")
     async def test_invoice_paid_sets_active(self, mock_stripe, mock_mark, mock_is_processed):
         mock_is_processed.return_value = False
@@ -595,7 +609,7 @@ class TestWebhookHandling:
 
     @pytest.mark.asyncio
     @patch("app.modules.billing.webhook_handlers.is_event_processed", new_callable=AsyncMock)
-    @patch("app.modules.billing.webhook_handlers.mark_event_processed", new_callable=AsyncMock)
+    @patch("app.modules.billing.webhook_handlers.claim_event", new_callable=AsyncMock, return_value=True)
     @patch("app.modules.billing.webhook_handlers.get_payment_attempt_count", new_callable=AsyncMock)
     @patch("app.modules.billing.service.stripe")
     async def test_invoice_payment_failed_sets_past_due(self, mock_stripe, mock_count, mock_mark, mock_is_processed):
@@ -628,7 +642,7 @@ class TestWebhookHandling:
 
     @pytest.mark.asyncio
     @patch("app.modules.billing.webhook_handlers.is_event_processed", new_callable=AsyncMock)
-    @patch("app.modules.billing.webhook_handlers.mark_event_processed", new_callable=AsyncMock)
+    @patch("app.modules.billing.webhook_handlers.claim_event", new_callable=AsyncMock, return_value=True)
     @patch("app.modules.billing.service.stripe")
     async def test_subscription_event_without_org_id_resolves_from_customer(
         self, mock_stripe, mock_mark, mock_is_processed

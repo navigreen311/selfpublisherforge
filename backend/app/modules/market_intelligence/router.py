@@ -21,6 +21,7 @@ from app.modules.market_intelligence.schemas import (
     KeywordData,
     KeywordResearchRequest,
     KeywordResearchResponse,
+    MarketDataStatus,
     MarketSnapshot,
     MarketTrendsResponse,
     NicheAnalysisRequest,
@@ -33,6 +34,25 @@ router = APIRouter()
 
 def _service() -> MarketIntelligenceService:
     return MarketIntelligenceService()
+
+
+# ------------------------------------------------------------------
+# Data source status
+# ------------------------------------------------------------------
+
+
+@router.get(
+    "/status",
+    response_model=MarketDataStatus,
+    summary="Market data source",
+    description=(
+        "Whether Amazon market data is connected. When it is not (no PA-API credentials), every "
+        "market-data endpoint answers 503 MARKET_DATA_NOT_CONNECTED instead of showing figures."
+    ),
+)
+async def market_data_status(current_user: dict = Depends(get_current_user)):
+    """Report the market data source (amazon_paapi / not_connected)."""
+    return _service().status()
 
 
 # ------------------------------------------------------------------
@@ -273,7 +293,7 @@ async def ai_summary(
     body: dict,
     current_user: dict = Depends(get_current_user),
 ):
-    """Generate AI market summary."""
+    """AI market summary: not implemented, and the body says so (no invented content)."""
     return {
         "summary": "AI analysis pending implementation",
         "content_gaps": [],
@@ -297,5 +317,8 @@ async def save_search(
     body: dict,
     current_user: dict = Depends(get_current_user),
 ):
-    """Save a search."""
-    return {"status": "saved"}
+    """Saved searches are not implemented; say so instead of claiming success.
+
+    This used to answer ``{"status": "saved"}`` without storing anything.
+    """
+    raise HTTPException(status_code=501, detail="Saved searches are not available yet; nothing was saved.")

@@ -1,3 +1,4 @@
+# P-22 escalations
 # Escalation from P-06 (webhooks)
 
 ## `frontend/src/components/providers.tsx` does not load the new i18n namespaces
@@ -22,23 +23,64 @@ removed; `/settings/webhooks` uses the global provider.
 `supportedNamespaces` into `providers.tsx` (or build the map from `config.ts`).
 # P-01 escalation
 
-## `backend/app/models/user.py` — edited (needs coordinator acknowledgement)
+Files P-22 needed but does not own. Everything below works without them; each
+item says what is missing until it lands.
 
-**What:** two columns added to `User`: `failed_login_count` (int, default 0)
-and `last_failed_login_at` (timestamptz, nullable). Nothing else in the file
-changed.
+## 1. Mount `<PreferencesSync />` in the dashboard layout (shared file)
 
-**Why:** T-045 asks for failed logins to be recorded "on the user or a
-login_attempts table", and slot 027 is P-01's. The `users` table's model lives
-in `app/models/user.py`, not under `app/modules/users/**`. The alternative, a
-`login_attempts` model inside `app/modules/auth/`, would not be imported by the
-model barrel (`app/models/__init__.py`, which P-01 must not touch), so CI's
-`alembic check` would see a table the metadata does not know and fail.
+- File: `frontend/src/app/(dashboard)/layout.tsx`
+- Change: `import { PreferencesSync } from "@/modules/preferences/components/PreferencesSync";`
+  and render `<PreferencesSync />` once inside `DashboardLayout` (it renders nothing).
+- Why: it is the sync-on-login effect. It loads the saved theme from the profile
+  when a user signs in (server wins; localStorage stays as the cache), saves
+  every later theme change (including the header toggle) to the profile, and
+  sends a `/dashboard` visit to the user's default landing page once per login.
+- Until then: it runs only on the P-22 pages (`/favorites`, `/settings/preferences`),
+  so the theme syncs when the user visits one of them, not at sign-in.
 
-No other package's card lists `app/models/user.py`. P-08 (D-8) may later drop
-`users.preferences` from the same file; that is a different hunk and merges
-cleanly.
+## 2. Add a "Preferences" tab to the settings layout (shared file)
 
+- File: `frontend/src/app/(dashboard)/settings/layout.tsx`
+- Change: add `{ label: "Preferences", href: "/settings/preferences" }` to `TABS`
+  (after "Profile" reads best).
+- Until then: the page works at `/settings/preferences` but has no tab.
+
+## 3. One shared helper for encrypting secrets at rest (core)
+
+- P-06 has a Fernet helper inside `webhooks/signing.py`; the card forbids importing
+  it across packages, and `core/` has none. P-22 therefore has its own,
+  `settings/integrations/crypto.py`. Same pattern (Fernet, key = SHA-256 of a
+  context string + `SECRET_KEY`), but its own context string, so neither can
+  decrypt the other's tokens.
+- Ask: a `core/secret_box.py` (or similar) that both import, with key rotation
+  (MultiFernet) planned in. Moving to it does not need a data migration if it
+  keeps each caller's context string.
+
+## 4. The language preference is saved but not applied
+
+- `frontend/src/components/providers.tsx` hard-codes `locale="en"`, and the es/de
+  message files belong to P-24. The preferences tab says so on screen
+  ("The interface is currently shown in English only.").
+- Ask: once translations ship, the provider should read `language` from
+  `GET /api/v1/preferences`.
+
+## 5. Default landing page at login (P-01's `use-auth.ts`)
+
+- `useAuth().login` always does `router.push("/dashboard")`. With item 1 mounted,
+  PreferencesSync redirects to the saved landing page once per login. Doing it in
+  `login()` would skip the brief dashboard render.
+
+## Where other packages can add the pin toggle
+
+`import { PinToggle } from "@/modules/preferences/components/PinToggle";`
+
+- `/projects/[id]`: `<PinToggle itemType="project" itemId={project.id} />` (P-09)
+- `/writing/[bookId]`: `<PinToggle itemType="book" itemId={bookId} />` (book owner)
+- Any page: `<PinToggle itemType="page" itemId="/royalties" label="Royalties" />`.
+  Candidates: `/royalties`, `/tax`, `/forecast` (P-05), `/series` (P-10),
+  `/pen-names` (P-09), `/proof-orders` (P-11), `/team` (P-04).
+
+P-22 added it only to its own `/settings/integrations` page.
 - `app/config.py:48` `DEFAULT_LLM_MODEL = "claude-sonnet-4-5-20250929"` is a dated,
   previous-generation ID. Nothing in the orchestration router reads it. FX-06
   moved the router's `ModelID` enum to `claude-opus-5-5` / `claude-sonnet-5-5` /
@@ -328,3 +370,27 @@ member>` and `org_id = get_current_org()`. P-04 additionally records its own
 `member.removed` / `member.left` row with the real actor, so nothing is lost,
 but P-01 may want an `actor_user_id` parameter on that function.
 No other file outside the card's list was touched.
+
+
+# P-18 escalations
+
+## E-1: `competitor_books.asin` is unique across all organisations
+
+- **What:** migration 001 created `competitor_books` with `UniqueConstraint("asin")`
+  (and `models/market.py` declares `competitor_books_asin_key`). Tracked competitors are
+  per-org rows (`org_id` set), so a second organisation cannot track an ASIN that another
+  organisation already tracks.
+- **What P-18 does meanwhile:** `POST /api/v1/competitors` answers 409
+  `ASIN_NOT_TRACKABLE` ("cannot be tracked right now") for that case and leaves the other
+  org's row untouched (test: `test_duplicate_and_cross_org_asin`). The 409 itself tells the
+  caller that *some* org tracks the ASIN; no data of that org is returned.
+- **Needs:** a migration slot (P-18 has none) to replace the constraint with
+  `UNIQUE (org_id, asin)` and the matching change in `app/models/market.py` (not a P-18 file).
+  After that, drop the 409 branch in `competitor_finder/tracking.py::add_competitor`.
+
+## E-2: custom alert rules have no evaluator (follow-up, not blocking)
+
+- Alerts come only from `tasks/competitor_finder.check_competitor_alerts` (fixed thresholds),
+  which is not in the beat schedule (`tasks/config.py`). P-18 removed the rule-creation
+  endpoint (it only echoed the body). Scheduling the checker and any user-defined rules
+  belong to P-23 (tasks/**).

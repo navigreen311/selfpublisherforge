@@ -60,8 +60,10 @@ export interface OrgFilters {
 
 export interface AuditLogFilters {
   user_id?: string;
+  /** Exact action, or a prefix ending in "." (e.g. "auth."). */
   action?: string;
   resource_type?: string;
+  org_id?: string;
   start_date?: string;
   end_date?: string;
 }
@@ -87,12 +89,15 @@ export interface PlatformStatsDetailed {
 
 export interface ActivityLogEntry {
   id: string;
+  user_id?: string | null;
   user_name: string;
   user_email: string;
+  org_id?: string | null;
   action: string;
-  resource_type?: string;
-  resource_id?: string;
-  details?: Record<string, unknown>;
+  resource_type?: string | null;
+  resource_id?: string | null;
+  details?: Record<string, unknown> | null;
+  ip_address?: string | null;
   created_at: string;
 }
 
@@ -115,6 +120,8 @@ export interface InviteUserPayload {
   email: string;
   role: string;
   message?: string;
+  /** Organization to invite into (default: the admin's own). */
+  org_id?: string;
 }
 
 export interface UpdateUserPayload {
@@ -128,9 +135,11 @@ export interface AdminOrgDetail {
   name: string;
   slug: string;
   plan_tier: string;
+  subscription_status?: string | null;
   owner_name: string;
   member_count: number;
   books_count: number;
+  projects_count?: number;
   storage_used_bytes: number;
   storage_limit_bytes: number;
   feature_toggles: Record<string, boolean>;
@@ -139,25 +148,69 @@ export interface AdminOrgDetail {
 
 export interface UpdateOrgPayload {
   name?: string;
-  feature_toggles?: Record<string, boolean>;
+  /** flag key -> override (null clears the override) */
+  feature_toggles?: Record<string, boolean | null>;
+}
+
+export interface UsageMeterData {
+  used: number;
+  /** null = unlimited (or not limited by the plan) */
+  limit: number | null;
+  percentage: number | null;
+  /** How the figure is counted (shown next to it). */
+  basis: string;
+}
+
+export interface BillingInvoice {
+  id: string;
+  /** Dollars (the invoices table stores Numeric(10,2)). */
+  amount: number;
+  currency: string | null;
+  description: string | null;
+  status: string | null;
+  period_start: string | null;
+  period_end: string | null;
+  pdf_url: string | null;
+  created_at: string | null;
 }
 
 export interface BillingOverviewData {
+  org_id: string | null;
+  plan_tier: string;
   plan_name: string;
+  /** Dollars per month, list price. */
   plan_price: number;
-  next_billing?: string;
+  subscription_status: string | null;
+  stripe_subscription_id: string | null;
+  has_stripe_customer: boolean;
+  cancel_at_period_end: boolean;
+  current_period_start: string | null;
+  next_billing: string | null;
   usage: {
-    tokens: { used: number; limit: number };
-    storage: { used: number; limit: number };
-    users: { used: number; limit: number };
-    books: { used: number; limit: number };
+    projects: UsageMeterData;
+    ai_generations_today: UsageMeterData;
+    ai_tokens_month: UsageMeterData;
   };
-  invoices: {
-    id: string;
-    date: string;
-    description: string;
-    amount: number;
-    status: string;
-    pdf_url?: string;
-  }[];
+  invoices: BillingInvoice[];
+}
+
+export interface FeatureFlag {
+  key: string;
+  /** Alias of key returned by the API. */
+  flag_key?: string;
+  enabled: boolean;
+  description: string | null;
+  /** org id -> override value */
+  overrides: Record<string, boolean>;
+  /** false for a code-known flag no admin has written yet (shown with its default). */
+  persisted: boolean;
+}
+
+export interface FeatureFlagsResponse {
+  flags: FeatureFlag[];
+}
+
+export interface ActivityLogResponse {
+  activities: ActivityLogEntry[];
+  total: number;
 }

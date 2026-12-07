@@ -19,6 +19,23 @@ from app.main import create_app
 
 BASE = "/api/v1/market"
 
+
+@pytest.fixture(autouse=True)
+def _sample_market_client(monkeypatch):
+    """Inject the labelled sample Amazon client explicitly (P-17).
+
+    The factory no longer falls back to synthetic data when PA-API is not
+    configured (it answers 503 MARKET_DATA_NOT_CONNECTED instead, covered in
+    tests/integration/test_p17_market_data_honesty.py). These tests exercise
+    the endpoints' plumbing, so they opt in to the sample client, whose
+    responses say data_source="sample".
+    """
+    from app.modules.market_intelligence import service as mi_service
+    from app.modules.market_intelligence.amazon_client import MockAmazonClient
+
+    monkeypatch.setattr(mi_service, "get_amazon_client", MockAmazonClient)
+
+
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000099")
 

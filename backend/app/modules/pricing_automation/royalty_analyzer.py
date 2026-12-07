@@ -13,12 +13,11 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# Try to import SalesData if it exists in the analytics module; fall back gracefully.
-try:
-    from app.modules.analytics.models import SalesData  # type: ignore[import-untyped]
-except ImportError:
-    SalesData = None  # type: ignore[assignment,misc]
-
+# The analysis used to import ``analytics.models.SalesData``, a model that
+# does not exist, so it always fell through to an empty result (and then told
+# the author every book was "priced within optimal royalty tiers"). It now
+# reads the imported royalty records (analytics, read only).
+from app.modules.analytics.models import RoyaltyRecord
 
 # KDP royalty tiers for ebooks
 ROYALTY_70_MIN = 2.99
@@ -75,91 +74,118 @@ def _generate_optimization_tips(rows: list[dict]) -> list[str]:
                 f"profitability."
             )
 
-    if not tips:
+    if not tips and rows:
         tips.append(
-            "All books are priced within optimal royalty tiers. "
-            "Consider A/B testing price points to maximize revenue."
+            "Every book with sales in this period is priced inside the KDP 70% ebook royalty band "
+            "(or above the paperback floor used here). A/B testing price points can show which earns more."
         )
+    if not rows:
+        tips.append("No royalty records for this period yet. Import a royalty report to see the breakdown.")
 
     return tips
 
 
 async def get_royalty_analysis(db: AsyncSession, org_id: UUID, period: str = "30d") -> dict:
-    """Return per-book royalty breakdown with optimization tips.
+    """Per-book royalty breakdown from the org's imported royalty records.
 
-    If SalesData model is available, queries actual sales records.
-    Otherwise returns a mock/demo analysis structure.
+    Groups royalty records whose period ends inside the window by book and
+    format. ``revenue`` is gross revenue, ``royalty`` is the royalty the
+    report says was earned, ``royalty_rate`` is royalty / revenue as
+    reported, and ``price`` is the latest list price seen. Duplicate imports
+    of the same period are counted once. No records gives an empty breakdown
+    and says so in the tips.
     """
-    # Parse period
     period_stripped = period.strip().lower()
-    if period_stripped.endswith("d"):
-        days = int(period_stripped[:-1])
-    elif period_stripped.endswith("w"):
-        days = int(period_stripped[:-1]) * 7
-    elif period_stripped.endswith("m"):
-        days = int(period_stripped[:-1]) * 30
-    else:
+    try:
+        if period_stripped.endswith("d"):
+            days = int(period_stripped[:-1])
+        elif period_stripped.endswith("w"):
+            days = int(period_stripped[:-1]) * 7
+        elif period_stripped.endswith("m"):
+            days = int(period_stripped[:-1]) * 30
+        else:
+            days = 30
+    except ValueError:
         days = 30
     cutoff = datetime.now(UTC) - timedelta(days=days)
+
+    result = await db.execute(
+        select(RoyaltyRecord)
+        .where(RoyaltyRecord.org_id == org_id)
+        .where(RoyaltyRecord.period_end >= cutoff)
+        .where(RoyaltyRecord.deleted_at.is_(None))
+    )
+    records = result.scalars().all()
+
+    book_agg: dict[tuple, dict] = {}
+    seen: set[tuple] = set()
+    for record in records:
+        dedupe_key = (
+            record.book_id,
+            record.title,
+            record.platform,
+            record.marketplace,
+            record.format_type,
+            record.period_start,
+            record.period_end,
+            record.list_price,
+        )
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        fmt = record.format_type or "ebook"
+        book_key = str(record.book_id) if record.book_id else f"title:{record.title}"
+        key = (book_key, fmt)
+        agg = book_agg.setdefault(
+            key,
+            {
+                "book_id": str(record.book_id) if record.book_id else "",
+                "book_title": record.title,
+                "format": fmt,
+                "units": 0,
+                "revenue": 0.0,
+                "royalty": 0.0,
+                "price": 0.0,
+                "_price_at": None,
+            },
+        )
+        agg["units"] += int(record.net_units or 0)
+        agg["revenue"] += float(record.gross_revenue or 0)
+        agg["royalty"] += float(record.net_revenue or 0) or float(record.royalty or 0)
+        list_price = float(record.list_price or 0)
+        if list_price > 0 and (agg["_price_at"] is None or record.period_end > agg["_price_at"]):
+            agg["price"] = round(list_price, 2)
+            agg["_price_at"] = record.period_end
 
     rows: list[dict] = []
     total_revenue = 0.0
     total_royalty = 0.0
     total_units = 0
-
-    if SalesData is not None:
-        # Query actual sales data
-        query = (
-            select(SalesData)
-            .where(SalesData.org_id == org_id)
-            .where(SalesData.created_at >= cutoff)
-            .where(SalesData.deleted_at.is_(None))
-        )
-        result = await db.execute(query)
-        sales_records = result.scalars().all()
-
-        # Aggregate by book_id + format
-        book_agg: dict[tuple, dict] = {}
-        for record in sales_records:
-            key = (str(record.book_id), getattr(record, "format", "ebook") or "ebook")
-            if key not in book_agg:
-                book_agg[key] = {
-                    "book_id": str(record.book_id),
-                    "book_title": getattr(record, "book_title", f"Book {str(record.book_id)[:8]}"),
-                    "format": key[1],
-                    "units": 0,
-                    "revenue": 0.0,
-                }
-            agg = book_agg[key]
-            units = getattr(record, "units", 0) or 0
-            revenue = float(getattr(record, "revenue", 0) or 0)
-            agg["units"] += units
-            agg["revenue"] += revenue
-
-        for key, agg in book_agg.items():
-            price = round(agg["revenue"] / agg["units"], 2) if agg["units"] > 0 else 0.0
-            rate = _format_royalty_rate(agg["format"], price)
-            royalty = round(agg["revenue"] * rate, 2)
-            row = {
+    for agg in book_agg.values():
+        rate = round(agg["royalty"] / agg["revenue"], 4) if agg["revenue"] > 0 else 0.0
+        rows.append(
+            {
                 "book_id": agg["book_id"],
                 "book_title": agg["book_title"],
-                "price": price,
+                "price": agg["price"],
                 "format": agg["format"],
                 "royalty_rate": rate,
                 "units": agg["units"],
                 "revenue": round(agg["revenue"], 2),
-                "royalty": royalty,
+                "royalty": round(agg["royalty"], 2),
             }
-            rows.append(row)
-            total_revenue += agg["revenue"]
-            total_royalty += royalty
-            total_units += agg["units"]
-    else:
-        # No SalesData model available — return empty analysis
-        pass
+        )
+        total_revenue += agg["revenue"]
+        total_royalty += agg["royalty"]
+        total_units += agg["units"]
+    rows.sort(key=lambda r: (-r["revenue"], r["book_title"], r["format"]))
 
     effective_rate = round(total_royalty / total_revenue, 4) if total_revenue > 0 else 0.0
-    tips = _generate_optimization_tips(rows)
+    priced = [r for r in rows if r["price"] > 0]
+    if rows and not priced:
+        tips = ["These royalty records carry no list price (for example page reads), so there are no price tips."]
+    else:
+        tips = _generate_optimization_tips(priced)
 
     return {
         "rows": rows,

@@ -11,7 +11,7 @@ import type { AuditLogFilters } from "../types";
 
 // Helper to get user initials from email
 function getInitials(email: string): string {
-  const name = email.split("@")[0];
+  const name = (email || "system").split("@")[0];
   const parts = name.split(/[._-]/);
   if (parts.length >= 2) {
     return (parts[0][0] + parts[1][0]).toUpperCase();
@@ -41,51 +41,14 @@ function formatRelativeTime(dateString: string): string {
   return date.toLocaleDateString();
 }
 
-// Helper to format action description
-function formatActionDescription(entry: any): string {
-  const action = entry.action.toLowerCase();
-  const resourceType = entry.resource_type?.toLowerCase() || "item";
-
-  // Extract resource name from details if available
-  let resourceName = "";
-  if (entry.details && typeof entry.details === "object") {
-    resourceName = (entry.details as any).name || (entry.details as any).title || "";
+// Audit actions are lowercase dotted names ("auth.login", "admin.user_deactivated").
+// Show them as words, plus the target when the row names one.
+function formatActionDescription(entry: { action: string; resource_type?: string | null; resource_id?: string | null }): string {
+  const words = entry.action.replace(/[._]/g, " ");
+  if (entry.resource_type && entry.resource_id) {
+    return `${words} (${entry.resource_type.replace(/_/g, " ")} ${entry.resource_id})`;
   }
-
-  if (action.includes("create")) {
-    return resourceName
-      ? `created a new ${resourceType} "${resourceName}"`
-      : `created a new ${resourceType}`;
-  }
-  if (action.includes("update")) {
-    return resourceName
-      ? `updated ${resourceType} "${resourceName}"`
-      : `updated a ${resourceType}`;
-  }
-  if (action.includes("delete")) {
-    return resourceName
-      ? `deleted ${resourceType} "${resourceName}"`
-      : `deleted a ${resourceType}`;
-  }
-  if (action.includes("export")) {
-    return resourceName
-      ? `exported ${resourceType} "${resourceName}"`
-      : `exported a ${resourceType}`;
-  }
-  if (action.includes("generate")) {
-    return resourceName
-      ? `generated ${resourceType} "${resourceName}"`
-      : `generated a ${resourceType}`;
-  }
-  if (action.includes("login")) {
-    return "logged in";
-  }
-  if (action.includes("logout")) {
-    return "logged out";
-  }
-
-  // Fallback
-  return `performed ${action} on ${resourceType}`;
+  return words;
 }
 
 export function AuditLog() {
@@ -145,11 +108,12 @@ export function AuditLog() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Actions</SelectItem>
-              <SelectItem value="create">Created</SelectItem>
-              <SelectItem value="update">Updated</SelectItem>
-              <SelectItem value="delete">Deleted</SelectItem>
-              <SelectItem value="export">Exported</SelectItem>
-              <SelectItem value="generate">Generated</SelectItem>
+              <SelectItem value="auth.">Sign-in &amp; MFA</SelectItem>
+              <SelectItem value="session.">Sessions</SelectItem>
+              <SelectItem value="api_key.">API keys</SelectItem>
+              <SelectItem value="admin.">Admin actions</SelectItem>
+              <SelectItem value="webhook.">Webhooks</SelectItem>
+              <SelectItem value="agents.">Agents</SelectItem>
             </SelectContent>
           </Select>
 
@@ -159,11 +123,13 @@ export function AuditLog() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Resources</SelectItem>
-              <SelectItem value="book">Book</SelectItem>
-              <SelectItem value="manuscript">Manuscript</SelectItem>
-              <SelectItem value="agent_task">Agent Task</SelectItem>
-              <SelectItem value="cover">Cover</SelectItem>
-              <SelectItem value="export">Export</SelectItem>
+              <SelectItem value="user">User</SelectItem>
+              <SelectItem value="user_session">Session</SelectItem>
+              <SelectItem value="api_key">API key</SelectItem>
+              <SelectItem value="organization">Organization</SelectItem>
+              <SelectItem value="feature_flag">Feature flag</SelectItem>
+              <SelectItem value="invitation">Invitation</SelectItem>
+              <SelectItem value="webhook">Webhook</SelectItem>
             </SelectContent>
           </Select>
 

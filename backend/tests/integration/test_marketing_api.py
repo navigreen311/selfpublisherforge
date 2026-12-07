@@ -358,6 +358,22 @@ class TestARCCampaignAPI:
     """Integration tests for ARC campaign endpoints."""
 
     @pytest.fixture
+    def arc_mail_ok(self, monkeypatch):
+        """P-18: ARC send goes through the email path; configure it and accept every message."""
+        from app.config import get_settings
+        from app.modules.notifications import email_channel
+
+        sent: list[str] = []
+
+        async def _accept(to, subject, body_html, body_text=None):
+            sent.append(to)
+            return True
+
+        monkeypatch.setattr(get_settings(), "SMTP_HOST", "smtp.test")
+        monkeypatch.setattr(email_channel, "send_email", _accept)
+        return sent
+
+    @pytest.fixture
     def arc_payload(self) -> dict[str, Any]:
         return {
             "book_id": str(uuid.uuid4()),
@@ -395,7 +411,8 @@ class TestARCCampaignAPI:
         assert data["total_count"] >= 1
 
     @pytest.mark.asyncio
-    async def test_send_arc_copies(self, client: AsyncClient, arc_payload: dict):
+    async def test_send_arc_copies(self, client: AsyncClient, arc_payload: dict, arc_mail_ok):
+        # P-18: send now emails each recipient; the mail server accepts all.
         # Create
         create_resp = await client.post(
             "/api/v1/marketing/arc",
@@ -411,11 +428,13 @@ class TestARCCampaignAPI:
         assert response.status_code == 200
         data = response.json()["data"]
         assert data["sent_copies"] == 3
+        assert response.json()["delivery"]["sent"] == 3
+        assert sorted(arc_mail_ok) == ["a@example.com", "b@example.com", "c@example.com"]
         # All copies sent, should be completed
         assert data["status"] in ("active", "completed")
 
     @pytest.mark.asyncio
-    async def test_send_arc_to_specific_recipients(self, client: AsyncClient, arc_payload: dict):
+    async def test_send_arc_to_specific_recipients(self, client: AsyncClient, arc_payload: dict, arc_mail_ok):
         # Create
         create_resp = await client.post(
             "/api/v1/marketing/arc",

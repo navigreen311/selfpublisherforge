@@ -1,0 +1,23 @@
+{
+  "_fixture": "contract fixture, not a recording (PA-API 5.0 GetItems response shape)",
+  "ItemsResult": {
+    "Items": [
+      {
+        "ASIN": "B0FIXTURE1",
+        "DetailPageURL": "https://www.amazon.com/dp/B0FIXTURE1?tag=example-20",
+        "ItemInfo": {
+          "Title": {"DisplayValue": "Fixture Title One", "Label": "Title", "Locale": "en_US"},
+          "ByLineInfo": {
+            "Contributors": [{"Name": "Ann Author", "Role": "Author", "RoleType": "author", "Locale": "en_US"}]
+          }
+        },
+        "Offers": {
+          "Listings": [
+            {"Id": "listing-1", "Price": {"Amount": 4.99, "Currency": "USD", "DisplayAmount": "$4.99"}}
+          ]
+        },
+        "BrowseNodeInfo": {"WebsiteSalesRank": {"SalesRank": 1200}}
+      }
+    ]
+  }
+}

@@ -16,8 +16,9 @@ import type {
   BatchAnalyzeResponse,
   GapAnalysisRequest,
   AddCompetitorRequest,
-  CreateAlertRequest,
+  AlertUpdateRequest,
   ComparisonResult,
+  CompareRequest,
 } from "./types";
 
 export type * from "./types";
@@ -236,7 +237,7 @@ export function useGapAnalysisStatus(jobId: string) {
 // ---------------------------------------------------------------------------
 
 export function useCompareBooks() {
-  return useMutation<ComparisonResult, Error, { book_ids: string[]; my_project_id?: string }>({
+  return useMutation<ComparisonResult, Error, CompareRequest>({
     mutationFn: async (body) => {
       const { data } = await api.post(`${API_PREFIX}/compare`, body);
       return data;
@@ -260,28 +261,18 @@ export function useCompetitorAlerts(includeDismissed = false, limit = 50) {
   });
 }
 
-export function useCreateAlert() {
-  const queryClient = useQueryClient();
-  return useMutation<CompetitorAlert, Error, CreateAlertRequest>({
-    mutationFn: async (request) => {
-      const { data } = await api.post(`${API_PREFIX}/alerts`, request);
-      return data;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: competitorKeys.alerts() });
-    },
-  });
-}
+// Alerts are produced by the backend's periodic competitor check; there is no
+// endpoint to create custom alert rules (nothing would evaluate them).
 
 export function useUpdateAlert() {
   const queryClient = useQueryClient();
-  return useMutation<CompetitorAlert, Error, { id: string; updates: Partial<CreateAlertRequest & { active: boolean }> }>({
+  return useMutation<CompetitorAlert, Error, { id: string; updates: AlertUpdateRequest }>({
     mutationFn: async ({ id, updates }) => {
       const { data } = await api.patch(`${API_PREFIX}/alerts/${id}`, updates);
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: competitorKeys.alerts() });
+      queryClient.invalidateQueries({ queryKey: competitorKeys.all });
     },
   });
 }
@@ -293,13 +284,13 @@ export function useDeleteAlert() {
       await api.delete(`${API_PREFIX}/alerts/${id}`);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: competitorKeys.alerts() });
+      queryClient.invalidateQueries({ queryKey: competitorKeys.all });
     },
   });
 }
 
 export function useAlertHistory(page = 1, limit = 20) {
-  return useQuery<{ events: AlertEvent[] }>({
+  return useQuery<{ events: AlertEvent[]; total: number; page: number; limit: number }>({
     queryKey: competitorKeys.alertHistory(),
     queryFn: async () => {
       const { data } = await api.get(`${API_PREFIX}/alerts/history`, {

@@ -82,7 +82,8 @@
     "bsr": "BSR",
     "reviewCount": "Reviews",
     "price": "Price",
-    "estRev": "Est Rev"
+    "estRev": "Est Rev",
+    "signalsMissing": "Scores computed without: {signals} (not measured by the data source)."
   },
   "charts": {
     "bsrDistribution": "BSR Distribution",
@@ -228,5 +229,11 @@
   "error": {
     "title": "Error",
     "generic": "Something went wrong. Please try again."
+  },
+  "dataStatus": {
+    "notConnectedTitle": "Amazon market data is not connected",
+    "notConnectedBody": "No Amazon Product Advertising API credentials are configured, so no market figures (BSR, prices, keywords, categories) are shown. Ask an administrator to connect PA-API to enable live data.",
+    "sampleTitle": "Sample data",
+    "sampleBody": "These figures are synthetic test data, not Amazon data. Do not use them for decisions."
   }
 }

@@ -94,6 +94,7 @@ function computeReviewDistribution(
 
   for (const book of books) {
     const reviews = book.reviews_count;
+    if (reviews == null) continue; // not measured: not counted in any bucket
     if (reviews < 100) counts[0].count++;
     else if (reviews < 500) counts[1].count++;
     else if (reviews < 1000) counts[2].count++;

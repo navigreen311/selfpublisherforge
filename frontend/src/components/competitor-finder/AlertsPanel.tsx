@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import { useTranslations } from "@/hooks/use-translations";
 import {
   useCompetitorAlerts,
@@ -9,76 +8,57 @@ import {
   useUpdateAlert,
 } from "@/modules/competitors/hooks";
 import type { CompetitorAlert } from "@/modules/competitors/hooks";
-import { CreateAlertModal } from "./CreateAlertModal";
 import { AlertHistory } from "./AlertHistory";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Bell, Plus, Pencil, X } from "lucide-react";
+import { Bell, Check, EyeOff, X } from "lucide-react";
 
 // ---------------------------------------------------------------------------
-// Component
+// Alerts are stored events: the backend's periodic competitor check writes one
+// when a tracked book's price, rank, reviews or rating changes. Here they can be
+// marked read, dismissed or deleted. There are no user-defined alert rules:
+// nothing on the server would evaluate them.
 // ---------------------------------------------------------------------------
+
+const SEVERITY_STYLE: Record<string, string> = {
+  info: "bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300",
+  warning: "bg-amber-100 text-amber-700 dark:bg-amber-900 dark:text-amber-300",
+  critical: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300",
+};
 
 export function AlertsPanel() {
   const t = useTranslations("competitors");
 
-  // ---- data hooks ----
   const { data: alerts = [], isLoading: alertsLoading } = useCompetitorAlerts();
   const { data: historyData, isLoading: historyLoading } = useAlertHistory();
   const deleteMutation = useDeleteAlert();
   const updateMutation = useUpdateAlert();
 
-  // ---- local state ----
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [editingAlert, setEditingAlert] = useState<CompetitorAlert | null>(null);
-
-  // ---- handlers ----
-  function handleEdit(alert: CompetitorAlert) {
-    setEditingAlert(alert);
-    setShowCreateModal(true);
+  function markRead(alert: CompetitorAlert) {
+    updateMutation.mutate({ id: alert.id, updates: { read: true } });
   }
 
-  function handleDelete(alertId: string) {
-    deleteMutation.mutate(alertId);
+  function dismiss(alert: CompetitorAlert) {
+    updateMutation.mutate({ id: alert.id, updates: { dismissed: true } });
   }
 
-  function handleToggleActive(alert: CompetitorAlert) {
-    updateMutation.mutate({
-      id: alert.id,
-      updates: { active: !alert.active },
-    });
-  }
-
-  function handleCloseModal() {
-    setShowCreateModal(false);
-    setEditingAlert(null);
-  }
-
-  const activeAlerts = alerts.filter((a) => a.active !== false);
+  const unread = alerts.filter((a) => !a.read).length;
   const historyEvents = historyData?.events ?? [];
 
   return (
     <div className="space-y-8">
-      {/* ---- Header ---- */}
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h2 className="text-lg font-semibold">{t("alerts.title")}</h2>
-          <p className="text-sm text-muted-foreground">{t("alerts.subtitle")}</p>
-        </div>
-        <Button onClick={() => setShowCreateModal(true)}>
-          <Plus className="mr-2 h-4 w-4" />
-          {t("alerts.createAlert")}
-        </Button>
+      <div>
+        <h2 className="text-lg font-semibold">{t("alerts.title")}</h2>
+        <p className="text-sm text-muted-foreground">{t("alerts.subtitle")}</p>
       </div>
 
-      {/* ---- Active Alerts ---- */}
       <section className="space-y-3">
         <h3 className="text-sm font-semibold">
           {t("alerts.activeAlerts")}
           {alerts.length > 0 && (
             <span className="ml-2 text-muted-foreground font-normal">
-              {t("alerts.activeCount", { count: activeAlerts.length, total: alerts.length })}
+              {t("alerts.unreadCount", { count: unread, total: alerts.length })}
             </span>
           )}
         </h3>
@@ -98,45 +78,44 @@ export function AlertsPanel() {
             {alerts.map((alert) => (
               <div
                 key={alert.id}
-                className="rounded-lg border bg-card p-4 transition-colors hover:bg-accent/50"
+                data-testid="competitor-alert"
+                className={`rounded-lg border p-4 transition-colors ${
+                  alert.read ? "bg-card" : "border-blue-200 bg-blue-50 dark:border-blue-800 dark:bg-blue-950"
+                }`}
               >
-                {/* Row 1: icon + name + status badge + actions */}
                 <div className="flex items-center gap-3">
                   <Bell className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-
-                  <span className="font-medium text-sm truncate">
-                    {alert.name ?? alert.title}
-                  </span>
-
-                  <Badge
-                    variant="outline"
-                    className={
-                      alert.active !== false
-                        ? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
-                        : "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
-                    }
-                    onClick={() => handleToggleActive(alert)}
-                    role="button"
-                  >
-                    {alert.active !== false
-                      ? t("alerts.active")
-                      : t("alerts.paused")}
+                  <span className="font-medium text-sm truncate">{alert.title}</span>
+                  <Badge variant="outline" className={SEVERITY_STYLE[alert.severity] ?? ""}>
+                    {alert.severity}
                   </Badge>
 
                   <div className="ml-auto flex items-center gap-1">
+                    {!alert.read && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => markRead(alert)}
+                        disabled={updateMutation.isPending}
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span className="sr-only">{t("alerts.markRead")}</span>
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => handleEdit(alert)}
+                      onClick={() => dismiss(alert)}
+                      disabled={updateMutation.isPending}
                     >
-                      <Pencil className="h-3.5 w-3.5" />
-                      <span className="sr-only">{t("alerts.edit")}</span>
+                      <EyeOff className="h-3.5 w-3.5" />
+                      <span className="sr-only">{t("alerts.dismiss")}</span>
                     </Button>
                     <Button
                       variant="ghost"
                       size="sm"
                       className="text-destructive hover:text-destructive"
-                      onClick={() => handleDelete(alert.id)}
+                      onClick={() => deleteMutation.mutate(alert.id)}
                       disabled={deleteMutation.isPending}
                     >
                       <X className="h-3.5 w-3.5" />
@@ -145,41 +124,18 @@ export function AlertsPanel() {
                   </div>
                 </div>
 
-                {/* Row 2: description */}
                 {alert.description && (
-                  <p className="mt-1.5 text-sm text-muted-foreground pl-7">
-                    {alert.description}
-                  </p>
+                  <p className="mt-1.5 text-sm text-muted-foreground pl-7">{alert.description}</p>
                 )}
-
-                {/* Row 3: delivery channels + frequency */}
-                <div className="mt-2 flex flex-wrap items-center gap-2 pl-7">
-                  {alert.delivery_channels?.map((channel) => (
-                    <Badge key={channel} variant="secondary" className="text-xs capitalize">
-                      {channel}
-                    </Badge>
-                  ))}
-
-                  {alert.check_frequency && (
-                    <span className="text-xs text-muted-foreground">
-                      {t("alerts.checks")}: {alert.check_frequency}
-                    </span>
-                  )}
-
-                  {alert.last_triggered_at && (
-                    <span className="text-xs text-muted-foreground">
-                      {t("alerts.triggers")}:{" "}
-                      {new Date(alert.last_triggered_at).toLocaleDateString()}
-                    </span>
-                  )}
-                </div>
+                <p className="mt-1 text-xs text-muted-foreground pl-7">
+                  {new Date(alert.created_at).toLocaleString()}
+                </p>
               </div>
             ))}
           </div>
         )}
       </section>
 
-      {/* ---- Alert History ---- */}
       <section className="space-y-3">
         {historyLoading ? (
           <div className="space-y-2">
@@ -191,13 +147,6 @@ export function AlertsPanel() {
           <AlertHistory events={historyEvents} />
         )}
       </section>
-
-      {/* ---- Create / Edit Modal ---- */}
-      <CreateAlertModal
-        open={showCreateModal}
-        onClose={handleCloseModal}
-        editAlert={editingAlert}
-      />
     </div>
   );
 }

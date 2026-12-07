@@ -398,8 +398,23 @@ class TestMarketingCampaignLifecycle:
         assert len(calendar_data["posts"]) >= 6
 
     @pytest.mark.asyncio
-    async def test_arc_campaign_send_flow(self, client: AsyncClient, db_session: AsyncSession):
-        """Test sending ARC copies to specific recipients."""
+    async def test_arc_campaign_send_flow(self, client: AsyncClient, db_session: AsyncSession, monkeypatch):
+        """Test sending ARC copies to specific recipients.
+
+        P-18: send emails each recipient through notifications.email_channel;
+        configure SMTP and accept every message at that boundary.
+        """
+        from app.config import get_settings
+        from app.modules.notifications import email_channel
+
+        mailed: list[str] = []
+
+        async def _accept(to, subject, body_html, body_text=None):
+            mailed.append(to)
+            return True
+
+        monkeypatch.setattr(get_settings(), "SMTP_HOST", "smtp.test")
+        monkeypatch.setattr(email_channel, "send_email", _accept)
         email = "arc-send@test.com"
         token, org_id, user_id = await _register_and_get_token(client, email)
 
@@ -437,6 +452,8 @@ class TestMarketingCampaignLifecycle:
         assert send_resp.status_code == 200
         send_data = send_resp.json()
         assert "data" in send_data
+        assert send_data["delivery"]["sent"] == 1
+        assert mailed == ["test1@example.com"]
 
     @pytest.mark.asyncio
     async def test_email_sequence_trigger(self, client: AsyncClient, db_session: AsyncSession):

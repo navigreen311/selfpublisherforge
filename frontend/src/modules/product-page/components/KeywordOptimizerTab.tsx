@@ -33,14 +33,11 @@ interface KeywordOptimizerTabProps {
   className?: string;
 }
 
-type SortField = "keyword" | "search_vol" | "competition" | "relevance";
+// Search volume and competition are not sortable: the API has no source for
+// them (they used to be random numbers), so the table does not show them.
+type SortField = "keyword" | "relevance";
 type SortDir = "asc" | "desc";
 
-const COMPETITION_COLORS: Record<string, string> = {
-  low: "bg-green-100 text-green-800",
-  medium: "bg-yellow-100 text-yellow-800",
-  high: "bg-red-100 text-red-800",
-};
 
 function RelevanceStars({ value }: { value: number }) {
   const stars = Math.min(Math.max(Math.round(value * 5), 0), 5);
@@ -117,12 +114,6 @@ export function KeywordOptimizerTab({ className }: KeywordOptimizerTabProps) {
       switch (sortField) {
         case "keyword":
           return dir * a.keyword.localeCompare(b.keyword);
-        case "search_vol":
-          return dir * (a.search_vol - b.search_vol);
-        case "competition": {
-          const compOrder = { low: 1, medium: 2, high: 3 };
-          return dir * (compOrder[a.competition] - compOrder[b.competition]);
-        }
         case "relevance":
           return dir * (a.relevance - b.relevance);
         default:
@@ -237,6 +228,11 @@ export function KeywordOptimizerTab({ className }: KeywordOptimizerTabProps) {
           <Card>
             <CardHeader>
               <CardTitle className="text-sm">Recommended Keywords</CardTitle>
+              {optimizeMutation.data.data_note && (
+                <p className="text-xs text-muted-foreground" data-testid="keyword-data-note">
+                  {optimizeMutation.data.data_note}
+                </p>
+              )}
             </CardHeader>
             <CardContent>
               <Table>
@@ -248,24 +244,6 @@ export function KeywordOptimizerTab({ className }: KeywordOptimizerTabProps) {
                         onClick={() => toggleSort("keyword")}
                       >
                         Keyword
-                        <ArrowUpDown className="h-3 w-3" />
-                      </button>
-                    </TableHead>
-                    <TableHead>
-                      <button
-                        className="flex items-center gap-1 hover:text-foreground"
-                        onClick={() => toggleSort("search_vol")}
-                      >
-                        Search Vol
-                        <ArrowUpDown className="h-3 w-3" />
-                      </button>
-                    </TableHead>
-                    <TableHead>
-                      <button
-                        className="flex items-center gap-1 hover:text-foreground"
-                        onClick={() => toggleSort("competition")}
-                      >
-                        Competition
                         <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </TableHead>
@@ -284,15 +262,6 @@ export function KeywordOptimizerTab({ className }: KeywordOptimizerTabProps) {
                   {sortedRecommendations.map((rec: KeywordRecommendation) => (
                     <TableRow key={rec.keyword}>
                       <TableCell className="font-medium">{rec.keyword}</TableCell>
-                      <TableCell>{rec.search_vol.toLocaleString()}</TableCell>
-                      <TableCell>
-                        <Badge
-                          variant="secondary"
-                          className={cn("text-xs capitalize", COMPETITION_COLORS[rec.competition])}
-                        >
-                          {rec.competition}
-                        </Badge>
-                      </TableCell>
                       <TableCell>
                         <RelevanceStars value={rec.relevance} />
                       </TableCell>
@@ -300,7 +269,7 @@ export function KeywordOptimizerTab({ className }: KeywordOptimizerTabProps) {
                   ))}
                   {sortedRecommendations.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={4} className="text-center text-muted-foreground py-8">
+                      <TableCell colSpan={2} className="text-center text-muted-foreground py-8">
                         No keyword recommendations available.
                       </TableCell>
                     </TableRow>

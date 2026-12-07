@@ -231,6 +231,14 @@ export function NicheScorecard({
             </p>
           </div>
         )}
+
+        {analysis.signals_missing && analysis.signals_missing.length > 0 && (
+          <p className="text-xs text-muted-foreground" data-testid="signals-missing">
+            {t("results.signalsMissing", {
+              signals: analysis.signals_missing.map((s) => s.replace(/_/g, " ")).join(", "),
+            })}
+          </p>
+        )}
       </CardContent>
     </Card>
   );

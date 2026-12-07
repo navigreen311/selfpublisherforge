@@ -79,21 +79,22 @@ export function KeywordResearch({ onAnalyzeNiche }: KeywordResearchProps) {
           aVal = a.keyword.toLowerCase();
           bVal = b.keyword.toLowerCase();
           break;
+        // Unmeasured (null) values sort as -1, below every measured value.
         case "search_volume":
-          aVal = a.search_volume;
-          bVal = b.search_volume;
+          aVal = a.search_volume ?? -1;
+          bVal = b.search_volume ?? -1;
           break;
         case "competition":
-          aVal = a.competition;
-          bVal = b.competition;
+          aVal = a.competition ?? -1;
+          bVal = b.competition ?? -1;
           break;
         case "opportunity_score":
           aVal = a.opportunity_score ?? 0;
           bVal = b.opportunity_score ?? 0;
           break;
         case "cpc":
-          aVal = a.cpc;
-          bVal = b.cpc;
+          aVal = a.cpc ?? -1;
+          bVal = b.cpc ?? -1;
           break;
         default:
           return 0;
@@ -166,7 +167,7 @@ export function KeywordResearch({ onAnalyzeNiche }: KeywordResearchProps) {
     const header = "Keyword,Search Volume,Competition,Opportunity Score,CPC";
     const rows = selected.map(
       (kw) =>
-        `"${kw.keyword}",${kw.search_volume},${kw.competition_level ?? ""},${kw.opportunity_score ?? ""},${kw.cpc.toFixed(2)}`,
+        `"${kw.keyword}",${kw.search_volume ?? ""},${kw.competition_level ?? ""},${kw.opportunity_score ?? ""},${kw.cpc != null ? kw.cpc.toFixed(2) : ""}`,
     );
     const csv = [header, ...rows].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -333,7 +334,7 @@ export function KeywordResearch({ onAnalyzeNiche }: KeywordResearchProps) {
                         </button>
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums">
-                        {kw.search_volume.toLocaleString()}
+                        {kw.search_volume != null ? kw.search_volume.toLocaleString() : "—"}
                       </td>
                       <td className="px-4 py-3">
                         <CompetitionBadge level={kw.competition_level} t={t} />
@@ -342,7 +343,7 @@ export function KeywordResearch({ onAnalyzeNiche }: KeywordResearchProps) {
                         <OpportunityScore score={kw.opportunity_score} />
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums">
-                        ${kw.cpc.toFixed(2)}
+                        {kw.cpc != null ? `$${kw.cpc.toFixed(2)}` : "—"}
                       </td>
                     </tr>
                   ))}

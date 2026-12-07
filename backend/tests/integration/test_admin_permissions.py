@@ -256,12 +256,6 @@ class TestPlatformAdminAccess:
         assert "flags" in data
         assert isinstance(data["flags"], list)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="T-010a / P-06: admin.service feature flags are a declared stub — "
-        "get returns [] and update echoes its argument back. These assertions are the "
-        "specification for the real table; remove this marker when P-06 lands it.",
-    )
     @pytest.mark.asyncio
     async def test_admin_can_update_feature_flag(self, client: AsyncClient, db: AsyncSession):
         """Platform admin can update feature flags."""
@@ -369,12 +363,6 @@ class TestEdgeCases:
 
         assert resp.status_code == 404
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="T-010a / P-06: admin.service feature flags are a declared stub — "
-        "get returns [] and update echoes its argument back. These assertions are the "
-        "specification for the real table; remove this marker when P-06 lands it.",
-    )
     @pytest.mark.asyncio
     async def test_update_nonexistent_feature_flag(self, client: AsyncClient, db: AsyncSession):
         """Updating non-existent feature flag returns 404."""
