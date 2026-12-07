@@ -87,6 +87,28 @@ class LLMProviderError(AppException):
         )
 
 
+def client_error_text(exc: BaseException) -> str:
+    """What a client may be told about a failed generation (CodeQL #12).
+
+    An ``AppException``'s message is written for the client. Anything else
+    (a provider SDK's ConnectionError/ValueError, a timeout) can carry
+    internal detail -- URLs, request ids, payload fragments -- so only its
+    kind is reported; the exception itself is logged where it is caught.
+    """
+    if isinstance(exc, AppException):
+        return str(exc.message)
+    return str(LLMProviderError(_failure_reason(exc)).message)
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """The kind of a provider failure, without its (internal) text."""
+    if isinstance(exc, TimeoutError):
+        return "the request timed out"
+    if isinstance(exc, ConnectionError):
+        return "the provider could not be reached"
+    return "the provider could not complete the request"
+
+
 def _sdk_installed(module: str) -> bool:
     if module in sys.modules:
         return sys.modules[module] is not None
@@ -447,7 +469,7 @@ async def generate_stream(request: GenerateRequest) -> AsyncGenerator[str, None]
             yield f"event: token\ndata: {json.dumps({'text': chunk})}\n\n"
     except (ConnectionError, TimeoutError, ValueError, AppException) as exc:
         logger.error("Stream generation failed: %s", exc, exc_info=True)
-        yield f"event: error\ndata: {json.dumps({'error': getattr(exc, 'message', str(exc))})}\n\n"
+        yield f"event: error\ndata: {json.dumps({'error': client_error_text(exc)})}\n\n"
         return
 
     # Quality checks
@@ -578,7 +600,7 @@ async def action_generate_stream(
             exc,
             exc_info=True,
         )
-        yield _sse_data({"type": "error", "error": getattr(exc, "message", str(exc))})
+        yield _sse_data({"type": "error", "error": client_error_text(exc)})
         return
 
     word_count = len(collected_content.split())
@@ -889,7 +911,7 @@ async def _call_llm(
         response = await service.complete(request)
     except (ConnectionError, TimeoutError, ValueError) as exc:
         logger.error("LLM call failed: %s", exc, exc_info=True)
-        raise LLMProviderError(str(exc)) from exc
+        raise LLMProviderError(_failure_reason(exc)) from exc
 
     if not response.content or not response.content.strip():
         reason = (response.metadata or {}).get("error") or "no content returned"

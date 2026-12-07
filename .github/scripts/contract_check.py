@@ -15,6 +15,11 @@ argument is a string or template literal starting with ``/api/v1``), plus
 ``fetch(...)`` calls on such a literal (method unknown: matched against any).
 Template expressions (``${id}``) match one path segment; query strings are
 ignored. Test files are skipped.
+
+Since P-24 a call whose template literal *starts* with a constant defined in
+the same file (``const API_BASE = "/api/v1/..."`` then
+``api.post(`${API_BASE}/${id}/x`)``) is resolved too: before that, every call
+built that way was invisible to the check.
 """
 
 from __future__ import annotations
@@ -32,6 +37,10 @@ BACKEND = ROOT / "backend"
 
 CALL_RE = re.compile(r"\.(get|post|put|patch|delete)\s*(?:<[^()]*?>)?\s*\(\s*([`\"'])(/api/v1[^`\"']*)\2", re.S)
 FETCH_RE = re.compile(r"fetch\s*\(\s*([`\"'])(?:\$\{[^}]*\})?(/api/v1[^`\"']*)\1")
+# const NAME = "/api/v1/..." (a plain string: no interpolation in the value)
+CONST_RE = re.compile(r"\bconst\s+([A-Za-z_]\w*)\s*=\s*([`\"'])(/api/v1[^`\"'$]*)\2")
+CONST_CALL_RE = re.compile(r"\.(get|post|put|patch|delete)\s*(?:<[^()]*?>)?\s*\(\s*`\$\{([A-Za-z_]\w*)\}([^`]*)`", re.S)
+CONST_FETCH_RE = re.compile(r"fetch\s*\(\s*`\$\{([A-Za-z_]\w*)\}([^`]*)`")
 SKIP_PARTS = ("__tests__", "__mocks__", ".test.", ".spec.", "/e2e/", "test-utils")
 
 
@@ -75,6 +84,13 @@ def frontend_calls() -> list[tuple[str, str, str]]:
             calls.append((m.group(1).upper(), _normalise(m.group(3)), rel))
         for m in FETCH_RE.finditer(text):
             calls.append(("ANY", _normalise(m.group(2)), rel))
+        consts = {m.group(1): m.group(3) for m in CONST_RE.finditer(text)}
+        for m in CONST_CALL_RE.finditer(text):
+            if m.group(2) in consts:
+                calls.append((m.group(1).upper(), _normalise(consts[m.group(2)] + m.group(3)), rel))
+        for m in CONST_FETCH_RE.finditer(text):
+            if m.group(1) in consts:
+                calls.append(("ANY", _normalise(consts[m.group(1)] + m.group(2)), rel))
     return calls
 
 
@@ -87,9 +103,19 @@ def main() -> int:
     compiled = [(method, _pattern(path), path) for method, path in ops]
     calls = frontend_calls()
 
+    def segments_match(frontend: str, backend: str) -> bool:
+        # A frontend ${...} segment can hold any value, so it matches any
+        # backend segment, literal or parameter (``${action}`` -> "export").
+        f, b = frontend.strip("/").split("/"), backend.strip("/").split("/")
+        return len(f) == len(b) and all(fs == "{x}" or bs.startswith("{") or fs == bs for fs, bs in zip(f, b, strict=True))
+
     def matches(method: str, path: str) -> bool:
         probe = re.sub(r"\{x\}", "x", path)
-        return any((method in ("ANY", m)) and rx.match(probe) for m, rx, _ in compiled)
+        if any((method in ("ANY", m)) and rx.match(probe) for m, rx, _ in compiled):
+            return True
+        return "{x}" in path and any(
+            (method in ("ANY", m)) and segments_match(path, backend) for m, _, backend in compiled
+        )
 
     missing: dict[tuple[str, str], list[str]] = {}
     for method, path, where in calls:

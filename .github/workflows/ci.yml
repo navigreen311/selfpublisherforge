@@ -100,6 +100,12 @@ jobs:
       # the same line coverage at a fraction of the cost. Line coverage only:
       # the gate below does not use --cov-branch.
       COVERAGE_CORE: sysmon
+      # The P-24 end-to-end proof (tests/e2e/test_p24_platform_proof.py) also
+      # checks the audit log's append-only trigger on real Postgres: this
+      # database, migrated to head by the step below. The suite itself stays
+      # on SQLite (tests/conftest.py); only that one test connects here, and
+      # it fails (not skips) in CI when this is missing.
+      P24_PROOF_PG_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/testdb
     steps:
       - uses: actions/checkout@v4
 
@@ -267,15 +273,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Ratchet: the global thresholds sit at the values measured on
-      # 2026-12-03 (P-00): statements 18.96%, branches 13.91%, functions
-      # 14.00%, lines 19.77% (1417 tests). Never lower them; raise them as
-      # tests land.
+      # Ratchet: the global thresholds live in frontend/jest.config.js (P-24B
+      # raised them to the values it measured). Until 2026-12-07 this step
+      # passed its own, lower --coverageThreshold (13/14/19/18, from P-00),
+      # which overrode the config; it no longer does, so the config governs.
+      # Never lower them; raise them as tests land.
       - name: Run Jest tests with coverage
         run: |
           npx jest --coverage --ci --passWithNoTests \
-            --reporters=default --reporters=jest-junit \
-            --coverageThreshold='{"global":{"branches":13,"functions":14,"lines":19,"statements":18}}'
+            --reporters=default --reporters=jest-junit
         env:
           JEST_JUNIT_OUTPUT_DIR: ./reports
 
@@ -428,9 +434,13 @@ jobs:
         working-directory: backend
         run: alembic upgrade head
 
+      # -n auto (2026-12-07, P-24): the serial run reached ~27 minutes of a
+      # 45-minute budget. The same directory already runs sharded in Backend
+      # Tests; each xdist worker has its own in-memory SQLite
+      # (tests/conftest.py), so the shards share no database.
       - name: Run integration tests
         working-directory: backend
-        run: pytest tests/integration/ -v --junitxml=integration-results.xml -x
+        run: pytest tests/integration/ -v -n auto --timeout=120 --timeout-method=thread --junitxml=integration-results.xml -x
 
   # ---------------------------------------------------------------------------
   # SAST: CodeQL Analysis

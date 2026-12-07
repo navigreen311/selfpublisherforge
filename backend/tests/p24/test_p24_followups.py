@@ -227,3 +227,56 @@ def test_print_pdf_embeds_every_font():
     assert not {b"Times-Roman", b"Times-Bold", b"Helvetica", b"Helvetica-Bold", b"Courier"} & base_fonts
     assert b"/FontFile2" in data  # TrueType program embedded
     assert EMBEDDED_FONT_FAMILY == "SPFVera"
+
+
+# ---------------------------------------------------------------------------
+# CodeQL #12 (py/stack-trace-exposure): provider exception text never reaches
+# the client, in the 502 or in an SSE error event
+# ---------------------------------------------------------------------------
+
+_SECRET_DETAIL = "POST https://internal.llm-gateway/v1 key=sk-live-123 trace=abc"
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_text_is_not_sent_to_the_client(monkeypatch):
+    from app.modules.ai_writing import generator
+    from app.modules.ai_writing.schemas import ActionGenerateRequest, WritingAction
+    from app.modules.llm_orchestration import factory
+    from app.modules.llm_orchestration.router_config import ProviderName
+
+    class _Boom:
+        provider_name = "anthropic"
+
+        async def generate(self, request):
+            raise ConnectionError(_SECRET_DETAIL)
+
+        async def generate_stream(self, request):
+            raise ConnectionError(_SECRET_DETAIL)
+            yield  # pragma: no cover
+
+    monkeypatch.setattr(generator, "_sdk_installed", lambda name: True)
+    monkeypatch.setattr(generator.settings, "ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setitem(factory.DEFAULT_PROVIDER_FACTORIES, ProviderName.ANTHROPIC, lambda key: _Boom())
+
+    with pytest.raises(generator.LLMProviderError) as info:
+        await generator._call_llm([{"role": "user", "content": "hi"}], "auto")
+    assert info.value.status_code == 502
+    assert "sk-live" not in info.value.message and "internal.llm-gateway" not in info.value.message
+    assert "could not be reached" in info.value.message
+
+    request = ActionGenerateRequest(action=WritingAction("write"), project_id=uuid.uuid4(), instruction="x")
+    events = [e async for e in generator.action_generate_stream(request)]
+    errors = [e for e in events if '"error"' in e]
+    assert errors, events
+    assert all("sk-live" not in e and "internal.llm-gateway" not in e for e in events)
+
+
+def test_client_error_text_keeps_app_exception_messages():
+    from app.core.exceptions import AppException
+    from app.modules.ai_writing.generator import client_error_text
+
+    assert client_error_text(AppException(status_code=503, code="X", message="Set ANTHROPIC_API_KEY.")) == (
+        "Set ANTHROPIC_API_KEY."
+    )
+    assert _SECRET_DETAIL not in client_error_text(ValueError(_SECRET_DETAIL))
+    assert "timed out" in client_error_text(TimeoutError(_SECRET_DETAIL))
