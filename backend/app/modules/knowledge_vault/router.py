@@ -8,6 +8,7 @@ from typing import cast
 from uuid import UUID
 
 import boto3
+import httpx
 from botocore.config import Config as BotoConfig
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
 from sqlalchemy import select
@@ -16,7 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.core.dependencies import get_current_user
 from app.core.pagination import PaginatedResponse
+from app.core.safe_fetch import ResponseTooLargeError, UnsafeURLError
 from app.database import get_db
+from app.modules.knowledge_vault.importer import ImportFetchError
 from app.modules.knowledge_vault.models import KnowledgeAttachment
 from app.modules.knowledge_vault.schemas import (
     AttachmentResponse,
@@ -48,6 +51,29 @@ def _org_id(current_user: dict) -> UUID:
     return cast("UUID", current_user["org_id"])
 
 
+async def _run_import(service: KnowledgeService, org_id: UUID, **kwargs):
+    """Run an import, mapping fetch failures to client-safe HTTP errors.
+
+    A refused URL (private/metadata address, bad scheme or port, also on a
+    redirect hop) is the caller's input problem: 400. A page we may fetch but
+    that fails, times out or is too big: 502. The upstream error text is not
+    echoed back (it can carry internal hostnames from redirects).
+    """
+    try:
+        return await service.import_entry(org_id=org_id, **kwargs)
+    except UnsafeURLError as exc:
+        raise HTTPException(status_code=400, detail=f"URL not allowed: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ResponseTooLargeError as exc:
+        raise HTTPException(status_code=502, detail="Failed to fetch URL: the page is too large") from exc
+    except ImportFetchError as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch URL: {exc}") from exc
+    except httpx.HTTPError as exc:
+        logger.info("Knowledge import fetch failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Failed to fetch URL") from exc
+
+
 # ── Full-text search ─────────────────────────────────────────────
 # NOTE: Fixed-path routes (/search, /import, /tags, /suggestions) MUST be
 # registered before the parameterised /{entry_id} routes.  FastAPI matches
@@ -58,8 +84,12 @@ def _org_id(current_user: dict) -> UUID:
 @router.post(
     "/search",
     response_model=SearchResult,
-    summary="Full-text search via Elasticsearch",
-    description="Search knowledge entries using full-text search with optional tag and source filters.",
+    summary="Full-text search (Elasticsearch, database fallback)",
+    description=(
+        "Search knowledge entries using full-text search with optional tag and source filters. "
+        "Served by Elasticsearch, or by the database when Elasticsearch is unavailable; "
+        "`backend` says which."
+    ),
 )
 async def search_entries(
     payload: SearchRequest,
@@ -78,6 +108,7 @@ async def search_entries(
         hits=result["hits"],
         total=result["total"],
         query=payload.query,
+        backend=result.get("backend", "elasticsearch"),
     )
 
 
@@ -96,16 +127,14 @@ async def import_entry(
     current_user: dict = Depends(get_current_user),
     service: KnowledgeService = Depends(_get_service),
 ):
-    try:
-        entry = await service.import_entry(
-            org_id=_org_id(current_user),
-            url=payload.url,
-            file_name=payload.file_name,
-            file_content_base64=payload.file_content_base64,
-            extract_facts=payload.extract_facts,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    entry = await _run_import(
+        service,
+        _org_id(current_user),
+        url=payload.url,
+        file_name=payload.file_name,
+        file_content_base64=payload.file_content_base64,
+        extract_facts=payload.extract_facts,
+    )
 
     return ImportResponse(
         entry_id=entry.id,
@@ -132,16 +161,7 @@ async def import_from_url(
     service: KnowledgeService = Depends(_get_service),
 ):
     """Import a web article as a knowledge entry."""
-    try:
-        entry = await service.import_entry(
-            org_id=_org_id(current_user),
-            url=body.url,
-            extract_facts=True,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to fetch URL: {exc}") from exc
+    entry = await _run_import(service, _org_id(current_user), url=body.url, extract_facts=True)
 
     return ImportResponse(
         entry_id=entry.id,
@@ -385,6 +405,7 @@ async def upload_attachment(
     # Persist the attachment record
     attachment = KnowledgeAttachment(
         id=attachment_id,
+        org_id=org_id,
         entry_id=entry_id,
         file_name=file_name,
         file_url=file_url,

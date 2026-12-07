@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { useTranslations } from "@/hooks/use-translations";
 import { useOptimizeBackMatter } from "@/modules/reviews/hooks";
+import { reviewApiErrorMessage } from "@/modules/reviews/errors";
 
 interface BackOfBookOptimizerProps {
   bookId?: string;
@@ -28,6 +29,7 @@ export function BackOfBookOptimizer({ bookId }: BackOfBookOptimizerProps) {
   const [generatedScore, setGeneratedScore] = useState<number | null>(null);
   const [currentScore, setCurrentScore] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
+  const [tips, setTips] = useState<string[]>([]);
 
   const optimizeMutation = useOptimizeBackMatter();
 
@@ -38,17 +40,16 @@ export function BackOfBookOptimizer({ bookId }: BackOfBookOptimizerProps) {
       { current_text: currentText, book_id: bookId },
       {
         onSuccess: (data) => {
+          // The API scores the text it was given and proposes a rewrite;
+          // the rewrite itself is not scored until it is submitted.
+          setCurrentScore(data.score);
           setGeneratedText(data.improved_text);
-          setGeneratedScore(data.score);
-          // Derive a rough score for the current text (generated score is for improved)
-          // The API returns the score for the improved version; estimate current as lower
-          if (currentScore === null) {
-            setCurrentScore(Math.max(0, data.score - 20));
-          }
+          setGeneratedScore(null);
+          setTips(data.tips);
         },
       }
     );
-  }, [currentText, bookId, optimizeMutation, currentScore]);
+  }, [currentText, bookId, optimizeMutation]);
 
   const handleCopy = useCallback(async () => {
     if (!generatedText) return;
@@ -119,6 +120,12 @@ export function BackOfBookOptimizer({ bookId }: BackOfBookOptimizerProps) {
           )}
         </Button>
 
+        {optimizeMutation.isError && (
+          <p role="alert" className="text-sm text-destructive">
+            {reviewApiErrorMessage(optimizeMutation.error, t("acquisition.aiUnavailable"))}
+          </p>
+        )}
+
         {/* AI-generated alternative */}
         {generatedText && (
           <div className="space-y-3 rounded-lg border border-primary/20 bg-primary/5 p-4">
@@ -136,6 +143,14 @@ export function BackOfBookOptimizer({ bookId }: BackOfBookOptimizerProps) {
             <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
               {generatedText}
             </p>
+
+            {tips.length > 0 && (
+              <ul className="list-disc list-inside space-y-0.5 text-xs text-muted-foreground">
+                {tips.map((tip) => (
+                  <li key={tip}>{tip}</li>
+                ))}
+              </ul>
+            )}
 
             <div className="flex items-center gap-2">
               <Button

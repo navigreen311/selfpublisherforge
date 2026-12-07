@@ -11,6 +11,7 @@
   "searchResults": "Search results ({count})",
   "clearSearch": "Clear search",
   "clearSearchLabel": "Clear search results",
+  "basicSearchNotice": "Showing basic search results: full-text search is temporarily unavailable, so ranking may differ.",
   "viewEntry": "View entry: {title}",
   "deleteEntry": "Delete entry: {title}",
   "entries": "entries",

@@ -1,5 +1,6 @@
-"""P-13 — data export and account deletion requests.
+"""P-12 — personal data export and account erasure (T-032).
 
-Skeleton created by P-00 so that ``main.py`` could be frozen before the
-parallel run began. Empty until P-13 builds it.
+``registry.py`` is the data inventory and the erasure policy; ``service.py``
+does the work; ``router.py`` exposes it at ``/api/v1/privacy``; the Celery
+tasks ``privacy.export`` and ``privacy.erase`` live in ``app/tasks/privacy.py``.
 """

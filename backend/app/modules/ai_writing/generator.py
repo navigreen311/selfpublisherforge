@@ -97,7 +97,11 @@ def _sdk_installed(module: str) -> bool:
 
 
 def _key_configured(value: str | None) -> bool:
-    return bool(value) and value not in _PLACEHOLDER_KEYS
+    # The factory's rule, so "configured" means the same thing here as where
+    # the providers are built.
+    from app.modules.llm_orchestration.factory import is_configured_api_key
+
+    return value not in _PLACEHOLDER_KEYS and is_configured_api_key(value)
 
 
 def get_llm_provider() -> str | None:
@@ -432,10 +436,12 @@ async def generate_stream(request: GenerateRequest) -> AsyncGenerator[str, None]
     model = resolve_model(request.model_preference.value)
     collected_content = ""
     tokens_used = 0
+    llm_meta: dict[str, Any] = {}
+    task_type = task_type_for_generation(request.generation_type.value)
 
     # Stream tokens from the LLM
     try:
-        async for chunk in _call_llm_stream(messages, model):
+        async for chunk in _call_llm_stream(messages, model, task_type=task_type, meta=llm_meta):
             collected_content += chunk
             tokens_used += 1  # approximate token count by chunk count
             yield f"event: token\ndata: {json.dumps({'text': chunk})}\n\n"
@@ -458,7 +464,7 @@ async def generate_stream(request: GenerateRequest) -> AsyncGenerator[str, None]
         "content": collected_content,
         "tokens_used": tokens_used,
         "quality_results": quality_results,
-        "model_used": model,
+        "model_used": llm_meta.get("model_id", model),
         "created_at": datetime.now(UTC).isoformat(),
     }
     yield f"event: complete\ndata: {json.dumps(complete_payload)}\n\n"
@@ -475,7 +481,9 @@ async def generate_sync(request: GenerateRequest) -> GenerateResponse:
     messages = build_messages(request)
     model = resolve_model(request.model_preference.value)
 
-    content = await _call_llm(messages, model)
+    llm_meta: dict[str, Any] = {}
+    task_type = task_type_for_generation(request.generation_type.value)
+    content = await _call_llm(messages, model, task_type=task_type, meta=llm_meta)
     quality_results = _run_quality_checks(content, request.quality_checks) if request.quality_checks else {}
 
     return GenerateResponse(
@@ -484,7 +492,7 @@ async def generate_sync(request: GenerateRequest) -> GenerateResponse:
         content=content,
         tokens_used=len(content.split()),
         quality_results=quality_results,
-        model_used=model,
+        model_used=llm_meta.get("model_id", model),
         created_at=datetime.now(UTC),
     )
 
@@ -546,6 +554,8 @@ async def action_generate_stream(
     model = resolve_model(request.model_preference.value)
     collected_content = ""
     tokens_used = 0
+    llm_meta: dict[str, Any] = {}
+    task_type = task_type_for_action(request.action.value)
 
     logger.info(
         "Action stream started: action=%s project=%s model=%s",
@@ -556,7 +566,7 @@ async def action_generate_stream(
 
     # Stream tokens from the LLM
     try:
-        async for chunk in _call_llm_stream(messages, model):
+        async for chunk in _call_llm_stream(messages, model, task_type=task_type, meta=llm_meta):
             collected_content += chunk
             tokens_used += 1  # approximate token count by chunk count
             # Emit token event in the specified SSE format
@@ -587,7 +597,7 @@ async def action_generate_stream(
         "request_id": str(request_id),
         "action": request.action.value,
         "tokens_used": tokens_used,
-        "model_used": model,
+        "model_used": llm_meta.get("model_id", model),
         "quality_results": quality_results,
         "created_at": datetime.now(UTC).isoformat(),
     }
@@ -624,7 +634,9 @@ async def action_generate_sync(
         model,
     )
 
-    content = await _call_llm(messages, model)
+    llm_meta: dict[str, Any] = {}
+    task_type = task_type_for_action(request.action.value)
+    content = await _call_llm(messages, model, task_type=task_type, meta=llm_meta)
     word_count = len(content.split())
     quality_results = _run_quality_checks(content, request.quality_checks) if request.quality_checks else {}
 
@@ -641,7 +653,7 @@ async def action_generate_sync(
         word_count=word_count,
         tokens_used=word_count,  # approximate
         quality_results=quality_results,
-        model_used=model,
+        model_used=llm_meta.get("model_id", model),
         created_at=datetime.now(UTC),
     )
 
@@ -660,135 +672,232 @@ def _sse_data(payload: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# LLM integration helpers
+# LLM integration: through the orchestration factory (P-21)
 # ---------------------------------------------------------------------------
+#
+# This module used to build its own ``anthropic.AsyncAnthropic`` /
+# ``openai.AsyncOpenAI`` clients. Those calls skipped the orchestration layer:
+# no routing table, no fallback chain, no budget check and no cost record, so
+# Writing Studio spend was invisible to the org's budget. Every call now gets
+# its providers from ``llm_orchestration.factory.get_llm_service`` and runs
+# through ``LLMOrchestrationService``.
+#
+# Cost: the non-streaming path passes the org to ``complete()``, which records
+# the usage with the provider's token counts. The streaming path does NOT pass
+# the org to ``complete_stream()``: the orchestrator's stream path records
+# every stream as 0 input / 0 output tokens ($0). Instead this module sums the
+# token counts the chunks carry (estimating from characters when a provider
+# reports none) and records them through the public ``CostTracker`` API once
+# the stream ends. When the orchestrator records real stream tokens, pass the
+# org to ``complete_stream()`` and drop ``_record_stream_usage``.
+
+DEFAULT_TASK_TYPE = "long_form_writing"
+
+# Short-form outputs route to the blurb chain (Sonnet, then GPT-4o); everything
+# else is long-form prose (Opus, then Sonnet).
+_GENERATION_TASK_TYPES: dict[str, str] = {
+    "blurb": "blurb_ad_copy",
+    "title_suggestions": "blurb_ad_copy",
+}
+_ACTION_TASK_TYPES: dict[str, str] = {
+    "ideas": "blurb_ad_copy",
+}
 
 
-def _split_messages(messages: list[dict[str, str]]) -> tuple[str, list[dict[str, str]]]:
-    """Separate system content from user/assistant messages."""
-    system_content = ""
-    user_messages: list[dict[str, str]] = []
+class LLMBudgetExceededError(AppException):
+    """The org's monthly AI budget is spent (429)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=429,
+            code="LLM_BUDGET_EXCEEDED",
+            message="AI generation is paused: this organization's monthly AI budget has been reached.",
+        )
+
+
+def task_type_for_generation(generation_type: str) -> str:
+    """Orchestration task type for a /generate generation type."""
+    return _GENERATION_TASK_TYPES.get(generation_type, DEFAULT_TASK_TYPE)
+
+
+def task_type_for_action(action: str) -> str:
+    """Orchestration task type for a Writing Studio action."""
+    return _ACTION_TASK_TYPES.get(action, DEFAULT_TASK_TYPE)
+
+
+def _split_messages(messages: list[dict[str, str]]) -> tuple[str, str]:
+    """Return (system prompt, user prompt) from a chat-style message list."""
+    system_parts: list[str] = []
+    prompt_parts: list[str] = []
     for msg in messages:
         if msg["role"] == "system":
-            system_content = msg["content"]
+            system_parts.append(msg["content"])
         else:
-            user_messages.append(msg)
-    return system_content, user_messages
+            prompt_parts.append(msg["content"])
+    return "\n\n".join(system_parts), "\n\n".join(prompt_parts)
 
 
-# ---------------------------------------------------------------------------
-# Anthropic provider
-# ---------------------------------------------------------------------------
+def _current_org_id() -> str | None:
+    """The org of the request being served (set by get_current_user), if any."""
+    from app.core.tenant import get_current_org
+
+    org = get_current_org()
+    return str(org) if org is not None else None
 
 
-async def _anthropic_stream(messages: list[dict[str, str]], model: str) -> AsyncGenerator[str, None]:
-    """Stream responses via the Anthropic SDK."""
-    import anthropic
+def _orchestration_service() -> Any:
+    """An LLMOrchestrationService from the shared factory, or LLMUnavailableError (503)."""
+    ensure_llm_available()
+    from app.modules.llm_orchestration.factory import LLMProviderNotConfiguredError, get_llm_service
 
-    client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-    system_content, user_messages = _split_messages(messages)
-
-    async with client.messages.stream(
-        model=model if model.startswith("claude") else settings.DEFAULT_LLM_MODEL,
-        max_tokens=4096,
-        system=system_content,
-        messages=user_messages,  # type: ignore[arg-type]
-    ) as stream:
-        async for text in stream.text_stream:
-            yield text
-
-
-async def _anthropic_call(messages: list[dict[str, str]], model: str) -> str:
-    """Non-streaming call via the Anthropic SDK."""
-    import anthropic
-
-    client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-    system_content, user_messages = _split_messages(messages)
-
-    response = await client.messages.create(
-        model=model if model.startswith("claude") else settings.DEFAULT_LLM_MODEL,
-        max_tokens=4096,
-        system=system_content,
-        messages=user_messages,  # type: ignore[arg-type]
-    )
-    content_block = response.content[0]
-    return content_block.text if hasattr(content_block, "text") else str(content_block)
-
-
-# ---------------------------------------------------------------------------
-# OpenAI provider (fallback)
-# ---------------------------------------------------------------------------
-
-
-async def _openai_stream(messages: list[dict[str, str]], model: str) -> AsyncGenerator[str, None]:
-    """Stream responses via the OpenAI SDK."""
-    import openai
-
-    client = openai.AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-    # Map Claude model names to OpenAI equivalents when needed
-    oai_model = model if model.startswith("gpt") else "gpt-4o"
-
-    response = await client.chat.completions.create(
-        model=oai_model,
-        max_tokens=4096,
-        messages=messages,  # type: ignore[arg-type]
-        stream=True,
-    )
-    async for chunk in response:  # type: ignore[union-attr]
-        delta = chunk.choices[0].delta if chunk.choices else None
-        if delta and delta.content:
-            yield delta.content
-
-
-async def _openai_call(messages: list[dict[str, str]], model: str) -> str:
-    """Non-streaming call via the OpenAI SDK."""
-    import openai
-
-    client = openai.AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-    oai_model = model if model.startswith("gpt") else "gpt-4o"
-
-    response = await client.chat.completions.create(
-        model=oai_model,
-        max_tokens=4096,
-        messages=messages,  # type: ignore[arg-type]
-    )
-    return response.choices[0].message.content or ""
-
-
-# ---------------------------------------------------------------------------
-# LLM integration layer (abstracted for testability)
-# ---------------------------------------------------------------------------
-
-
-async def _call_llm_stream(messages: list[dict[str, str]], model: str) -> AsyncGenerator[str, None]:
-    """Stream responses from the configured LLM provider.
-
-    Raises LLMUnavailableError when no provider is configured. Provider
-    failures propagate to the caller (``generate_stream`` turns them into an
-    ``error`` event); they used to be yielded as "[Generation error: ...]" text,
-    which the client could not tell apart from generated prose.
-    """
-    provider = ensure_llm_available()
-    if provider == "anthropic":
-        async for text in _anthropic_stream(messages, model):
-            yield text
-    else:
-        async for text in _openai_stream(messages, model):
-            yield text
-
-
-async def _call_llm(messages: list[dict[str, str]], model: str) -> str:
-    """Non-streaming call to the LLM. Returns full text response.
-
-    Raises LLMUnavailableError (503) when no provider is configured and
-    LLMProviderError (502) when the provider fails -- never an error string
-    dressed up as generated content.
-    """
-    provider = ensure_llm_available()
     try:
-        if provider == "anthropic":
-            return await _anthropic_call(messages, model)
-        return await _openai_call(messages, model)
+        return get_llm_service()
+    except LLMProviderNotConfiguredError as exc:
+        raise LLMUnavailableError() from exc
+    except ImportError as exc:
+        # A key is set for a provider whose SDK is not installed.
+        raise LLMUnavailableError(
+            f"AI generation is unavailable: the LLM provider SDK is not installed ({exc.name})."
+        ) from exc
+
+
+def _cost_tracker() -> Any:
+    """The cost tracker stream usage is recorded through."""
+    from app.modules.llm_orchestration.cost_tracker import CostTracker
+
+    return CostTracker()
+
+
+def _ensure_servable(service: Any, task_type: str) -> None:
+    if not service.can_serve(task_type):
+        configured = ", ".join(sorted(p.value for p in service.registered_providers)) or "none"
+        raise LLMUnavailableError(
+            f"AI generation is unavailable for '{task_type}': no configured LLM provider serves "
+            f"its models (configured: {configured}). Set ANTHROPIC_API_KEY in the server environment."
+        )
+
+
+def _estimate_tokens(text: str) -> int:
+    """Rough token count (~4 characters per token) for providers that report none."""
+    return max(1, len(text) // 4) if text else 0
+
+
+def _completion_request(messages: list[dict[str, str]], task_type: str, org_id: str | None) -> Any:
+    from app.modules.llm_orchestration.schemas import CompletionRequest, TaskTypeEnum
+
+    system_prompt, prompt = _split_messages(messages)
+    return CompletionRequest(
+        task_type=TaskTypeEnum(task_type),
+        prompt=prompt,
+        system_prompt=system_prompt or None,
+        org_id=org_id,
+    )
+
+
+async def _record_stream_usage(
+    org_id: str,
+    model_id: str,
+    task_type: str,
+    request: Any,
+    content: str,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    if not input_tokens:
+        input_tokens = _estimate_tokens(f"{request.system_prompt or ''}{request.prompt}")
+    if not output_tokens:
+        output_tokens = _estimate_tokens(content)
+    await _cost_tracker().record_usage(
+        org_id=org_id,
+        model_id=model_id,
+        task_type=task_type,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+
+
+async def _call_llm_stream(
+    messages: list[dict[str, str]],
+    model: str,
+    *,
+    task_type: str = DEFAULT_TASK_TYPE,
+    meta: dict[str, Any] | None = None,
+) -> AsyncGenerator[str, None]:
+    """Stream text from the orchestration layer.
+
+    *model* is the caller's preference; the orchestration routing table picks
+    the model for *task_type* and the one used is written to ``meta["model_id"]``.
+
+    Raises LLMUnavailableError (503) when no provider can serve the task,
+    LLMBudgetExceededError (429) when the org's budget is spent and
+    LLMProviderError (502) when every model fails. Provider failures propagate
+    (``generate_stream`` turns them into an ``error`` event); they are never
+    yielded as text the client could mistake for generated prose.
+    """
+    service = _orchestration_service()
+    _ensure_servable(service, task_type)
+    org_id = _current_org_id()
+    if org_id and not _cost_tracker().check_budget(org_id):
+        raise LLMBudgetExceededError()
+
+    # org_id stays off the request: see the module note on stream cost.
+    request = _completion_request(messages, task_type, org_id=None)
+    parts: list[str] = []
+    input_tokens = output_tokens = 0
+    model_id = ""
+    try:
+        async for chunk in service.complete_stream(request):
+            if chunk.finish_reason == "budget_exceeded":
+                raise LLMBudgetExceededError()
+            if chunk.finish_reason == "all_models_failed":
+                raise LLMProviderError("every model in the routing chain failed")
+            input_tokens += chunk.input_tokens or 0
+            output_tokens += chunk.output_tokens or 0
+            if chunk.model_id:
+                model_id = chunk.model_id
+            if chunk.delta:
+                parts.append(chunk.delta)
+                yield chunk.delta
+    finally:
+        if meta is not None and model_id:
+            meta["model_id"] = model_id
+        # Tokens streamed are tokens billed, even if the client went away.
+        if org_id and model_id and parts:
+            await _record_stream_usage(
+                org_id, model_id, task_type, request, "".join(parts), input_tokens, output_tokens
+            )
+
+
+async def _call_llm(
+    messages: list[dict[str, str]],
+    model: str,
+    *,
+    task_type: str = DEFAULT_TASK_TYPE,
+    meta: dict[str, Any] | None = None,
+) -> str:
+    """Non-streaming call through the orchestration layer. Returns the full text.
+
+    The org's usage is recorded by the orchestrator. Raises LLMUnavailableError
+    (503) when no provider is configured, LLMBudgetExceededError (429) when the
+    budget is spent and LLMProviderError (502) when the providers fail --
+    never an error string dressed up as generated content.
+    """
+    service = _orchestration_service()
+    _ensure_servable(service, task_type)
+    try:
+        request = _completion_request(messages, task_type, org_id=_current_org_id())
+        response = await service.complete(request)
     except (ConnectionError, TimeoutError, ValueError) as exc:
         logger.error("LLM call failed: %s", exc, exc_info=True)
         raise LLMProviderError(str(exc)) from exc
+
+    if not response.content or not response.content.strip():
+        reason = (response.metadata or {}).get("error") or "no content returned"
+        if reason == "monthly_budget_exceeded":
+            raise LLMBudgetExceededError()
+        logger.error("LLM call returned no content: task=%s reason=%s", task_type, reason)
+        raise LLMProviderError(str(reason))
+
+    if meta is not None:
+        meta["model_id"] = response.model_id
+    return str(response.content)

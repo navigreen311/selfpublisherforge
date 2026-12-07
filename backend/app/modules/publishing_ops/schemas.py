@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # ---------- Enums ----------
 
@@ -118,6 +118,8 @@ class ExportResponse(BaseModel):
     page_count: int | None = None
     created_at: datetime
     message: str = "Export job queued"
+    error: str | None = None
+    completed_at: datetime | None = None
 
     model_config = {"from_attributes": True}
 
@@ -129,9 +131,12 @@ class ExportListResponse(BaseModel):
     book_id: uuid.UUID
     format: ExportFormat
     status: str
+    file_url: str | None = None
     file_size_bytes: int | None = None
     page_count: int | None = None
+    error: str | None = None
     created_at: datetime
+    completed_at: datetime | None = None
 
     model_config = {"from_attributes": True}
 
@@ -147,10 +152,21 @@ class ExportDetailResponse(BaseModel):
     file_size_bytes: int | None = None
     page_count: int | None = None
     message: str | None = None
+    error: str | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class ExportDownloadResponse(BaseModel):
+    """A short-lived signed link to a completed export's file."""
+
+    download_url: str
+    expires_in: int
+    filename: str
 
 
 # ---------- Formatting Templates ----------
@@ -332,3 +348,62 @@ class RoyaltyCalcResponse(BaseModel):
     printing_cost: float | None = Field(None, description="Printing cost for print formats")
     estimated_royalty: float = Field(..., description="Estimated royalty per unit sold")
     currency: str = "USD"
+
+
+# ---------- ISBNs ----------
+
+
+class ISBNFormat(str, Enum):
+    PRINT = "print"
+    HARDCOVER = "hardcover"
+    EBOOK = "ebook"
+    AUDIOBOOK = "audiobook"
+
+
+class ISBNStatus(str, Enum):
+    AVAILABLE = "available"
+    ASSIGNED = "assigned"
+    RETIRED = "retired"
+
+
+def _normalise_isbn13(value: str) -> str:
+    cleaned = value.replace("-", "").replace(" ", "")
+    if len(cleaned) != 13 or not cleaned.isdigit():
+        raise ValueError("ISBN must be 13 digits (hyphens and spaces allowed)")
+    total = sum(int(d) * (1 if i % 2 == 0 else 3) for i, d in enumerate(cleaned))
+    if total % 10 != 0:
+        raise ValueError("ISBN-13 check digit is invalid")
+    return cleaned
+
+
+class ISBNCreate(BaseModel):
+    isbn: str = Field(..., max_length=17)
+    format: ISBNFormat = ISBNFormat.PRINT
+    book_id: uuid.UUID | None = None
+    notes: str | None = Field(None, max_length=2000)
+
+    @field_validator("isbn")
+    @classmethod
+    def _valid_isbn(cls, v: str) -> str:
+        return _normalise_isbn13(v)
+
+
+class ISBNUpdate(BaseModel):
+    """Fields to change. ``book_id: null`` unassigns; ``status: retired`` retires."""
+
+    format: ISBNFormat | None = None
+    book_id: uuid.UUID | None = None
+    status: ISBNStatus | None = None
+    notes: str | None = Field(None, max_length=2000)
+
+
+class ISBNResponse(BaseModel):
+    id: uuid.UUID
+    isbn: str
+    format: str
+    status: str
+    book_id: uuid.UUID | None = None
+    book_title: str | None = None
+    notes: str | None = None
+    created_at: datetime
+    updated_at: datetime

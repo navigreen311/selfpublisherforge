@@ -296,13 +296,17 @@ class TestGetQuickResearchHandlesModuleFailures:
         assert response.competitor_count == 10
 
     @pytest.mark.asyncio
-    async def test_generate_related_keywords_via_llm_returns_empty_on_import_error(self):
-        """_generate_related_keywords_via_llm should return [] if import fails."""
-        # The function itself catches ImportError and returns []
-        with patch.dict("sys.modules", {"app.modules.llm_orchestration.service": None}):
-            result = await _generate_related_keywords_via_llm(["romance", "love"])
-        # Should return empty list (graceful fallback)
-        assert isinstance(result, list)
+    async def test_generate_related_keywords_via_llm_raises_503_without_a_provider(self, monkeypatch):
+        """P-21: with no provider configured the factory refuses (503) instead
+        of the old bare service quietly returning no keywords."""
+        from app.config import get_settings
+        from app.modules.llm_orchestration.factory import LLMProviderNotConfiguredError
+
+        monkeypatch.setattr(get_settings(), "ANTHROPIC_API_KEY", "")
+        monkeypatch.setattr(get_settings(), "OPENAI_API_KEY", "")
+        with pytest.raises(LLMProviderNotConfiguredError) as info:
+            await _generate_related_keywords_via_llm(["romance", "love"])
+        assert info.value.status_code == 503
 
     @pytest.mark.asyncio
     async def test_merge_strategy_prefers_llm_then_corpus(self):

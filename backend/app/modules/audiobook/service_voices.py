@@ -9,10 +9,17 @@ from datetime import UTC, datetime
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.tenant import tenant_bypass
 from app.models.audiobook import AudiobookVoice
 from app.modules.audiobook.schemas_extended import VoiceCloneRequest
 
 logger = logging.getLogger(__name__)
+
+# System voices are stored under the org that seeded them but are offered to
+# every org. The tenant guard would hide them from everyone else, so the two
+# voice reads cross orgs explicitly; their own WHERE clause still limits the
+# rows to system voices plus the caller's org.
+_SYSTEM_VOICE_BYPASS = "audiobook system voices are shared; query filters to system voices + caller org"
 
 
 async def list_voices(
@@ -43,7 +50,8 @@ async def list_voices(
         query = query.where(AudiobookVoice.language == language)
 
     query = query.order_by(AudiobookVoice.name)
-    result = await db.execute(query)
+    with tenant_bypass(_SYSTEM_VOICE_BYPASS):
+        result = await db.execute(query)
     items = list(result.scalars().all())
     return {"items": items, "total": len(items)}
 
@@ -63,7 +71,8 @@ async def get_voice(
             AudiobookVoice.org_id == org_id,
         ),
     )
-    result = await db.execute(stmt)
+    with tenant_bypass(_SYSTEM_VOICE_BYPASS):
+        result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
 

@@ -98,5 +98,13 @@
     "noWorkflows": "No workflows created yet. Click \"New Workflow\" to get started.",
     "stepsCount": "{count} steps"
   },
-  "createAgent": "New Agent"
+  "createAgent": "New Agent",
+  "emergencyStopActiveTitle": "Agents are stopped",
+  "emergencyStopActiveSince": "The emergency stop has been on since {time}.",
+  "emergencyStopActiveBody": "Running agent work was cancelled and new agent tasks are refused until an owner or admin resumes.",
+  "resumeAgents": "Resume agents",
+  "resumeAgentsLabel": "Turn off the emergency stop and allow new agent work",
+  "resuming": "Resuming...",
+  "resumeAskAdmin": "Only an owner or admin can resume agents.",
+  "resumeFailed": "Could not resume agents. Try again."
 }

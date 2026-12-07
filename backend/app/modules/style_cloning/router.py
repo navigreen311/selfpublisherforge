@@ -10,9 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
 from app.database import get_db
-from app.modules.llm_orchestration.providers.anthropic import AnthropicProvider
-from app.modules.llm_orchestration.providers.base import LLMRequest
-from app.modules.llm_orchestration.router_config import ModelID
+from app.modules.llm_orchestration.factory import generate_text
+from app.modules.llm_orchestration.schemas import TaskTypeEnum
 from app.modules.style_cloning import service
 from app.modules.style_cloning.schemas import (
     AnalyzeRequest,
@@ -212,44 +211,21 @@ async def generate_sample(
     )
     system_prompt = "\n".join(system_parts)
 
-    # Call the LLM via the Anthropic provider
+    # Generated through the shared orchestration factory (P-21): it registers
+    # the configured providers, records the usage against the org, and raises
+    # a 503 (no provider configured, or no content came back) instead of
+    # returning empty text. The route used to build a bare AnthropicProvider,
+    # which bypassed cost tracking and failed with a 502 when no key was set.
     try:
-        provider = AnthropicProvider()
-        request = LLMRequest(
-            prompt=body.prompt,
+        generated_text = await generate_text(
+            body.prompt,
             system_prompt=system_prompt,
-            model_id=ModelID.CLAUDE_SONNET.value,
+            task_type=TaskTypeEnum.LONG_FORM_WRITING,
             max_tokens=body.max_words * 6,  # generous token budget (~1.5 tokens/word * 4x margin)
-            temperature=0.7,
+            org_id=str(org_id),
         )
-        response = await provider.generate(request)
-
-        if not response.succeeded:
-            error_detail = response.metadata.get("error", "LLM generation failed")
-            logger.error("LLM generation failed for profile %s: %s", profile_id, error_detail)
-            raise HTTPException(
-                status_code=502,
-                detail=f"Text generation failed: {error_detail}",
-            )
-
-        generated_text = response.content
-
-    except HTTPException:
-        raise
-    except (ConnectionError, TimeoutError) as exc:
-        logger.error("LLM network error for profile %s: %s", profile_id, exc, exc_info=True)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Text generation failed: {exc}",
-        ) from exc
-    except ValueError as exc:
-        logger.error("LLM value error for profile %s: %s", profile_id, exc, exc_info=True)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Text generation failed: {exc}",
-        ) from exc
-    except Exception as exc:
-        logger.exception("Unexpected error during LLM generation for profile %s", profile_id)
+    except (ConnectionError, TimeoutError, ValueError) as exc:
+        logger.error("LLM call failed for profile %s: %s", profile_id, exc, exc_info=True)
         raise HTTPException(
             status_code=502,
             detail=f"Text generation failed: {exc}",

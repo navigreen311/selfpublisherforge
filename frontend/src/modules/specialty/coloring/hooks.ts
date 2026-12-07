@@ -5,6 +5,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { unwrapData } from "@/modules/specialty/api-envelope";
 import { extractApiError } from "@/hooks/use-api";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -134,7 +135,7 @@ export function useColoringBooks(params?: {
         total: number;
         cursor?: string;
       }>(BASE, { params });
-      return data;
+      return unwrapData(data);
     },
     placeholderData: { items: [], total: 0, cursor: undefined },
   });
@@ -145,7 +146,7 @@ export function useColoringBook(id: string) {
     queryKey: QUERY_KEYS.book(id),
     queryFn: async () => {
       const { data } = await api.get<ColoringBook>(`${BASE}/${id}`);
-      return data;
+      return unwrapData(data);
     },
     enabled: !!id,
   });
@@ -157,7 +158,7 @@ export function useCreateColoringBook() {
   return useMutation({
     mutationFn: async (input: CreateColoringBookInput) => {
       const { data } = await api.post<ColoringBook>(BASE, input);
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.books });
@@ -178,7 +179,7 @@ export function useColoringPages(bookId: string) {
       const { data } = await api.get<ColoringPage[]>(
         `${BASE}/${bookId}/pages`
       );
-      return data;
+      return unwrapData(data);
     },
     enabled: !!bookId,
   });
@@ -197,7 +198,7 @@ export function useBatchGenerate(bookId: string) {
         `${BASE}/${bookId}/batch-generate`,
         options
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.pages(bookId) });
@@ -219,7 +220,7 @@ export function useQualityCheck(bookId: string) {
       const { data } = await api.post<QualityCheckResult>(
         `${BASE}/${bookId}/quality-check`
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -242,7 +243,7 @@ export function useExport(bookId: string) {
         `${BASE}/${bookId}/export`,
         options
       );
-      return data;
+      return unwrapData(data);
     },
     onSuccess: (data) => {
       toast.success(`Export ready: ${data.format.toUpperCase()}`);

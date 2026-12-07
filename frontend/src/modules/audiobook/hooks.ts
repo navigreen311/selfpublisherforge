@@ -7,22 +7,63 @@ import { api } from "@/lib/api";
 import { extractApiError } from "@/hooks/use-api";
 import type {
   AudiobookProject,
-  AudiobookChapter,
+  AudiobookProjectDetail,
+  AudiobookChapterSummary,
+  AudiobookStats,
   Voice,
   GenerationJob,
-  CostBreakdown,
+  CostEstimate,
   ACXValidationResult,
   PronunciationEntry,
   AudiobookWSEvent,
   CreateAudiobookProjectPayload,
   UpdateAudiobookProjectPayload,
-  VoiceSample,
-  AudiobookCreateRequest,
+  AudiobookWizardCreateRequest,
   PaginatedResponse,
 } from "./types";
 
 export type * from "./types";
 import { useAudiobookStudioStore } from "./store";
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+// Every path below is a mounted backend route (see
+// backend/tests/integration/test_p16_audiobook_routes.py, which lists the same
+// set). Project CRUD, pause/resume, cost estimate, mastering and validation
+// live under /audiobooks/projects; chapter generation under /audiobooks/{id}.
+//
+// Deliberately absent:
+// - per-segment regenerate: the backend answers 501 by design (no segment
+//   boundaries are recorded), so the UI offers whole-chapter regenerate only;
+// - export / "export for ACX": no worker processes export jobs and the export
+//   routes key on a different table, so the studio offers Master + Validate
+//   ACX instead of a download that would never finish.
+
+const BASE = "/api/v1/audiobooks";
+
+export const audiobookRoutes = {
+  stats: () => `${BASE}/stats`,
+  projects: () => `${BASE}/projects/`,
+  createFromWizard: () => `${BASE}/projects/create-from-wizard`,
+  project: (id: string) => `${BASE}/projects/${id}`,
+  pause: (id: string) => `${BASE}/projects/${id}/pause`,
+  resume: (id: string) => `${BASE}/projects/${id}/resume`,
+  costEstimate: (id: string) => `${BASE}/projects/${id}/cost-estimate`,
+  master: (id: string) => `${BASE}/projects/${id}/master`,
+  validate: (id: string) => `${BASE}/projects/${id}/validate`,
+  voices: () => `${BASE}/voices`,
+  voicePreview: () => `${BASE}/voices/preview`,
+  generateAll: (id: string) => `${BASE}/${id}/generate-all`,
+  generateChapter: (id: string, chapterId: string) =>
+    `${BASE}/${id}/chapters/${chapterId}/generate`,
+  regenerateChapter: (id: string, chapterId: string) =>
+    `${BASE}/${id}/chapters/${chapterId}/regenerate`,
+  approveChapter: (id: string, chapterId: string) =>
+    `${BASE}/${id}/chapters/${chapterId}/approve`,
+  pronunciation: () => `${BASE}/pronunciation`,
+  websocket: (id: string) => `/api/v1/ws/audiobook/${id}`,
+};
 
 // ---------------------------------------------------------------------------
 // Query Keys
@@ -33,40 +74,33 @@ export const audiobookKeys = {
   projects: (page?: number, pageSize?: number) =>
     [...audiobookKeys.all, "projects", { page, pageSize }] as const,
   project: (id: string) => [...audiobookKeys.all, "project", id] as const,
-  chapters: (projectId: string) =>
-    [...audiobookKeys.all, "chapters", projectId] as const,
   voices: () => [...audiobookKeys.all, "voices"] as const,
-  voiceSamples: (tier?: string) =>
-    [...audiobookKeys.all, "voice-samples", { tier }] as const,
   costEstimate: (projectId: string) =>
     [...audiobookKeys.all, "cost-estimate", projectId] as const,
   pronunciation: (projectId?: string) =>
     [...audiobookKeys.all, "pronunciation", projectId] as const,
-  validation: (projectId: string) =>
-    [...audiobookKeys.all, "validation", projectId] as const,
   stats: () => [...audiobookKeys.all, "stats"] as const,
 };
+
+function onErrorToast(error: Error) {
+  toast.error(extractApiError(error));
+}
 
 // ---------------------------------------------------------------------------
 // Stats & Overview
 // ---------------------------------------------------------------------------
 
-export interface AudiobookStats {
-  total_projects: number;
-  projects_in_progress: number;
-  projects_completed: number;
-  total_duration_hours: number;
-}
-
 export function useAudiobookStats() {
   return useQuery<AudiobookStats>({
     queryKey: audiobookKeys.stats(),
     queryFn: async () => {
-      const { data } = await api.get("/api/v1/audiobooks/stats");
+      const { data } = await api.get(audiobookRoutes.stats());
       return data;
     },
   });
 }
+
+// ---------------------------------------------------------------------------
 // Projects
 // ---------------------------------------------------------------------------
 
@@ -74,8 +108,8 @@ export function useAudiobookProjects(page = 1, pageSize = 20) {
   return useQuery<PaginatedResponse<AudiobookProject>>({
     queryKey: audiobookKeys.projects(page, pageSize),
     queryFn: async () => {
-      const { data } = await api.get("/api/v1/audiobooks/projects", {
-        params: { page, page_size: pageSize },
+      const { data } = await api.get(audiobookRoutes.projects(), {
+        params: { page, per_page: pageSize },
       });
       return data;
     },
@@ -83,50 +117,64 @@ export function useAudiobookProjects(page = 1, pageSize = 20) {
 }
 
 export function useAudiobookProject(id: string) {
-  return useQuery<AudiobookProject & { chapters: AudiobookChapter[] }>({
+  return useQuery<AudiobookProjectDetail>({
     queryKey: audiobookKeys.project(id),
     queryFn: async () => {
-      const { data } = await api.get(`/api/v1/audiobooks/projects/${id}`);
+      const { data } = await api.get(audiobookRoutes.project(id));
       return data;
     },
     enabled: !!id,
   });
 }
 
+function invalidateProjectLists(queryClient: ReturnType<typeof useQueryClient>) {
+  queryClient.invalidateQueries({ queryKey: [...audiobookKeys.all, "projects"] });
+  queryClient.invalidateQueries({ queryKey: audiobookKeys.stats() });
+}
+
+/** Body for POST /audiobooks/projects/ (ProjectCreateRequest). */
+export function toProjectCreateBody(payload: CreateAudiobookProjectPayload) {
+  return {
+    book_id: payload.book_id,
+    title: payload.title,
+    narrator_voice_id: payload.voice_id,
+    target_platform: payload.target_platform,
+    output_format: payload.output_format,
+    sample_rate: payload.sample_rate,
+    bit_rate: payload.bit_rate,
+    channels: payload.channels,
+    narration_style: payload.narration_style,
+  };
+}
+
 export function useCreateAudiobookProject() {
   const queryClient = useQueryClient();
   return useMutation<AudiobookProject, Error, CreateAudiobookProjectPayload>({
     mutationFn: async (payload) => {
-      const { data } = await api.post("/api/v1/audiobooks/projects", payload);
+      const { data } = await api.post(
+        audiobookRoutes.projects(),
+        toProjectCreateBody(payload),
+      );
       return data;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: audiobookKeys.projects() });
-      queryClient.invalidateQueries({ queryKey: audiobookKeys.stats() });
-    },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onSuccess: () => invalidateProjectLists(queryClient),
+    onError: onErrorToast,
   });
 }
 
-// Create audiobook from wizard flow
-export function useCreateAudiobook() {
+// Create from a manuscript via the wizard route (tier/voice/platform/budget)
+export function useCreateAudiobookFromWizard() {
   const queryClient = useQueryClient();
-  return useMutation<AudiobookProject, Error, AudiobookCreateRequest>({
+  return useMutation<AudiobookProject, Error, AudiobookWizardCreateRequest>({
     mutationFn: async (request) => {
-      const { data } = await api.post("/api/v1/audiobooks/create", request);
+      const { data } = await api.post(audiobookRoutes.createFromWizard(), request);
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: audiobookKeys.projects() });
-      queryClient.invalidateQueries({ queryKey: audiobookKeys.stats() });
-      queryClient.invalidateQueries({ queryKey: audiobookKeys.stats() });
+      invalidateProjectLists(queryClient);
       toast.success("Audiobook project created successfully");
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onError: onErrorToast,
   });
 }
 
@@ -134,20 +182,15 @@ export function useUpdateAudiobookProject(id: string) {
   const queryClient = useQueryClient();
   return useMutation<AudiobookProject, Error, UpdateAudiobookProjectPayload>({
     mutationFn: async (payload) => {
-      const { data } = await api.patch(
-        `/api/v1/audiobooks/projects/${id}`,
-        payload,
-      );
+      const { data } = await api.patch(audiobookRoutes.project(id), payload);
       return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: audiobookKeys.project(id) });
-      queryClient.invalidateQueries({ queryKey: audiobookKeys.projects() });
-      queryClient.invalidateQueries({ queryKey: audiobookKeys.stats() });
+      queryClient.invalidateQueries({ queryKey: audiobookKeys.costEstimate(id) });
+      invalidateProjectLists(queryClient);
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onError: onErrorToast,
   });
 }
 
@@ -155,15 +198,10 @@ export function useDeleteAudiobookProject() {
   const queryClient = useQueryClient();
   return useMutation<void, Error, string>({
     mutationFn: async (projectId) => {
-      await api.delete(`/api/v1/audiobooks/projects/${projectId}`);
+      await api.delete(audiobookRoutes.project(projectId));
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: audiobookKeys.projects() });
-      queryClient.invalidateQueries({ queryKey: audiobookKeys.stats() });
-    },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onSuccess: () => invalidateProjectLists(queryClient),
+    onError: onErrorToast,
   });
 }
 
@@ -171,12 +209,40 @@ export function useDeleteAudiobookProject() {
 // Voices
 // ---------------------------------------------------------------------------
 
+interface VoiceApiItem {
+  id: string;
+  name: string;
+  provider: string;
+  gender?: string | null;
+  accent?: string | null;
+  language?: string;
+  sample_audio_url?: string | null;
+  cost_per_minute?: number | string | null;
+}
+
+/** GET /audiobooks/voices returns {items, total}; the UI works with Voice[]. */
+export function toVoice(v: VoiceApiItem): Voice {
+  return {
+    id: v.id,
+    name: v.name,
+    provider: v.provider,
+    gender: v.gender ?? "neutral",
+    language: v.language ?? "en",
+    accent: v.accent ?? undefined,
+    sample_url: v.sample_audio_url ?? null,
+    cost_per_minute:
+      v.cost_per_minute === null || v.cost_per_minute === undefined
+        ? undefined
+        : Number(v.cost_per_minute),
+  };
+}
+
 export function useVoices() {
   return useQuery<Voice[]>({
     queryKey: audiobookKeys.voices(),
     queryFn: async () => {
-      const { data } = await api.get("/api/v1/audiobooks/voices");
-      return data;
+      const { data } = await api.get(audiobookRoutes.voices());
+      return ((data?.items ?? []) as VoiceApiItem[]).map(toVoice);
     },
   });
 }
@@ -184,46 +250,10 @@ export function useVoices() {
 export function useVoicePreview() {
   return useMutation<{ audio_url: string }, Error, { voice_id: string; text: string }>({
     mutationFn: async (payload) => {
-      const { data } = await api.post("/api/v1/audiobooks/voices/preview", payload);
+      const { data } = await api.post(audiobookRoutes.voicePreview(), payload);
       return data;
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
-  });
-}
-
-// Get voice samples with optional tier filter
-export function useVoiceSamples(tier?: string) {
-  return useQuery<VoiceSample[]>({
-    queryKey: audiobookKeys.voiceSamples(tier),
-    queryFn: async () => {
-      const params = tier ? { tier } : {};
-      const { data } = await api.get("/api/v1/audiobooks/voices/samples", {
-        params,
-      });
-      return data;
-    },
-  });
-}
-
-// Preview a specific voice with text
-export function usePreviewVoice() {
-  return useMutation<
-    { audio_url: string },
-    Error,
-    { voiceId: string; text: string }
-  >({
-    mutationFn: async ({ voiceId, text }) => {
-      const { data } = await api.post("/api/v1/audiobooks/voices/preview", {
-        voice_id: voiceId,
-        text,
-      });
-      return data;
-    },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onError: onErrorToast,
   });
 }
 
@@ -234,166 +264,143 @@ export function usePreviewVoice() {
 export function useGenerateChapter(projectId: string) {
   const queryClient = useQueryClient();
   return useMutation<GenerationJob, Error, { chapter_id: string }>({
-    mutationFn: async (payload) => {
+    mutationFn: async ({ chapter_id }) => {
       const { data } = await api.post(
-        `/api/v1/audiobooks/projects/${projectId}/chapters/${payload.chapter_id}/generate`,
+        audiobookRoutes.generateChapter(projectId, chapter_id),
+        {},
       );
       return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: audiobookKeys.project(projectId) });
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
+    onError: onErrorToast,
+  });
+}
+
+// Whole-chapter regenerate (per-segment regenerate is not offered: 501 by design)
+export function useRegenerateChapter(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation<GenerationJob, Error, { chapter_id: string }>({
+    mutationFn: async ({ chapter_id }) => {
+      const { data } = await api.post(
+        audiobookRoutes.regenerateChapter(projectId, chapter_id),
+        {},
+      );
+      return data;
     },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: audiobookKeys.project(projectId) });
+    },
+    onError: onErrorToast,
   });
 }
 
 export function useGenerateAllChapters(projectId: string) {
   const queryClient = useQueryClient();
-  return useMutation<GenerationJob[], Error, void>({
+  return useMutation<
+    { jobs: GenerationJob[]; total_chapters: number; queued_count: number },
+    Error,
+    void
+  >({
     mutationFn: async () => {
-      const { data } = await api.post(
-        `/api/v1/audiobooks/projects/${projectId}/generate-all`,
-      );
+      const { data } = await api.post(audiobookRoutes.generateAll(projectId), {});
       return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: audiobookKeys.project(projectId) });
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onError: onErrorToast,
   });
+}
+
+interface PauseResumeResponse {
+  project_id: string;
+  status: string;
+  message: string;
 }
 
 // Pause ongoing generation
 export function usePauseGeneration(projectId: string) {
   const queryClient = useQueryClient();
-  return useMutation<void, Error, void>({
+  return useMutation<PauseResumeResponse, Error, void>({
     mutationFn: async () => {
-      await api.post(`/api/v1/audiobooks/projects/${projectId}/pause`);
+      const { data } = await api.patch(audiobookRoutes.pause(projectId));
+      return data;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: audiobookKeys.project(projectId) });
-      toast.success("Generation paused");
+      invalidateProjectLists(queryClient);
+      toast.success(data?.message ?? "Generation paused");
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onError: onErrorToast,
   });
 }
 
 // Resume paused generation
 export function useResumeGeneration(projectId: string) {
   const queryClient = useQueryClient();
-  return useMutation<void, Error, void>({
+  return useMutation<PauseResumeResponse, Error, void>({
     mutationFn: async () => {
-      await api.post(`/api/v1/audiobooks/projects/${projectId}/resume`);
+      const { data } = await api.patch(audiobookRoutes.resume(projectId));
+      return data;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: audiobookKeys.project(projectId) });
-      toast.success("Generation resumed");
+      invalidateProjectLists(queryClient);
+      toast.success(data?.message ?? "Generation resumed");
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onError: onErrorToast,
   });
 }
 
 export function useApproveChapter(projectId: string) {
   const queryClient = useQueryClient();
-  return useMutation<AudiobookChapter, Error, { chapter_id: string; review_notes?: string }>({
-    mutationFn: async ({ chapter_id, review_notes }) => {
-      const { data } = await api.post(
-        `/api/v1/audiobooks/projects/${projectId}/chapters/${chapter_id}/approve`,
-        { review_notes },
+  return useMutation<
+    AudiobookChapterSummary,
+    Error,
+    { chapter_id: string; approved?: boolean; review_notes?: string }
+  >({
+    mutationFn: async ({ chapter_id, approved = true, review_notes }) => {
+      const { data } = await api.patch(
+        audiobookRoutes.approveChapter(projectId, chapter_id),
+        { approved, review_notes },
       );
       return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: audiobookKeys.project(projectId) });
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onError: onErrorToast,
   });
 }
 
 // ---------------------------------------------------------------------------
-// Mastering & Export
+// Mastering & validation
 // ---------------------------------------------------------------------------
 
 export function useMasterAudiobook(projectId: string) {
   const queryClient = useQueryClient();
-  return useMutation<GenerationJob, Error, void>({
+  return useMutation<{ job_id: string; status: string; project_id: string }, Error, void>({
     mutationFn: async () => {
-      const { data } = await api.post(
-        `/api/v1/audiobooks/projects/${projectId}/master`,
-      );
+      // MasterRequest: every field has a server-side default.
+      const { data } = await api.post(audiobookRoutes.master(projectId), {});
       return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: audiobookKeys.project(projectId) });
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onError: onErrorToast,
   });
 }
-
-export function useExportAudiobook(projectId: string) {
-  return useMutation<{ download_url: string }, Error, { format?: string }>({
-    mutationFn: async (payload) => {
-      const { data } = await api.post(
-        `/api/v1/audiobooks/projects/${projectId}/export`,
-        payload,
-      );
-      return data;
-    },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
-  });
-}
-
-// Export specifically for ACX platform
-export function useExportForACX(projectId: string) {
-  return useMutation<{ download_url: string; validation: ACXValidationResult }, Error, void>({
-    mutationFn: async () => {
-      const { data } = await api.post(
-        `/api/v1/audiobooks/projects/${projectId}/export-acx`,
-      );
-      return data;
-    },
-    onSuccess: (data) => {
-      if (data.validation.valid) {
-        toast.success("ACX export ready for download");
-      } else {
-        toast.warning("Export complete but has validation warnings");
-      }
-    },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Validation
-// ---------------------------------------------------------------------------
 
 export function useValidateAudiobook(projectId: string) {
   return useMutation<ACXValidationResult, Error, void>({
     mutationFn: async () => {
-      const { data } = await api.post(
-        `/api/v1/audiobooks/projects/${projectId}/validate`,
-      );
+      const { data } = await api.post(audiobookRoutes.validate(projectId));
       return data;
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onError: onErrorToast,
   });
 }
 
@@ -406,10 +413,8 @@ export function usePronunciationDict(projectId?: string) {
     queryKey: audiobookKeys.pronunciation(projectId),
     queryFn: async () => {
       const params = projectId ? { project_id: projectId } : {};
-      const { data } = await api.get("/api/v1/audiobooks/pronunciation", {
-        params,
-      });
-      return data;
+      const { data } = await api.get(audiobookRoutes.pronunciation(), { params });
+      return data?.items ?? [];
     },
   });
 }
@@ -419,10 +424,10 @@ export function useAddPronunciation() {
   return useMutation<
     PronunciationEntry,
     Error,
-    Omit<PronunciationEntry, "id">
+    { word: string; phonetic: string; audiobook_project_id?: string; context?: string }
   >({
     mutationFn: async (payload) => {
-      const { data } = await api.post("/api/v1/audiobooks/pronunciation", payload);
+      const { data } = await api.post(audiobookRoutes.pronunciation(), payload);
       return data;
     },
     onSuccess: (_data, variables) => {
@@ -430,9 +435,7 @@ export function useAddPronunciation() {
         queryKey: audiobookKeys.pronunciation(variables.audiobook_project_id),
       });
     },
-    onError: (error) => {
-      toast.error(extractApiError(error));
-    },
+    onError: onErrorToast,
   });
 }
 
@@ -441,12 +444,10 @@ export function useAddPronunciation() {
 // ---------------------------------------------------------------------------
 
 export function useCostEstimate(projectId: string) {
-  return useQuery<CostBreakdown>({
+  return useQuery<CostEstimate>({
     queryKey: audiobookKeys.costEstimate(projectId),
     queryFn: async () => {
-      const { data } = await api.get(
-        `/api/v1/audiobooks/projects/${projectId}/cost-estimate`,
-      );
+      const { data } = await api.get(audiobookRoutes.costEstimate(projectId));
       return data;
     },
     enabled: !!projectId,
@@ -477,7 +478,7 @@ export function useAudiobookWebSocket(projectId: string) {
       : null;
 
     const ws = new WebSocket(
-      `${baseUrl}/ws/audiobook/${projectId}?token=${token ?? ""}`,
+      `${baseUrl}${audiobookRoutes.websocket(projectId)}?token=${encodeURIComponent(token ?? "")}`,
     );
     wsRef.current = ws;
 

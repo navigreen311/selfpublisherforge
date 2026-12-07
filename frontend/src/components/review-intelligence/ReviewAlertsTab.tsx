@@ -1,24 +1,24 @@
 "use client";
 
-import { Bell, Mail, AlertTriangle, Plus, Pencil, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Bell, Mail, AlertTriangle, Plus, Pause, Play, Trash2 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useTranslations } from "@/hooks/use-translations";
-import type { ReviewAlert, AlertNotification } from "@/modules/reviews/hooks";
+import { AlertType } from "@/modules/reviews/types";
+import type { ReviewAlertRule, AlertNotification } from "@/modules/reviews/hooks";
 
 // ---------------------------------------------------------------------------
-// Alert type display labels map
+// Alert types: exactly the checks the backend alert checker runs.
 // ---------------------------------------------------------------------------
 
 const ALERT_TYPE_KEYS: Record<string, string> = {
-  new_review: "alerts.alertTypes.new_review",
-  negative_review: "alerts.alertTypes.negative_review",
-  rating_drop: "alerts.alertTypes.rating_drop",
-  velocity_change: "alerts.alertTypes.velocity_change",
-  fake_review: "alerts.alertTypes.fake_review",
-  weekly_summary: "alerts.alertTypes.weekly_summary",
+  [AlertType.NEGATIVE_SPIKE]: "alerts.alertTypes.negative_spike",
+  [AlertType.VELOCITY_DROP]: "alerts.alertTypes.velocity_drop",
+  [AlertType.RATING_DECLINE]: "alerts.alertTypes.rating_decline",
+  [AlertType.COMPETITOR_SURGE]: "alerts.alertTypes.competitor_surge",
 };
 
 // ---------------------------------------------------------------------------
@@ -45,7 +45,9 @@ function relativeTime(
 
 /** Whether the alert type is considered "negative" for visual emphasis. */
 function isNegativeAlertType(alertType: string): boolean {
-  return ["negative_review", "rating_drop", "fake_review"].includes(alertType);
+  return [AlertType.NEGATIVE_SPIKE, AlertType.RATING_DECLINE, AlertType.VELOCITY_DROP].includes(
+    alertType as AlertType,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -53,12 +55,16 @@ function isNegativeAlertType(alertType: string): boolean {
 // ---------------------------------------------------------------------------
 
 interface ReviewAlertsTabProps {
-  alerts: ReviewAlert[];
+  /** Alert rules: which checks run, for all books or one. */
+  rules: ReviewAlertRule[];
+  /** Alerts the checker actually raised. */
   notifications: AlertNotification[];
-  onCreateAlert: () => void;
-  onEditAlert: (alertId: string) => void;
-  onDeleteAlert: (alertId: string) => void;
+  books?: { book_id: string; title: string | null }[];
+  onCreateRule: (alertType: AlertType, bookId?: string) => void;
+  onToggleRule: (ruleId: string, active: boolean) => void;
+  onDeleteRule: (ruleId: string) => void;
   onAcknowledge: (alertId: string) => void;
+  error?: string | null;
   isLoading?: boolean;
 }
 
@@ -127,15 +133,19 @@ function AlertsSkeleton() {
 // ---------------------------------------------------------------------------
 
 export function ReviewAlertsTab({
-  alerts,
+  rules,
   notifications,
-  onCreateAlert,
-  onEditAlert,
-  onDeleteAlert,
+  books = [],
+  onCreateRule,
+  onToggleRule,
+  onDeleteRule,
   onAcknowledge,
+  error,
   isLoading,
 }: ReviewAlertsTabProps) {
   const t = useTranslations("reviews");
+  const [newType, setNewType] = useState<AlertType>(AlertType.NEGATIVE_SPIKE);
+  const [newBook, setNewBook] = useState("");
 
   if (isLoading) {
     return <AlertsSkeleton />;
@@ -144,13 +154,46 @@ export function ReviewAlertsTab({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">{t("alerts.title")}</h2>
-        <Button size="sm" onClick={onCreateAlert}>
-          <Plus className="mr-1.5 h-4 w-4" />
-          {t("alerts.createAlert")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            className="h-8 rounded-md border bg-background px-2 text-sm"
+            value={newType}
+            onChange={(e) => setNewType(e.target.value as AlertType)}
+            aria-label={t("alerts.alertType")}
+          >
+            {Object.values(AlertType).map((type) => (
+              <option key={type} value={type}>
+                {t(ALERT_TYPE_KEYS[type])}
+              </option>
+            ))}
+          </select>
+          <select
+            className="h-8 rounded-md border bg-background px-2 text-sm"
+            value={newBook}
+            onChange={(e) => setNewBook(e.target.value)}
+            aria-label={t("alerts.scope")}
+          >
+            <option value="">{t("alerts.allBooks")}</option>
+            {books.map((b) => (
+              <option key={b.book_id} value={b.book_id}>
+                {b.title ?? t("books.untitled")}
+              </option>
+            ))}
+          </select>
+          <Button size="sm" onClick={() => onCreateRule(newType, newBook || undefined)}>
+            <Plus className="mr-1.5 h-4 w-4" />
+            {t("alerts.createAlert")}
+          </Button>
+        </div>
       </div>
+      <p className="text-xs text-muted-foreground">{t("alerts.rulesHelp")}</p>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
 
       {/* Active Alerts */}
       <Card>
@@ -158,17 +201,17 @@ export function ReviewAlertsTab({
           <CardTitle className="text-base">{t("alerts.activeAlerts")}</CardTitle>
         </CardHeader>
         <CardContent>
-          {alerts.length === 0 ? (
+          {rules.length === 0 ? (
             <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
               {t("alerts.noAlerts")}
             </div>
           ) : (
             <div className="space-y-2">
-              {alerts.map((alert) => {
+              {rules.map((alert) => {
                 const typeKey = ALERT_TYPE_KEYS[alert.alert_type] ?? alert.alert_type;
-                const isActive = alert.active !== false;
+                const isActive = alert.active;
                 const bookScope = alert.book_id
-                  ? alert.title
+                  ? (alert.book_title ?? t("books.untitled"))
                   : t("alerts.allBooks");
 
                 return (
@@ -204,16 +247,23 @@ export function ReviewAlertsTab({
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => onEditAlert(alert.id)}
+                        onClick={() => onToggleRule(alert.id, !isActive)}
                         className="h-8 px-2"
                       >
-                        <Pencil className="mr-1 h-3.5 w-3.5" />
-                        <span className="text-xs">{t("alerts.edit")}</span>
+                        {isActive ? (
+                          <Pause className="mr-1 h-3.5 w-3.5" />
+                        ) : (
+                          <Play className="mr-1 h-3.5 w-3.5" />
+                        )}
+                        <span className="text-xs">
+                          {isActive ? t("alerts.pause") : t("alerts.resume")}
+                        </span>
                       </Button>
                       <Button
                         variant="ghost"
                         size="icon"
-                        onClick={() => onDeleteAlert(alert.id)}
+                        aria-label={t("alerts.delete")}
+                        onClick={() => onDeleteRule(alert.id)}
                         className="h-8 w-8 text-muted-foreground hover:text-destructive"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -258,6 +308,8 @@ export function ReviewAlertsTab({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start gap-2">
                         <p className="text-sm leading-snug flex-1">
+                          <span className="font-medium">{notification.title}</span>
+                          {" — "}
                           {notification.message}
                         </p>
                         {isNegative && (

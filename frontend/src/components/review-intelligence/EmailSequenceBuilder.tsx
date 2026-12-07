@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { useTranslations } from "@/hooks/use-translations";
 import { useGenerateEmailSequence } from "@/modules/reviews/hooks";
 import type { EmailSequenceEmail } from "@/modules/reviews/hooks";
+import { reviewApiErrorMessage } from "@/modules/reviews/errors";
 
 interface EmailSequenceBuilderProps {
   bookId?: string;
@@ -68,14 +69,19 @@ export function EmailSequenceBuilder({ bookId }: EmailSequenceBuilderProps) {
                 ? t("acquisition.generating")
                 : t("acquisition.generateSequence")}
             </Button>
-            <Button variant="outline" size="sm" disabled>
-              {t("acquisition.customizeTiming")}
-            </Button>
           </div>
         </div>
       </CardHeader>
 
       <CardContent>
+        {!bookId && (
+          <p className="mb-2 text-sm text-muted-foreground">{t("acquisition.selectBookFirst")}</p>
+        )}
+        {generateSequence.isError && (
+          <p role="alert" className="mb-2 text-sm text-destructive">
+            {reviewApiErrorMessage(generateSequence.error, t("acquisition.aiUnavailable"))}
+          </p>
+        )}
         {/* Default template list */}
         <div className="space-y-2">
           {DEFAULT_TEMPLATES.map((template, index) => (

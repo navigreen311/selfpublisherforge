@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
+from app.core.safe_fetch import ResponseTooLargeError, UnsafeURLError, safe_get
 from app.modules.cover_design.models import Cover
 
 if TYPE_CHECKING:  # annotations only; reportlab is an optional dependency
@@ -32,6 +33,8 @@ logger = logging.getLogger(__name__)
 ExportFormat = Literal["png_72", "png_300", "pdf", "jpeg"]
 
 SUPPORTED_FORMATS: set[str] = {"png_72", "png_300", "pdf", "jpeg"}
+
+_IMAGE_MAX_BYTES = 25 * 1024 * 1024
 
 # Bleed size for print formats (0.125 inches)
 BLEED_INCHES = 0.125
@@ -156,17 +159,19 @@ async def _get_cover_image(cover: Cover) -> Image.Image:
             message=f"Cover {cover.id} has no image_url available for export.",
         )
 
+    # image_url is stored data that has been user-influenced (legacy PATCH
+    # accepted any field), so it is fetched like any user-supplied URL.
     try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(cover.image_url, timeout=30.0)
-            response.raise_for_status()
-            image_data = response.content
-    except (httpx.HTTPError, httpx.TimeoutException) as exc:
+        response = await safe_get(cover.image_url, timeout=30.0, max_bytes=_IMAGE_MAX_BYTES)
+        if not 200 <= response.status_code < 300:
+            raise httpx.HTTPError(f"HTTP {response.status_code}")
+        image_data = response.content
+    except (httpx.HTTPError, UnsafeURLError, ResponseTooLargeError) as exc:
         logger.exception("Failed to download cover image from %s: %s", cover.image_url, exc)
         raise AppException(
             status_code=400,
             code="IMAGE_DOWNLOAD_FAILED",
-            message=f"Failed to download cover image: {exc!s}",
+            message="Failed to download the cover image",
         ) from exc
 
     try:
