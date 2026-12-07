@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import select
@@ -313,7 +313,15 @@ class TestKillSwitch:
             celery_id = await agent_tasks.enqueue_agent_task(db, task, "writer")
             assert celery_id == celery_task_id_for_task(task.id)
             assert task.celery_task_id == celery_id
-            apply_async.assert_called_once_with(args=[str(task.id), "writer"], task_id=celery_id)
+            # P-23: the message carries the task's org and a per-enqueue
+            # idempotency key (the Celery id is reused on re-runs).
+            apply_async.assert_called_once_with(
+                args=[str(task.id), "writer"],
+                kwargs={"org_id": str(org_id)},
+                task_id=celery_id,
+                headers={"idempotency_key": ANY},
+            )
+            assert apply_async.call_args.kwargs["headers"]["idempotency_key"].startswith(f"{celery_id}:")
 
             with patch("app.tasks.agent_system.celery_app") as celery_app:
                 await emergency_stop(db, org_id, actor_id=user_id)
@@ -380,7 +388,7 @@ class TestCeleryWorkerEntry:
 
         llm = AsyncMock()
         with patch.object(agent_tasks, "async_session", TestingSessionLocal), patch(_CALL_LLM, new=llm):
-            out = await agent_tasks._execute_agent_task_async(str(task.id), "admin")
+            out = await agent_tasks._execute_agent_task_async(str(task.id), "admin", str(org_id))
 
         llm.assert_not_called()
         assert out["status"] == TaskStatus.CANCELLED.value

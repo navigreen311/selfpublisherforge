@@ -21,12 +21,15 @@ from datetime import UTC, datetime
 from celery.exceptions import SoftTimeLimitExceeded
 
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask, SweepTask
 
 logger = logging.getLogger(__name__)
 
 
 @celery_app.task(
     name="production_pipeline.check_deadlines",
+    base=SweepTask,
+    sweep_reason="scan active pipelines across orgs for deadlines",
     bind=True,
     max_retries=3,
     default_retry_delay=60,
@@ -115,90 +118,103 @@ async def _check_deadlines_async() -> dict:
 
 @celery_app.task(
     name="production_pipeline.send_overdue_alert",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=30,
     soft_time_limit=60,
     time_limit=120,
 )
-def send_overdue_alert(self, pipeline_id: str, task_id: str) -> dict:
-    """Send an overdue notification for a specific task."""
-    from app.tasks.notifications import create_in_app_notification_task
-
-    logger.info(
-        "Sending overdue alert for pipeline=%s task=%s",
-        pipeline_id,
-        task_id,
-    )
-
-    try:
-        create_in_app_notification_task.delay(
-            user_id=pipeline_id,  # resolved from pipeline owner in caller
-            org_id=pipeline_id,
-            notification_type="overdue_alert",
-            title=f"Task {task_id} is overdue",
-            message=f"A task in pipeline {pipeline_id} has passed its deadline.",
-            data={"pipeline_id": pipeline_id, "task_id": task_id},
-        )
-    except (ConnectionError, OSError) as exc:
-        logger.error(
-            "Failed to dispatch overdue notification for pipeline=%s task=%s: %s",
-            pipeline_id,
-            task_id,
-            exc,
-            exc_info=True,
-        )
-
-    return {
-        "pipeline_id": pipeline_id,
-        "task_id": task_id,
-        "alert_type": "overdue",
-        "sent_at": datetime.now(UTC).isoformat(),
-    }
+def send_overdue_alert(self, pipeline_id: str, task_id: str, org_id: str | None = None) -> dict:
+    """Notify the assignee of a pipeline task that it is overdue."""
+    return _notify_assignee(pipeline_id, task_id, str(org_id), "overdue_alert")
 
 
 @celery_app.task(
     name="production_pipeline.send_deadline_reminder",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=30,
     soft_time_limit=60,
     time_limit=120,
 )
-def send_deadline_reminder(self, pipeline_id: str, task_id: str) -> dict:
-    """Send a deadline reminder for a task approaching its due date."""
+def send_deadline_reminder(self, pipeline_id: str, task_id: str, org_id: str | None = None) -> dict:
+    """Notify the assignee of a pipeline task that its deadline is near."""
+    return _notify_assignee(pipeline_id, task_id, str(org_id), "deadline_reminder")
+
+
+_ALERT_TEXT = {
+    "overdue_alert": ("Task '{title}' is overdue", "A task in pipeline '{pipeline}' has passed its deadline."),
+    "deadline_reminder": (
+        "Task '{title}' deadline approaching",
+        "A task in pipeline '{pipeline}' is approaching its deadline.",
+    ),
+}
+
+
+def _notify_assignee(pipeline_id: str, task_id: str, org_id: str, alert_type: str) -> dict:
+    """Load the task within ``org_id`` and notify its assignee.
+
+    (P-23: this used to send the notification with ``user_id`` and ``org_id``
+    both set to the pipeline id.) A task outside the org, or with no
+    assignee, notifies nobody.
+    """
+    import asyncio
+    from uuid import UUID
+
+    from sqlalchemy import select
+
+    from app.database import async_session
+    from app.modules.production_pipeline.models import Pipeline, PipelineTask
     from app.tasks.notifications import create_in_app_notification_task
 
-    logger.info(
-        "Sending deadline reminder for pipeline=%s task=%s",
-        pipeline_id,
-        task_id,
-    )
+    async def _load() -> tuple[str, str, str | None] | None:
+        async with async_session() as db:
+            row = (
+                await db.execute(
+                    select(PipelineTask.title, Pipeline.name, PipelineTask.assignee_id)
+                    .join(Pipeline, Pipeline.id == PipelineTask.pipeline_id)
+                    .where(
+                        PipelineTask.id == UUID(str(task_id)),
+                        Pipeline.id == UUID(str(pipeline_id)),
+                        Pipeline.org_id == UUID(org_id),
+                    )
+                )
+            ).first()
+            if row is None:
+                return None
+            return row[0], row[1], str(row[2]) if row[2] else None
 
+    loop = asyncio.new_event_loop()
     try:
-        create_in_app_notification_task.delay(
-            user_id=pipeline_id,  # resolved from pipeline owner in caller
-            org_id=pipeline_id,
-            notification_type="deadline_reminder",
-            title=f"Task {task_id} deadline approaching",
-            message=f"A task in pipeline {pipeline_id} is approaching its deadline.",
-            data={"pipeline_id": pipeline_id, "task_id": task_id},
-        )
-    except (ConnectionError, OSError) as exc:
-        logger.error(
-            "Failed to dispatch deadline reminder for pipeline=%s task=%s: %s",
-            pipeline_id,
-            task_id,
-            exc,
-            exc_info=True,
-        )
+        loaded = loop.run_until_complete(_load())
+    finally:
+        loop.close()
 
-    return {
+    result = {
         "pipeline_id": pipeline_id,
         "task_id": task_id,
-        "alert_type": "deadline_reminder",
-        "sent_at": datetime.now(UTC).isoformat(),
+        "alert_type": alert_type.replace("_alert", ""),
+        "sent_at": None,
     }
+    if loaded is None:
+        logger.warning("%s: task %s / pipeline %s not found in org %s", alert_type, task_id, pipeline_id, org_id)
+        return {**result, "status": "not_found"}
+    title, pipeline_name, assignee_id = loaded
+    if assignee_id is None:
+        return {**result, "status": "no_assignee"}
+
+    subject, message = _ALERT_TEXT[alert_type]
+    create_in_app_notification_task.delay(
+        user_id=assignee_id,
+        org_id=org_id,
+        notification_type=alert_type,
+        title=subject.format(title=title),
+        message=message.format(pipeline=pipeline_name),
+        data={"pipeline_id": pipeline_id, "task_id": task_id},
+    )
+    return {**result, "status": "sent", "sent_at": datetime.now(UTC).isoformat()}
 
 
 # ── Internal helpers ──────────────────────────────────────────────────────
@@ -206,12 +222,12 @@ def send_deadline_reminder(self, pipeline_id: str, task_id: str) -> dict:
 
 def _send_overdue_alert(pipeline, task) -> None:
     """Dispatch an async overdue alert notification."""
-    send_overdue_alert.delay(str(pipeline.id), str(task.id))
+    send_overdue_alert.delay(str(pipeline.id), str(task.id), org_id=str(pipeline.org_id))
 
 
 def _send_deadline_reminder(pipeline, task) -> None:
     """Dispatch an async deadline reminder notification."""
-    send_deadline_reminder.delay(str(pipeline.id), str(task.id))
+    send_deadline_reminder.delay(str(pipeline.id), str(task.id), org_id=str(pipeline.org_id))
 
 
 def _send_pipeline_overdue_alert(pipeline) -> None:

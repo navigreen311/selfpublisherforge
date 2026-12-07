@@ -25,18 +25,14 @@ def _make_request(retries: int = 0, headers: dict | None = None, correlation_id:
 
 def _build_task(cls, task_name: str = "app.tasks.test_task", **kwargs):
     """Instantiate a task class with the ``request`` property monkey-patched."""
-    task = cls.__new__(cls)
+    # A throwaway subclass carries the mocked ``request`` property. (P-23:
+    # this used to assign the property on the real base class, which then
+    # broke every task deriving from it for the rest of the test process.)
+    stub_cls = type(f"Stub{cls.__name__}", (cls,), {"request": property(lambda self: self._request)})
+    task = stub_cls.__new__(stub_cls)
     task.name = task_name
-    # Celery's Task.request is a property — we override it at instance level
-    # by patching the class attribute temporarily is fragile, so instead we
-    # store the mock in a private attr and override ``request`` via __dict__
-    # Celery 5.x uses _default_request / _request internally.  The simplest
-    # reliable approach: patch the class property for the lifetime of the test.
     mock_req = _make_request(**kwargs)
-    # Use object.__setattr__ to bypass the descriptor protocol
     object.__setattr__(task, "_request", mock_req)
-    # Monkey-patch the class temporarily so that `self.request` returns our mock
-    type(task).request = property(lambda self: self._request)
     return task
 
 
@@ -115,29 +111,38 @@ class TestTrackedTask:
 
 
 class TestOrgScopedTask:
+    """``org_id`` is read from the ``org_id`` parameter of the task's ``run``
+    (P-23), not from whatever happens to be the first positional argument."""
+
+    @staticmethod
+    def _with_run(cls):
+        def run(self, job_id, org_id=None):
+            return None
+
+        stub = type(f"Run{cls.__name__}", (cls,), {"run": run})
+        return stub
+
     def test_extracts_org_id_from_kwargs(self):
-        task = _build_task(OrgScopedTask)
-        task.before_start("tid-10", (), {"org_id": "org-abc"})
+        task = _build_task(self._with_run(OrgScopedTask))
+        task.before_start("tid-10", ("job-1",), {"org_id": "org-abc"})
 
         assert task.org_id == "org-abc"
 
-    def test_extracts_org_id_from_first_arg(self):
-        task = _build_task(OrgScopedTask)
-        task.before_start("tid-11", ("org-xyz",), {})
+    def test_extracts_org_id_from_its_positional_slot(self):
+        task = _build_task(self._with_run(OrgScopedTask))
+        task.before_start("tid-11", ("job-1", "org-xyz"), {})
 
         assert task.org_id == "org-xyz"
 
-    def test_warns_when_org_id_missing(self):
-        task = _build_task(OrgScopedTask)
-        with patch("app.tasks.base.logger") as mock_logger:
-            task.before_start("tid-12", (), {})
-            mock_logger.warning.assert_called_once()
+    def test_first_positional_argument_is_not_mistaken_for_org(self):
+        task = _build_task(self._with_run(OrgScopedTask))
+        task.before_start("tid-12", ("job-1",), {})
 
         assert task.org_id is None
 
     def test_inherits_correlation_id_tracking(self):
-        task = _build_task(OrgScopedTask, correlation_id="corr-org")
-        task.before_start("tid-13", ("org-1",), {})
+        task = _build_task(self._with_run(OrgScopedTask), correlation_id="corr-org")
+        task.before_start("tid-13", ("job-1", "org-1"), {})
 
         assert task.correlation_id == "corr-org"
         assert task.org_id == "org-1"

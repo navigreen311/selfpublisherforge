@@ -25,12 +25,14 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask, SweepTask
 
 logger = logging.getLogger(__name__)
 
 
 @celery_app.task(
     name="competitor_finder.process_single_analysis",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=60,
@@ -126,6 +128,7 @@ def process_single_analysis(
 
 @celery_app.task(
     name="competitor_finder.process_batch_analysis",
+    base=OrgScopedTask,
     bind=True,
     max_retries=2,
     default_retry_delay=120,
@@ -172,6 +175,8 @@ def process_batch_analysis(
 
 @celery_app.task(
     name="competitor_finder.check_competitor_alerts",
+    base=SweepTask,
+    sweep_reason="check tracked competitor books across orgs for alert thresholds",
     bind=True,
     max_retries=1,
     default_retry_delay=300,

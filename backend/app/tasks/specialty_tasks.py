@@ -50,6 +50,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.tenant import tenant_context
 from app.database import async_session
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,7 @@ async def _book_in_org(db, book_type: str, book_id: str, org_id: str) -> bool:
 # ---------------------------------------------------------------------------
 @celery_app.task(
     name="app.tasks.specialty_tasks.generate_coloring_pages_batch",
+    base=OrgScopedTask,
     bind=True,
     max_retries=2,
     soft_time_limit=1800,
@@ -236,6 +238,7 @@ async def _generate_coloring_pages_async(
 # ---------------------------------------------------------------------------
 @celery_app.task(
     name="app.tasks.specialty_tasks.export_book_task",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     soft_time_limit=600,
@@ -451,6 +454,7 @@ async def _export_book_async(
 # ---------------------------------------------------------------------------
 @celery_app.task(
     name="app.tasks.specialty_tasks.run_batch_quality_check",
+    base=OrgScopedTask,
     bind=True,
     max_retries=2,
     soft_time_limit=900,
@@ -651,6 +655,7 @@ async def _run_batch_quality_check_async(task, book_type: str, book_id: str, org
 # ---------------------------------------------------------------------------
 @celery_app.task(
     name="app.tasks.specialty_tasks.generate_puzzle_batch",
+    base=OrgScopedTask,
     bind=True,
     max_retries=2,
     soft_time_limit=1200,
@@ -857,6 +862,7 @@ async def _generate_puzzle_batch_async(
 # ---------------------------------------------------------------------------
 @celery_app.task(
     name="app.tasks.specialty_tasks.process_batch_factory_job",
+    base=OrgScopedTask,
     bind=True,
     max_retries=1,
     soft_time_limit=3300,
@@ -1036,6 +1042,7 @@ async def _process_batch_factory_async(task, job_id: str, org_id: str):
 # ---------------------------------------------------------------------------
 @celery_app.task(
     name="app.tasks.specialty_tasks.generate_accessibility_variant",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     soft_time_limit=600,

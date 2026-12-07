@@ -19,12 +19,14 @@ from uuid import UUID
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask, SweepTask
 
 logger = logging.getLogger(__name__)
 
 
 @celery_app.task(
     name="knowledge_vault.import_from_url",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=30,
@@ -71,6 +73,7 @@ def import_from_url_task(self, org_id: str, url: str, extract_facts: bool = True
 
 @celery_app.task(
     name="knowledge_vault.import_from_file",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=30,
@@ -121,7 +124,9 @@ def import_from_file_task(
         loop.close()
 
 
-@celery_app.task(name="knowledge_vault.reindex_all", bind=True, soft_time_limit=1800, time_limit=3600)
+@celery_app.task(
+    name="knowledge_vault.reindex_all", base=OrgScopedTask, bind=True, soft_time_limit=1800, time_limit=3600
+)
 def reindex_all_task(self, org_id: str):
     """
     Re-index all non-deleted knowledge entries for an org in Elasticsearch.
@@ -167,6 +172,8 @@ def reindex_all_task(self, org_id: str):
 
 @celery_app.task(
     name="knowledge_vault.reindex_pending",
+    base=SweepTask,
+    sweep_reason="drain every org's knowledge search-index outbox",
     bind=True,
     max_retries=0,
     soft_time_limit=300,

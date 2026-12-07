@@ -164,21 +164,42 @@ def test_worker_app_imports_with_the_sprint_modules_absent():
     )
 
 
-def test_celery_tasks_run_inside_a_logged_tenant_bypass(celery_eager, caplog):
+def test_celery_tasks_declare_their_tenant_scope(celery_eager, caplog):
+    """P-23 replaced the blanket per-task bypass (P-00) with declared scopes.
+
+    An unscoped task gets no bypass (a tenant query in it fails closed); a
+    SweepTask runs inside a named bypass carrying its reason; an
+    OrgScopedTask runs inside tenant_context(org_id).
+    """
     import logging
+    import uuid
 
-    from app.core.tenant import get_bypass_reason
+    from app.core.tenant import get_bypass_reason, get_current_org
     from app.tasks import celery_app
+    from app.tasks.base import OrgScopedTask, SweepTask
 
-    seen = {}
+    seen: dict = {}
 
     @celery_app.task(name="p00.test_probe")
     def probe():
-        seen["reason"] = get_bypass_reason()
+        seen["plain"] = get_bypass_reason()
+
+    @celery_app.task(name="p00.test_sweep_probe", base=SweepTask, sweep_reason="probe every org")
+    def sweep_probe():
+        seen["sweep"] = get_bypass_reason()
+
+    @celery_app.task(name="p00.test_org_probe", base=OrgScopedTask)
+    def org_probe(org_id):
+        seen["org"] = (get_current_org(), get_bypass_reason())
 
     caplog.set_level(logging.INFO, logger="app.core.tenant")
+    org = uuid.uuid4()
     probe.delay()
-    assert seen["reason"] == "celery task p00.test_probe"
+    sweep_probe.delay()
+    org_probe.delay(str(org))
+    assert seen["plain"] is None
+    assert seen["sweep"] == "celery sweep p00.test_sweep_probe: probe every org"
+    assert seen["org"] == (org, None)
     assert get_bypass_reason() is None  # reset after the task
 
 

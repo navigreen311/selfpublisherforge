@@ -2,9 +2,10 @@
 
 The name is the contract pre-registered in ``app/tasks/config.py`` (route and
 a beat entry every 15 minutes). With no argument it sweeps every open order
-across orgs -- the worker runs it inside the tenant bypass that
-``app/tasks/__init__.py`` enters for every task -- and each write names the
-order's own org. With ``order_id`` it polls that one order.
+across orgs -- inside the named tenant bypass of its ``SweepTask`` base --
+and each write names the
+order's own org. With ``order_id`` (and its ``org_id``) it polls that one
+order inside that org's tenant context.
 
 When no print vendor is configured the sweep does nothing and says why.
 """
@@ -19,6 +20,7 @@ from typing import Any
 from app.database import async_session
 from app.modules.proof_orders.service import poll_orders
 from app.tasks import celery_app
+from app.tasks.base import SweepTask
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +44,22 @@ def _run_async(coro: Any) -> Any:
         loop.close()
 
 
-@celery_app.task(name="proof_orders.poll", bind=True, max_retries=3, soft_time_limit=300, time_limit=600)
-def poll_proof_orders(self: Any, order_id: str | None = None) -> dict[str, Any]:
+@celery_app.task(
+    name="proof_orders.poll",
+    base=SweepTask,
+    sweep_reason="poll the print vendor for every open proof order",
+    bind=True,
+    max_retries=3,
+    soft_time_limit=300,
+    time_limit=600,
+)
+def poll_proof_orders(self: Any, order_id: str | None = None, org_id: str | None = None) -> dict[str, Any]:
+    if order_id is not None and not org_id:
+        from app.tasks.reliability import MissingOrgIdError
+
+        raise MissingOrgIdError("proof_orders.poll for one order requires its org_id; refused.")
+    # With org_id the SweepTask base narrows to tenant_context(org_id), so an
+    # order of another org is not found.
     result: dict[str, Any] = _run_async(_poll_async(order_id))
     logger.info("proof_orders.poll: %s", result)
     return result

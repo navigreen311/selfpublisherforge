@@ -165,7 +165,8 @@ async def test_send_test_event_returns_before_delivery(client, db_session, org_a
     assert body["status"] == "pending"
     # The request made no HTTP call; it handed the delivery to Celery.
     assert route.call_count == 0
-    assert enqueued == [{"kwargs": {"delivery_id": body["delivery_id"]}}]
+    # P-23: the per-delivery task is org-scoped, so the message names the org.
+    assert enqueued == [{"kwargs": {"delivery_id": body["delivery_id"], "org_id": str(org_a.org_id)}}]
 
     # The worker then delivers it, and the log shows the attempt.
     with tenant_bypass("pytest: worker"):
@@ -262,7 +263,7 @@ async def test_settings_webhooks_api_returns_real_data(client, db_session, org_a
     resp = await client.post(f"{SETTINGS}/{created['id']}/test", headers=org_a.headers)
     assert resp.status_code == 202
     assert resp.json()["queued"] is True and "success" not in resp.json()
-    assert enqueued == [{"kwargs": {"delivery_id": resp.json()["delivery_id"]}}]
+    assert enqueued == [{"kwargs": {"delivery_id": resp.json()["delivery_id"], "org_id": str(org_a.org_id)}}]
 
     assert (await client.delete(f"{SETTINGS}/{created['id']}", headers=org_a.headers)).status_code == 200
     assert (await client.delete(f"{SETTINGS}/{created['id']}", headers=org_a.headers)).status_code == 404

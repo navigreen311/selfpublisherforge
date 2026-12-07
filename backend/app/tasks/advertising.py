@@ -19,6 +19,7 @@ Global defaults in config.py are 3300/3600 but per-task limits take precedence.
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import and_, select
@@ -36,6 +37,7 @@ from app.modules.notifications.models import NotificationType
 from app.modules.notifications.schemas import CreateNotification
 from app.modules.notifications.service import create_notification
 from app.tasks import celery_app
+from app.tasks.base import SweepTask
 
 logger = logging.getLogger(__name__)
 
@@ -50,14 +52,26 @@ def _run_async(coro):
 
 
 @celery_app.task(
-    name="app.tasks.advertising.sync_performance", bind=True, max_retries=3, soft_time_limit=300, time_limit=600
+    name="app.tasks.advertising.sync_performance",
+    base=SweepTask,
+    sweep_reason="sync ad performance for active campaigns across orgs",
+    bind=True,
+    max_retries=3,
+    soft_time_limit=300,
+    time_limit=600,
 )
-def sync_campaign_performance(self, campaign_id: str | None = None):
+def sync_campaign_performance(self, campaign_id: str | None = None, org_id: str | None = None):
     """Sync performance data from ad platforms for campaigns.
 
-    If campaign_id is provided, syncs only that campaign.
-    Otherwise, syncs all active campaigns.
+    If campaign_id is provided, syncs only that campaign, and ``org_id`` is
+    required: the SweepTask base then narrows to ``tenant_context(org_id)``,
+    so a campaign of another org is not found. Otherwise, syncs all active
+    campaigns across orgs.
     """
+    if campaign_id and not org_id:
+        from app.tasks.reliability import MissingOrgIdError
+
+        raise MissingOrgIdError("sync_performance for one campaign requires its org_id; refused.")
     logger.info(f"Starting performance sync (campaign_id={campaign_id})")
     _run_async(_sync_performance_async(campaign_id))
     logger.info("Performance sync completed")
@@ -71,7 +85,7 @@ async def _sync_performance_async(campaign_id: str | None = None):
     async with async_session() as db:
         try:
             if campaign_id:
-                query = select(Campaign).where(Campaign.id == campaign_id)
+                query = select(Campaign).where(Campaign.id == UUID(str(campaign_id)))
             else:
                 query = select(Campaign).where(
                     and_(
@@ -143,7 +157,13 @@ async def _sync_performance_async(campaign_id: str | None = None):
 
 
 @celery_app.task(
-    name="app.tasks.advertising.auto_optimize", bind=True, max_retries=3, soft_time_limit=300, time_limit=600
+    name="app.tasks.advertising.auto_optimize",
+    base=SweepTask,
+    sweep_reason="optimize bids for active campaigns across orgs",
+    bind=True,
+    max_retries=3,
+    soft_time_limit=300,
+    time_limit=600,
 )
 def auto_optimize_bids(self):
     """Automatically optimize bids for campaigns with ACOS targets.
@@ -237,7 +257,13 @@ async def _auto_optimize_async():
 
 
 @celery_app.task(
-    name="app.tasks.advertising.budget_alerts", bind=True, max_retries=3, soft_time_limit=300, time_limit=600
+    name="app.tasks.advertising.budget_alerts",
+    base=SweepTask,
+    sweep_reason="check campaign budgets across orgs",
+    bind=True,
+    max_retries=3,
+    soft_time_limit=300,
+    time_limit=600,
 )
 def check_budget_alerts(self):
     """Check for campaigns approaching budget limits and send alerts.

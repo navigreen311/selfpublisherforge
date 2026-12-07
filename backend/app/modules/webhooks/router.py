@@ -46,10 +46,17 @@ router = APIRouter()
 def enqueue_delivery(delivery_id: UUID) -> None:
     """Hand one delivery to the worker. If the broker is down, the beat sweep
     (every 60 s) still finds the committed pending row."""
+    from app.core.tenant import get_current_org
     from app.tasks.webhooks import deliver
 
+    org_id = get_current_org()
+    if org_id is None:  # no request org: leave it to the sweep
+        logger.warning("webhook delivery %s enqueued outside an org context; the sweep will pick it up", delivery_id)
+        return
     try:
-        deliver.apply_async(kwargs={"delivery_id": str(delivery_id)})
+        # The delivery belongs to the caller's org (the request's tenant
+        # context); the task is org-scoped per delivery (P-23).
+        deliver.apply_async(kwargs={"delivery_id": str(delivery_id), "org_id": str(org_id)})
     except Exception:  # broker unavailable: the sweep is the fallback
         logger.warning("could not enqueue webhook delivery %s; the sweep will pick it up", delivery_id, exc_info=True)
 

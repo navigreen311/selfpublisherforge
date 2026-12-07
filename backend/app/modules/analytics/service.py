@@ -267,7 +267,7 @@ async def create_report(
     await db.commit()
 
     try:
-        task_result = scheduled_report_generation.delay(str(report.id))
+        task_result = scheduled_report_generation.delay(str(report.id), org_id=str(org_id))
         logger.info(
             "Dispatched report generation task for report_id=%s, celery_task_id=%s",
             report.id,

@@ -31,6 +31,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import async_session
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask, SweepTask
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,8 @@ def _run_async(coro):
 
 @celery_app.task(
     name="analytics.daily_metric_aggregation",
+    base=SweepTask,
+    sweep_reason="daily portfolio snapshots for every org with royalty data",
     bind=True,
     max_retries=3,
     default_retry_delay=300,
@@ -135,16 +138,20 @@ def daily_metric_aggregation(self, org_id: str | None = None) -> dict[str, Any]:
 
 @celery_app.task(
     name="analytics.scheduled_report_generation",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=60,
     soft_time_limit=1800,
     time_limit=3600,
 )
-def scheduled_report_generation(self, report_id: str) -> dict[str, Any]:
+def scheduled_report_generation(self, report_id: str, org_id: str | None = None) -> dict[str, Any]:
     """Generate a queued report by its ID.
 
-    Used for async report generation dispatched from the API.
+    Used for async report generation dispatched from the API. ``org_id`` is
+    required (OrgScopedTask refuses a call without it); the report is loaded
+    inside ``tenant_context(org_id)`` and filtered by it explicitly, so a
+    report id from another org is "not found".
     """
     logger.info("Starting report generation for report_id=%s", report_id)
 
@@ -159,6 +166,7 @@ def scheduled_report_generation(self, report_id: str) -> dict[str, Any]:
                 query = select(Report).where(
                     and_(
                         Report.id == UUID(report_id),
+                        Report.org_id == UUID(str(org_id)),
                         Report.deleted_at.is_(None),
                     )
                 )
@@ -197,6 +205,7 @@ def scheduled_report_generation(self, report_id: str) -> dict[str, Any]:
 
 @celery_app.task(
     name="analytics.import_royalties",
+    base=OrgScopedTask,
     bind=True,
     max_retries=0,
     soft_time_limit=1800,
@@ -287,6 +296,7 @@ async def _fetch_vendor_royalties(acct_platform: str) -> tuple[str, list[dict[st
 
 @celery_app.task(
     name="analytics.royalty_sync",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=600,
@@ -399,16 +409,13 @@ def royalty_sync(self, org_id: str, platform: str | None = None) -> dict[str, An
 
 
 # ---------- Celery Beat Schedule (for periodic tasks) ----------
-# Merge analytics tasks into the existing beat schedule rather than overwriting it.
+# Registered centrally in app.tasks.scheduler.CELERY_BEAT_SCHEDULE (P-23: this
+# module used to mutate celery_app.conf.beat_schedule at import time, so the
+# schedule depended on import order). Kept as a dict for reference.
 
 ANALYTICS_BEAT_SCHEDULE = {
     "daily-metric-aggregation": {
         "task": "analytics.daily_metric_aggregation",
         "schedule": 86400.0,  # Every 24 hours
-        "args": (None,),  # All orgs
     },
 }
-
-_existing_schedule = getattr(celery_app.conf, "beat_schedule", None) or {}
-_existing_schedule.update(ANALYTICS_BEAT_SCHEDULE)
-celery_app.conf.beat_schedule = _existing_schedule

@@ -177,11 +177,13 @@ class TestTaskQueuesAndRouting:
     def test_task_routes_defined(self):
         assert len(TASK_ROUTES) > 0
 
+    # P-23: routes name real tasks; "app.tasks.ai_tasks.*" and
+    # "app.tasks.email_tasks.*" named modules that never existed.
     def test_ai_tasks_route_to_ai_queue(self):
-        assert TASK_ROUTES["app.tasks.ai_tasks.*"]["queue"] == "ai_queue"
+        assert TASK_ROUTES["agent_system.execute_task"]["queue"] == "ai_queue"
 
     def test_email_tasks_route_to_email_queue(self):
-        assert TASK_ROUTES["app.tasks.email_tasks.*"]["queue"] == "email_queue"
+        assert TASK_ROUTES["notifications.*"]["queue"] == "email_queue"
 
     def test_config_default_queue(self):
         assert CELERY_CONFIG["task_default_queue"] == "default"

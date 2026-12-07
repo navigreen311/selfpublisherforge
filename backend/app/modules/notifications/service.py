@@ -202,7 +202,13 @@ async def deliver_deferred(
     ``"skipped"``.
     """
     notification_id = UUID(snapshot["id"])
-    row = (await db.execute(select(Notification).where(Notification.id == notification_id))).scalar_one_or_none()
+    row = (
+        await db.execute(
+            select(Notification).where(
+                Notification.id == notification_id, Notification.org_id == UUID(snapshot["org_id"])
+            )
+        )
+    ).scalar_one_or_none()
     if push and row is None:
         # The inbox row is gone (deleted by the user); nothing to push.
         push = False

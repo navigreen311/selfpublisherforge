@@ -28,6 +28,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import async_session
 from app.tasks import celery_app
+from app.tasks.base import OrgScopedTask, SweepTask
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ def _run_async(coro):
 
 @celery_app.task(
     name="portfolio_economics.snapshot_portfolio_metrics",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=300,
@@ -294,6 +296,7 @@ def snapshot_portfolio_metrics(self, org_id: str) -> dict:
 
 @celery_app.task(
     name="portfolio_economics.refresh_audience_data",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=600,
@@ -448,6 +451,7 @@ def refresh_audience_data(self, org_id: str, book_id: str | None = None) -> dict
 
 @celery_app.task(
     name="portfolio_economics.generate_kill_scale_alerts",
+    base=OrgScopedTask,
     bind=True,
     max_retries=3,
     default_retry_delay=300,
@@ -685,6 +689,8 @@ def generate_kill_scale_alerts(self, org_id: str) -> dict:
 
 @celery_app.task(
     name="portfolio_economics.update_seasonal_calendar",
+    base=SweepTask,
+    sweep_reason="update the seasonal calendar from sales across orgs",
     bind=True,
     max_retries=3,
     default_retry_delay=300,
