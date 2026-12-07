@@ -1,1 +1,55 @@
-{}
+{
+  "toolbar": {
+    "label": "Bulk actions",
+    "selected": "{count} selected",
+    "selectAll": "Select all",
+    "clear": "Clear selection",
+    "working": "Working"
+  },
+  "select": {
+    "project": "Select project {title}",
+    "mode": "Select",
+    "done": "Done"
+  },
+  "actions": {
+    "status": "Set status",
+    "statusPlaceholder": "Change status…",
+    "tag": "Tag",
+    "exportCsv": "Export CSV",
+    "exportJson": "Export JSON",
+    "delete": "Delete"
+  },
+  "status": {
+    "draft": "Draft",
+    "active": "Active",
+    "completed": "Completed",
+    "archived": "Archived"
+  },
+  "tagDialog": {
+    "title": "Tag {count} projects",
+    "description": "Comma-separated tags to add or remove. Tags are stored in lower case.",
+    "add": "Add tags",
+    "remove": "Remove tags",
+    "addPlaceholder": "e.g. spring launch, romance",
+    "removePlaceholder": "e.g. old campaign",
+    "apply": "Apply",
+    "cancel": "Cancel",
+    "empty": "Enter at least one tag to add or remove."
+  },
+  "deleteDialog": {
+    "title": "Delete {count} projects?",
+    "description": "The selected projects are moved to the trash (soft delete) and the deletion is recorded in the audit log.",
+    "confirm": "Delete",
+    "cancel": "Cancel"
+  },
+  "result": {
+    "summary": "{succeeded} of {requested} done",
+    "failedSome": "{failed} could not be changed:",
+    "not_found": "not found or no longer available",
+    "forbidden": "not permitted for your role",
+    "exported": "Downloaded {filename}",
+    "exportedCounts": "Downloaded {filename}: {exported} exported, {failed} skipped",
+    "error": "The bulk action failed: {message}",
+    "dismiss": "Dismiss"
+  }
+}

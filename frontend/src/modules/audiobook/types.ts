@@ -70,22 +70,50 @@ export type AudiobookProjectStatus =
   | "completed"
   | "archived";
 
+// Shape of ProjectResponse (backend/app/modules/audiobook/schemas_extended.py)
 export interface AudiobookProject {
   id: string;
   org_id: string;
-  project_id: string;
-  title: string;
-  author?: string;
-  narrator?: string;
+  book_id: string;
+  title: string | null;
   status: AudiobookProjectStatus;
-  voice_id?: string;
+  narrator_voice_id?: string | null;
+  output_format: string;
+  sample_rate: number;
+  bit_rate: number;
+  channels: number;
+  target_platform: string;
   total_chapters: number;
   completed_chapters: number;
   total_duration_seconds: number;
-  total_cost_usd: number;
-  target_platform: string;
+  estimated_cost?: number | null;
+  actual_cost: number;
   created_at: string;
   updated_at: string;
+}
+
+// ChapterSummary in ProjectDetailResponse
+export interface AudiobookChapterSummary {
+  id: string;
+  chapter_number: number;
+  chapter_title?: string | null;
+  word_count: number;
+  status: ChapterAudioStatus;
+  duration_seconds: number;
+  audio_url?: string | null;
+  source_text?: string | null;
+  quality_metrics?: Record<string, number | null> | null;
+  review_notes?: string | null;
+}
+
+// ProjectDetailResponse
+export interface AudiobookProjectDetail extends AudiobookProject {
+  character_voices?: Record<string, string> | null;
+  narration_style?: Record<string, unknown> | null;
+  master_audio_url?: string | null;
+  cover_audio_url?: string | null;
+  settings?: Record<string, unknown> | null;
+  chapters: AudiobookChapterSummary[];
 }
 
 // List item for audiobook projects overview/dashboard
@@ -116,17 +144,6 @@ export interface Voice {
   cost_per_minute?: number;
 }
 
-// Voice sample for voice selection UI
-export interface VoiceSample {
-  id: string;
-  name: string;
-  gender: string;
-  accent: string;
-  description?: string;
-  sample_url: string;
-  tier: string; // e.g., "standard", "premium", "ultra"
-}
-
 export interface GenerationJob {
   id: string;
   audiobook_project_id: string;
@@ -147,17 +164,56 @@ export interface GenerationJob {
   created_at: string;
 }
 
-export interface CostBreakdown {
-  total_cost_usd: number;
-  per_chapter: { chapter_id: string; cost_usd: number }[];
-  provider: string;
+// CostEstimateResponse: cost is null when the voice has no price (note says why)
+export interface CostEstimate {
+  project_id: string;
+  total_word_count: number;
+  words_per_minute: number;
   estimated_duration_minutes: number;
+  voice_id?: string | null;
+  voice_name?: string | null;
+  provider?: string | null;
+  cost_per_minute?: number | null;
+  total_cost_usd?: number | null;
+  per_chapter: {
+    chapter_id: string;
+    chapter_number: number;
+    word_count: number;
+    estimated_minutes: number;
+    cost_usd?: number | null;
+  }[];
+  note?: string | null;
 }
 
+export type ACXChapterStatus = "passed" | "failed" | "no_audio" | "not_validated";
+
+// ACXValidationResponse. `validated` is false when any chapter could not be
+// measured; `passed` is true only when every chapter was measured and passed.
 export interface ACXValidationResult {
-  valid: boolean;
-  errors: { field: string; message: string }[];
-  warnings: { field: string; message: string }[];
+  passed: boolean;
+  validated: boolean;
+  chapters: {
+    chapter_id: string;
+    chapter_number: number;
+    passed: boolean;
+    validated: boolean;
+    status: ACXChapterStatus;
+    issues: string[];
+  }[];
+  summary: {
+    total: number;
+    passed: number;
+    failed: number;
+    not_validated: number;
+    specs: Record<string, string>;
+  };
+}
+
+export interface AudiobookStats {
+  total_projects: number;
+  in_progress: number;
+  completed: number;
+  total_duration: number; // seconds
 }
 
 export interface PronunciationEntry {
@@ -203,15 +259,16 @@ export interface CreateAudiobookProjectPayload {
   budget_limit?: number;
 }
 
-// Request payload for creating an audiobook from creation wizard
-export interface AudiobookCreateRequest {
+// WizardCreateRequest (POST /audiobooks/projects/create-from-wizard)
+export interface AudiobookWizardCreateRequest {
   manuscript_id: string;
   voice_id: string;
-  tier: string; // e.g., "standard", "premium", "ultra"
-  target_platform?: string; // e.g., "ACX", "Findaway", "general"
-  narration_speed?: number; // 0.75 - 1.5
-  narration_style?: string; // e.g., "conversational", "dramatic", "neutral"
-  budget_limit?: number; // USD
+  tier: "free" | "standard" | "premium";
+  platform?: "acx" | "findaway" | "authors_republic" | "generic";
+  speed?: number; // 0.5 - 2.0
+  style?: string;
+  budget?: number;
+  title?: string;
 }
 
 export interface NarrationStyle {
@@ -223,10 +280,8 @@ export interface NarrationStyle {
 
 export interface UpdateAudiobookProjectPayload {
   title?: string;
-  voice_id?: string;
-  author?: string;
-  narrator?: string;
-  status?: AudiobookProjectStatus;
+  narrator_voice_id?: string;
+  character_voices?: Record<string, string>;
   output_format?: string;
   sample_rate?: number;
   bit_rate?: number;
@@ -239,5 +294,5 @@ export interface PaginatedResponse<T> {
   items: T[];
   total: number;
   page: number;
-  page_size: number;
+  per_page: number;
 }

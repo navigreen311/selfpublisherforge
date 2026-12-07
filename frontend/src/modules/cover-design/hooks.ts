@@ -6,8 +6,7 @@ import type {
   Cover,
   CoverTemplate,
   CoverGenerateRequest,
-  CoverGenerationJobResponse,
-  CoverGenerationStatusResponse,
+  CoverUpdateRequest,
   CoverVariationRequest,
   CoverExportRequest,
   CoverExportResponse,
@@ -19,6 +18,8 @@ import type {
   CoverABTest,
   CreateABTestRequest,
   CastVoteRequest,
+  CastVoteResponse,
+  EndABTestRequest,
   ABTestResults,
   DuplicateCoverRequest,
   SetActiveCoverRequest,
@@ -34,11 +35,8 @@ const KEYS = {
   detail: (id: string) => ["covers", "detail", id] as const,
   templates: (genre?: CoverGenre, style?: CoverArtStyle) =>
     ["covers", "templates", genre, style] as const,
-  generationStatus: (jobId: string) =>
-    ["covers", "generation-status", jobId] as const,
   abTests: () => ["covers", "ab-tests"] as const,
   abTest: (id: string) => ["covers", "ab-test", id] as const,
-  abTestResults: (id: string) => ["covers", "ab-test-results", id] as const,
 };
 
 // ── List covers for a book ──────────────────────────────────────
@@ -69,41 +67,7 @@ export function useCover(id: string) {
   });
 }
 
-// ── Start cover generation (returns job_id) ─────────────────────
-
-export function useStartCoverGeneration() {
-  return useMutation({
-    mutationFn: async (payload: CoverGenerateRequest) => {
-      const { data } = await api.post<{ data: CoverGenerationJobResponse }>(
-        "/api/v1/covers/generate",
-        payload
-      );
-      return data.data;
-    },
-  });
-}
-
-// ── Poll generation status ──────────────────────────────────────
-
-export function usePollGenerationStatus(jobId?: string) {
-  return useQuery({
-    queryKey: KEYS.generationStatus(jobId || ""),
-    queryFn: async () => {
-      const { data } = await api.get<{ data: CoverGenerationStatusResponse }>(
-        `/api/v1/covers/generation/${jobId}`
-      );
-      return data.data;
-    },
-    enabled: !!jobId,
-    refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      if (status === "completed" || status === "failed") return false;
-      return 3000;
-    },
-  });
-}
-
-// ── Generate cover (legacy single-request method) ──────────────
+// ── Generate cover (synchronous: the response is the cover) ────
 
 export function useGenerateCover() {
   const qc = useQueryClient();
@@ -130,14 +94,33 @@ export function useSaveCoverEditorState(coverId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (payload: SaveEditorStateRequest) => {
-      const { data } = await api.put<{ data: Cover }>(
+      const { data } = await api.patch<{ data: Cover }>(
         `/api/v1/covers/${coverId}/editor-state`,
         payload
       );
       return data.data;
     },
     onSuccess: (cover) => {
-      qc.invalidateQueries({ queryKey: KEYS.detail(coverId) });
+      qc.setQueryData(KEYS.detail(coverId), cover);
+      qc.invalidateQueries({ queryKey: KEYS.all });
+    },
+  });
+}
+
+// ── Update cover metadata (title, subtitle, author, genre) ──────
+
+export function useUpdateCover(coverId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: CoverUpdateRequest) => {
+      const { data } = await api.patch<{ data: Cover }>(
+        `/api/v1/covers/${coverId}`,
+        payload
+      );
+      return data.data;
+    },
+    onSuccess: (cover) => {
+      qc.setQueryData(KEYS.detail(coverId), cover);
       qc.invalidateQueries({ queryKey: KEYS.all });
     },
   });
@@ -147,12 +130,21 @@ export function useSaveCoverEditorState(coverId: string) {
 
 export function useExportCover(coverId: string) {
   return useMutation({
-    mutationFn: async (payload: CoverExportRequest) => {
-      const { data } = await api.post<{ data: CoverExportResponse }>(
+    mutationFn: async (
+      payload: CoverExportRequest
+    ): Promise<CoverExportResponse> => {
+      // The route answers with the file, not JSON.
+      const response = await api.post<Blob>(
         `/api/v1/covers/${coverId}/export`,
-        payload
+        payload,
+        { responseType: "blob" }
       );
-      return data.data;
+      const disposition = String(response.headers?.["content-disposition"] ?? "");
+      const match = /filename="([^"]+)"/.exec(disposition);
+      return {
+        blob: response.data,
+        filename: match ? match[1] : `cover.${payload.format}`,
+      };
     },
   });
 }
@@ -324,9 +316,10 @@ export function useABTest(id: string) {
 export function useEndABTest(id: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async () => {
-      const { data } = await api.post<{ data: CoverABTest }>(
-        `/api/v1/covers/ab-tests/${id}/end`
+    mutationFn: async (payload: EndABTestRequest = {}) => {
+      const { data } = await api.patch<{ data: CoverABTest }>(
+        `/api/v1/covers/ab-tests/${id}/end`,
+        payload
       );
       return data.data;
     },
@@ -341,7 +334,7 @@ export function useVote(testId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (payload: CastVoteRequest) => {
-      const { data } = await api.post<{ data: { success: boolean } }>(
+      const { data } = await api.post<{ data: CastVoteResponse }>(
         `/api/v1/covers/ab-tests/${testId}/vote`,
         payload
       );
@@ -349,7 +342,6 @@ export function useVote(testId: string) {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: KEYS.abTest(testId) });
-      qc.invalidateQueries({ queryKey: KEYS.abTestResults(testId) });
     },
   });
 }

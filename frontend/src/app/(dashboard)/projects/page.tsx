@@ -11,6 +11,9 @@ import {
   MoreHorizontal,
   Archive,
   Trash2,
+  Tag,
+  Download,
+  FileJson,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +39,18 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { BulkActionsToolbar } from "@/components/bulk/BulkActionsToolbar";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { FilterBar } from "@/components/shared/FilterBar";
@@ -45,6 +60,28 @@ import {
   useUpdateProject,
   type Project,
 } from "@/modules/projects/hooks";
+import {
+  useBulkStatus,
+  useBulkTags,
+  useBulkDelete,
+  useBulkExport,
+  type BulkResult,
+  type BulkExportFormat,
+} from "@/modules/projects/bulk";
+
+const BULK_STATUSES: Project["status"][] = ["draft", "active", "completed", "archived"];
+
+function splitTags(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+}
+
+type BulkNotice =
+  | { kind: "result"; result: BulkResult }
+  | { kind: "export"; filename: string; exported: number | null; failed: number | null }
+  | { kind: "error"; message: string };
 
 const badgeVariant = (status: string) => {
   switch (status) {
@@ -100,6 +137,23 @@ export default function ProjectsPage() {
   const deleteProject = useDeleteProject();
   const updateProject = useUpdateProject();
 
+  // Bulk selection (P-26)
+  const tb = useTranslations("bulk-ops");
+  const [selected, setSelected] = React.useState<Set<string>>(() => new Set());
+  const [bulkStatusValue, setBulkStatusValue] = React.useState("");
+  const [tagDialogOpen, setTagDialogOpen] = React.useState(false);
+  const [tagsToAdd, setTagsToAdd] = React.useState("");
+  const [tagsToRemove, setTagsToRemove] = React.useState("");
+  const [tagError, setTagError] = React.useState<string | null>(null);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = React.useState(false);
+  const [notice, setNotice] = React.useState<BulkNotice | null>(null);
+  const bulkStatus = useBulkStatus();
+  const bulkTags = useBulkTags();
+  const bulkDelete = useBulkDelete();
+  const bulkExport = useBulkExport();
+  const bulkBusy =
+    bulkStatus.isPending || bulkTags.isPending || bulkDelete.isPending || bulkExport.isPending;
+
   React.useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 300);
     return () => clearTimeout(timer);
@@ -140,6 +194,73 @@ export default function ProjectsPage() {
     }
     return sorted;
   }, [projects, typeFilter, sortBy]);
+
+  // Only ids still on screen count as selected (filters may hide some).
+  const selectedIds = React.useMemo(
+    () => filteredProjects.filter((p: Project) => selected.has(p.id)).map((p: Project) => p.id),
+    [filteredProjects, selected],
+  );
+
+  const toggleSelected = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const selectAll = () => setSelected(new Set(filteredProjects.map((p: Project) => p.id)));
+  const clearSelection = () => setSelected(new Set());
+
+  const runBulk = async (run: () => Promise<BulkResult>) => {
+    try {
+      const result = await run();
+      setNotice({ kind: "result", result });
+      // Keep the failures selected so they can be retried; drop the rest.
+      setSelected(new Set(result.results.filter((r) => !r.ok).map((r) => r.project_id)));
+    } catch (err) {
+      setNotice({ kind: "error", message: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const handleBulkStatus = async (status: string) => {
+    setBulkStatusValue("");
+    if (!status || selectedIds.length === 0) return;
+    await runBulk(() =>
+      bulkStatus.mutateAsync({ project_ids: selectedIds, status: status as Project["status"] }),
+    );
+  };
+
+  const handleBulkTags = async () => {
+    const add = splitTags(tagsToAdd);
+    const remove = splitTags(tagsToRemove);
+    if (add.length === 0 && remove.length === 0) {
+      setTagError(tb("tagDialog.empty"));
+      return;
+    }
+    setTagDialogOpen(false);
+    setTagsToAdd("");
+    setTagsToRemove("");
+    setTagError(null);
+    await runBulk(() => bulkTags.mutateAsync({ project_ids: selectedIds, add, remove }));
+  };
+
+  const handleBulkDelete = async () => {
+    setBulkDeleteOpen(false);
+    await runBulk(() => bulkDelete.mutateAsync({ project_ids: selectedIds }));
+  };
+
+  const handleBulkExport = async (format: BulkExportFormat) => {
+    try {
+      const out = await bulkExport.mutateAsync({ project_ids: selectedIds, format });
+      setNotice({ kind: "export", ...out });
+    } catch (err) {
+      setNotice({ kind: "error", message: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const titleOf = (id: string) =>
+    (projects ?? []).find((p: Project) => p.id === id)?.title ?? id;
 
   const handleDeleteConfirm = async () => {
     if (!deleteTarget) return;
@@ -213,6 +334,110 @@ export default function ProjectsPage() {
         </Select>
       </div>
 
+      {/* Bulk actions (P-26) */}
+      <BulkActionsToolbar
+        selectedCount={selectedIds.length}
+        totalCount={filteredProjects.length}
+        onSelectAll={selectAll}
+        onClearSelection={clearSelection}
+        busy={bulkBusy}
+        actions={[
+          {
+            key: "tag",
+            label: tb("actions.tag"),
+            icon: Tag,
+            onClick: () => setTagDialogOpen(true),
+          },
+          {
+            key: "export-csv",
+            label: tb("actions.exportCsv"),
+            icon: Download,
+            onClick: () => handleBulkExport("csv"),
+          },
+          {
+            key: "export-json",
+            label: tb("actions.exportJson"),
+            icon: FileJson,
+            onClick: () => handleBulkExport("json"),
+          },
+          {
+            key: "delete",
+            label: tb("actions.delete"),
+            icon: Trash2,
+            variant: "destructive",
+            onClick: () => setBulkDeleteOpen(true),
+          },
+        ]}
+      >
+        <select
+          aria-label={tb("actions.status")}
+          className="h-9 rounded-md border bg-background px-2 text-sm"
+          value={bulkStatusValue}
+          disabled={bulkBusy}
+          onChange={(e) => handleBulkStatus(e.target.value)}
+        >
+          <option value="">{tb("actions.statusPlaceholder")}</option>
+          {BULK_STATUSES.map((status) => (
+            <option key={status} value={status}>
+              {tb(`status.${status}`)}
+            </option>
+          ))}
+        </select>
+      </BulkActionsToolbar>
+
+      {notice && (
+        <Card role="status" data-testid="bulk-notice">
+          <CardContent className="flex items-start justify-between gap-3 py-3 text-sm">
+            <div className="space-y-1">
+              {notice.kind === "result" && (
+                <>
+                  <p className="font-medium">
+                    {tb("result.summary", {
+                      succeeded: notice.result.succeeded,
+                      requested: notice.result.requested,
+                    })}
+                  </p>
+                  {notice.result.failed > 0 && (
+                    <>
+                      <p>{tb("result.failedSome", { failed: notice.result.failed })}</p>
+                      <ul className="list-disc pl-5 text-muted-foreground">
+                        {notice.result.results
+                          .filter((r) => !r.ok)
+                          .map((r) => (
+                            <li key={r.project_id}>
+                              {titleOf(r.project_id)}:{" "}
+                              {r.code === "forbidden" || r.code === "not_found"
+                                ? tb(`result.${r.code}`)
+                                : r.message ?? r.code}
+                            </li>
+                          ))}
+                      </ul>
+                    </>
+                  )}
+                </>
+              )}
+              {notice.kind === "export" && (
+                <p>
+                  {notice.exported !== null && notice.failed !== null
+                    ? tb("result.exportedCounts", {
+                        filename: notice.filename,
+                        exported: notice.exported,
+                        failed: notice.failed,
+                      })
+                    : tb("result.exported", { filename: notice.filename })}
+                </p>
+              )}
+              {notice.kind === "error" && (
+                <p className="text-destructive">{tb("result.error", { message: notice.message })}</p>
+              )}
+            </div>
+            <Button variant="ghost" size="sm" onClick={() => setNotice(null)}>
+              {tb("result.dismiss")}
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Error State */}
       {isError && (
         <Card className="border-destructive">
@@ -260,6 +485,12 @@ export default function ProjectsPage() {
             >
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between gap-2">
+                  <Checkbox
+                    className="mt-0.5"
+                    checked={selected.has(project.id)}
+                    onCheckedChange={() => toggleSelected(project.id)}
+                    aria-label={tb("select.project", { title: project.title })}
+                  />
                   <Link
                     href={`/projects/${project.id}`}
                     className="flex-1 min-w-0"
@@ -321,6 +552,15 @@ export default function ProjectsPage() {
                 <CardDescription className="capitalize text-xs sm:text-sm">
                   {project.type}
                 </CardDescription>
+                {(project.tags?.length ?? 0) > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {project.tags?.map((tag) => (
+                      <Badge key={tag} variant="outline" className="text-[10px]">
+                        {tag}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
               </CardHeader>
               <CardContent>
                 <Link
@@ -363,6 +603,56 @@ export default function ProjectsPage() {
         variant="destructive"
         loading={isDeleting}
       />
+
+      {/* Bulk delete confirmation */}
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        onOpenChange={setBulkDeleteOpen}
+        onConfirm={handleBulkDelete}
+        title={tb("deleteDialog.title", { count: selectedIds.length })}
+        description={tb("deleteDialog.description")}
+        confirmText={tb("deleteDialog.confirm")}
+        cancelText={tb("deleteDialog.cancel")}
+        variant="destructive"
+        loading={bulkDelete.isPending}
+      />
+
+      {/* Bulk tag dialog */}
+      <Dialog open={tagDialogOpen} onOpenChange={setTagDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{tb("tagDialog.title", { count: selectedIds.length })}</DialogTitle>
+            <DialogDescription>{tb("tagDialog.description")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <Label htmlFor="bulk-tags-add">{tb("tagDialog.add")}</Label>
+              <Input
+                id="bulk-tags-add"
+                value={tagsToAdd}
+                placeholder={tb("tagDialog.addPlaceholder")}
+                onChange={(e) => setTagsToAdd(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="bulk-tags-remove">{tb("tagDialog.remove")}</Label>
+              <Input
+                id="bulk-tags-remove"
+                value={tagsToRemove}
+                placeholder={tb("tagDialog.removePlaceholder")}
+                onChange={(e) => setTagsToRemove(e.target.value)}
+              />
+            </div>
+            {tagError && <p className="text-sm text-destructive">{tagError}</p>}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTagDialogOpen(false)}>
+              {tb("tagDialog.cancel")}
+            </Button>
+            <Button onClick={handleBulkTags}>{tb("tagDialog.apply")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Archive Confirmation Dialog */}
       <ConfirmDialog

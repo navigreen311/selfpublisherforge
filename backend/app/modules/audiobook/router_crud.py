@@ -11,6 +11,7 @@ from app.core.dependencies import get_current_user
 from app.database import get_db
 from app.modules.audiobook import service_crud
 from app.modules.audiobook.schemas_extended import (
+    CostEstimateResponse,
     ProjectCreateRequest,
     ProjectDetailResponse,
     ProjectListResponse,
@@ -39,7 +40,11 @@ async def create_project(
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service_crud.create_project(db, current_user["org_id"], body.model_dump())
+    try:
+        return await service_crud.create_project(db, current_user["org_id"], body.model_dump())
+    except ValueError as e:
+        # The book is missing or belongs to another org: same answer for both.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.") from e
 
 
 @router.get(
@@ -124,7 +129,7 @@ async def delete_project(
 
 
 @router.post(
-    "/projects/create-from-wizard",
+    "/create-from-wizard",
     response_model=ProjectResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create audiobook project from wizard",
@@ -135,14 +140,17 @@ async def create_project_from_wizard(
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service_crud.create_project_from_wizard(db, current_user["org_id"], body.model_dump())
+    try:
+        return await service_crud.create_project_from_wizard(db, current_user["org_id"], body.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Manuscript not found.") from e
 
 
 # ── Pause/Resume endpoints ────────────────────────────────────────────────
 
 
 @router.patch(
-    "/projects/{project_id}/pause",
+    "/{project_id}/pause",
     response_model=ProjectPauseResponse,
     summary="Pause audiobook generation",
     description="Pause an audiobook project's generation process.",
@@ -162,7 +170,7 @@ async def pause_project(
 
 
 @router.patch(
-    "/projects/{project_id}/resume",
+    "/{project_id}/resume",
     response_model=ProjectResumeResponse,
     summary="Resume audiobook generation",
     description="Resume a paused audiobook project's generation process.",
@@ -174,6 +182,33 @@ async def resume_project(
 ):
     result = await service_crud.resume_project(db, project_id, current_user["org_id"])
     if not result:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found.",
+        )
+    return result
+
+
+# ── Cost estimate ─────────────────────────────────────────────────────────
+
+
+@router.get(
+    "/{project_id}/cost-estimate",
+    response_model=CostEstimateResponse,
+    summary="Estimate audiobook generation cost",
+    description=(
+        "Estimate narration length and TTS cost from the project's chapter word "
+        "counts and the narrator voice's per-minute price. When the voice has no "
+        "price, the cost is null and the response says why."
+    ),
+)
+async def get_cost_estimate(
+    project_id: UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await service_crud.estimate_project_cost(db, project_id, current_user["org_id"])
+    if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Project not found.",

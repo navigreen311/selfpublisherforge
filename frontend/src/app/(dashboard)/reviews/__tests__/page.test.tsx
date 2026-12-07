@@ -6,7 +6,7 @@ import { render } from "@/test-utils";
 // ── Mocks ────────────────────────────────────────────────────────────────
 
 const mockUseReviewStats = jest.fn();
-const mockUseAlerts = jest.fn();
+const mockUseAlertRules = jest.fn();
 
 const emptyQuery = {
   data: undefined,
@@ -27,16 +27,24 @@ const emptyMutation = {
 
 jest.mock("@/modules/reviews/hooks", () => ({
   useReviewStats: () => mockUseReviewStats(),
-  useAlerts: () => mockUseAlerts(),
+  useAlertRules: () => mockUseAlertRules(),
   useSentimentTrend: () => emptyQuery,
   useBookReviewSummaries: () => emptyQuery,
   useReviews: () => emptyQuery,
   useReviewInsights: () => emptyQuery,
   useAlertNotifications: () => emptyQuery,
   useRefreshInsights: () => emptyMutation,
+  useInsightSummary: () => emptyMutation,
+  useCreateAlertRule: () => emptyMutation,
+  useUpdateAlertRule: () => emptyMutation,
+  useDeleteAlertRule: () => emptyMutation,
+  useAcknowledgeAlert: () => emptyMutation,
   useMarkReviewRead: () => emptyMutation,
   useFlagReview: () => emptyMutation,
-  useDeleteReviewAlert: () => emptyMutation,
+  usePublishReviewToWidget: () => emptyMutation,
+}));
+jest.mock("@/modules/writing/hooks", () => ({
+  useBooks: () => ({ ...emptyQuery, data: [{ id: "b1", title: "My Novel" }] }),
 }));
 
 // The tab panels have their own suites; here they only need to be identifiable.
@@ -59,8 +67,13 @@ jest.mock("@/components/review-intelligence/ReviewAcquisition", () => ({
   ReviewAcquisition: () => <div data-testid="review-acquisition" />,
 }));
 jest.mock("@/components/review-intelligence/ReviewAlertsTab", () => ({
-  ReviewAlertsTab: ({ alerts }: { alerts: unknown[] }) => (
-    <div data-testid="review-alerts">{alerts.length} alerts</div>
+  ReviewAlertsTab: ({ rules }: { rules: unknown[] }) => (
+    <div data-testid="review-alerts">{rules.length} rules</div>
+  ),
+}));
+jest.mock("@/components/review-intelligence/ImportReviews", () => ({
+  ImportReviews: ({ books }: { books: { title: string }[] }) => (
+    <div data-testid="import-reviews">{books.map((b) => b.title).join(",")}</div>
   ),
 }));
 
@@ -70,21 +83,22 @@ import ReviewsPage from "../page";
 
 const stats = {
   total: 1284,
+  analyzed_count: 1000,
   avg_rating: 4.3,
   this_month: 96,
+  last_month: 86,
   this_month_change_pct: 12,
   sentiment_score: 78,
   velocity: 24,
-  genre_avg_velocity: 18,
   needs_attention: 3,
   book_count: 7,
-  rating_distribution: { 5: 800, 4: 300, 3: 100, 2: 50, 1: 34 },
+  rating_distribution: { "5": 800, "4": 300, "3": 100, "2": 50, "1": 34 },
 };
 
 beforeEach(() => {
   jest.clearAllMocks();
   mockUseReviewStats.mockReturnValue({ data: stats, isLoading: false });
-  mockUseAlerts.mockReturnValue({ data: { items: [] }, isLoading: false });
+  mockUseAlertRules.mockReturnValue({ data: [], isLoading: false });
 });
 
 // ── Tests ────────────────────────────────────────────────────────────────
@@ -140,10 +154,10 @@ describe("ReviewsPage", () => {
     expect(screen.queryByTestId("review-feed")).not.toBeInTheDocument();
   });
 
-  it("switches to the alerts tab and passes it the alerts", async () => {
+  it("switches to the alerts tab and passes it the alert rules", async () => {
     const user = userEvent.setup();
-    mockUseAlerts.mockReturnValue({
-      data: { items: [{ id: "a1" }, { id: "a2" }] },
+    mockUseAlertRules.mockReturnValue({
+      data: [{ id: "r1" }, { id: "r2" }],
       isLoading: false,
     });
     render(<ReviewsPage />);
@@ -151,8 +165,39 @@ describe("ReviewsPage", () => {
     await user.click(screen.getByRole("button", { name: /alerts/i }));
 
     expect(await screen.findByTestId("review-alerts")).toHaveTextContent(
-      "2 alerts"
+      "2 rules"
     );
+  });
+
+  it("shows a dash, not an invented number, when nothing has been analysed", () => {
+    mockUseReviewStats.mockReturnValue({
+      data: {
+        ...stats,
+        analyzed_count: 0,
+        sentiment_score: null,
+        avg_rating: null,
+        this_month_change_pct: null,
+      },
+      isLoading: false,
+    });
+    render(<ReviewsPage />);
+
+    expect(screen.getAllByText("—").length).toBe(2);
+    expect(screen.getByText("Run analysis to score sentiment")).toBeInTheDocument();
+    expect(screen.getByText("No reviews last month to compare")).toBeInTheDocument();
+  });
+
+  it("does not show a genre benchmark (there is no genre data source)", () => {
+    render(<ReviewsPage />);
+
+    expect(screen.queryByText(/genre/i)).not.toBeInTheDocument();
+    expect(screen.getByText("per week, last 4 weeks")).toBeInTheDocument();
+  });
+
+  it("offers CSV import for the org's books on the books tab", () => {
+    render(<ReviewsPage />);
+
+    expect(screen.getByTestId("import-reviews")).toHaveTextContent("My Novel");
   });
 
   it("switches to the review feed", async () => {

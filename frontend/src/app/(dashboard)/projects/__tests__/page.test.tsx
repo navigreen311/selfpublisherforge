@@ -123,6 +123,13 @@ jest.mock("@/modules/projects/hooks", () => ({
   useUpdateProject: () => ({ mutate: jest.fn(), mutateAsync: jest.fn().mockResolvedValue({}), isPending: false, isError: false, error: null, reset: jest.fn() }),
 }));
 
+// P-09: the page also uses the bulk-operation hooks (BulkActionsToolbar).
+// They are exercised in bulk.test.tsx; here they only need to exist.
+jest.mock("@/modules/projects/bulk", () => {
+  const idle = () => ({ mutate: jest.fn(), mutateAsync: jest.fn(), isPending: false, isError: false, error: null, reset: jest.fn() });
+  return { useBulkStatus: idle, useBulkTags: idle, useBulkDelete: idle, useBulkExport: idle };
+});
+
 // ---------------------------------------------------------------------------
 // Import the component under test (must be AFTER mocks)
 // ---------------------------------------------------------------------------

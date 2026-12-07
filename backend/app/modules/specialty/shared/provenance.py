@@ -118,11 +118,14 @@ async def get_provenance(
     db: AsyncSession,
     book_type: str,
     book_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
 ) -> list[ProvenanceRecord]:
     """Return all provenance records for a given book, ordered by creation."""
     stmt = (
         select(AssetProvenance)
         .where(
+            AssetProvenance.org_id == org_id,
             AssetProvenance.book_type == book_type,
             AssetProvenance.book_id == book_id,
         )
@@ -136,13 +139,15 @@ async def export_provenance_report(
     db: AsyncSession,
     book_type: str,
     book_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
 ) -> dict[str, Any]:
     """Build a structured provenance report suitable for PDF generation.
 
     Returns a dict with top-level metadata and a list of per-asset entries
     containing model, prompt hash, seed, generation date, and status.
     """
-    records = await get_provenance(db, book_type, book_id)
+    records = await get_provenance(db, book_type, book_id, org_id=org_id)
 
     assets: list[dict[str, Any]] = []
     models_used: set[str] = set()

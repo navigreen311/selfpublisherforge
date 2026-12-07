@@ -227,8 +227,8 @@ async def _compute_niche_stats(
     Queries ExtractedProduct and CompetitorBook tables for competition
     metrics, computes a niche opportunity score via the market
     intelligence scoring module, and generates related keyword
-    suggestions via the LLM orchestration service with a local
-    frequency-analysis fallback.
+    suggestions via the LLM orchestration factory plus local frequency
+    analysis. LLM errors (no provider configured: 503) propagate.
     """
     competitor_count = 0
     avg_price: float | None = None
@@ -469,64 +469,87 @@ def _volume_indicator(frequency: int, max_freq: int) -> str:
 
 async def _generate_related_keywords_via_llm(
     keywords: list[str],
+    org_id: UUID | None = None,
 ) -> list[RelatedKeyword]:
-    """Use the LLM orchestration service to generate related keywords.
+    """Ask the LLM for related keywords, through the shared orchestration factory.
 
-    Returns an empty list if the service is unavailable or errors out,
-    allowing the caller to fall back to local analysis.
+    The service is built by :func:`get_llm_service`, which registers the
+    providers whose API keys are configured; the org's usage is recorded by
+    the orchestrator. This used to construct a bare ``LLMOrchestrationService()``,
+    which has no providers, so every call came back with empty content and
+    silently returned no LLM keywords, whether or not a key was set.
+
+    Raises
+    ------
+    LLMProviderNotConfiguredError
+        No provider is configured that serves market analysis (HTTP 503).
+    LLMGenerationFailedError
+        Providers were tried and returned no content (HTTP 503).
+
+    A reply that is not the requested JSON yields ``[]``: the caller still
+    has the corpus suggestions, and nothing is invented.
     """
+    from app.modules.llm_orchestration.factory import (
+        LLMGenerationFailedError,
+        LLMProviderNotConfiguredError,
+        get_llm_service,
+    )
+    from app.modules.llm_orchestration.schemas import (
+        CompletionRequest,
+        ModelConfig,
+        TaskTypeEnum,
+    )
+
+    service = get_llm_service()
+    if not service.can_serve(TaskTypeEnum.MARKET_ANALYSIS.value):
+        raise LLMProviderNotConfiguredError()
+
+    keyword_list = ", ".join(keywords)
+    prompt = (
+        f"Given these Amazon book niche keywords: [{keyword_list}], "
+        "generate 15 closely related keyword phrases that a self-published "
+        "author could target. For each keyword, estimate the relative "
+        "search volume as 'high', 'medium', or 'low' and rate its "
+        "relevance from 0.0 to 1.0.\n\n"
+        "Return ONLY a JSON array with objects like:\n"
+        '[{"keyword": "phrase", "volume": "high", "relevance": 0.9}]\n'
+        "No explanation, just valid JSON."
+    )
+
+    request = CompletionRequest(
+        task_type=TaskTypeEnum.MARKET_ANALYSIS,
+        prompt=prompt,
+        system_prompt=(
+            "You are a keyword research assistant for Amazon KDP "
+            "(Kindle Direct Publishing). You understand book niches, "
+            "reader search behaviour, and Amazon search algorithms. "
+            "Respond ONLY with the requested JSON."
+        ),
+        config=ModelConfig(
+            temperature=0.4,
+            max_tokens=1024,
+            skip_cache=False,
+            skip_quality_check=True,
+        ),
+        org_id=str(org_id) if org_id is not None else None,
+    )
+
+    response = await service.complete(request)
+    if not response.content or not response.content.strip():
+        reason = response.metadata.get("error") if response.metadata else None
+        raise LLMGenerationFailedError(reason)
+
+    # Parse the JSON from the LLM response
+    raw = response.content.strip()
+    # Strip markdown code fences if present
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+
     try:
-        from app.modules.llm_orchestration.schemas import (
-            CompletionRequest,
-            ModelConfig,
-            TaskTypeEnum,
-        )
-        from app.modules.llm_orchestration.service import LLMOrchestrationService
-
-        service = LLMOrchestrationService()
-
-        keyword_list = ", ".join(keywords)
-        prompt = (
-            f"Given these Amazon book niche keywords: [{keyword_list}], "
-            "generate 15 closely related keyword phrases that a self-published "
-            "author could target. For each keyword, estimate the relative "
-            "search volume as 'high', 'medium', or 'low' and rate its "
-            "relevance from 0.0 to 1.0.\n\n"
-            "Return ONLY a JSON array with objects like:\n"
-            '[{"keyword": "phrase", "volume": "high", "relevance": 0.9}]\n'
-            "No explanation, just valid JSON."
-        )
-
-        request = CompletionRequest(
-            task_type=TaskTypeEnum.MARKET_ANALYSIS,
-            prompt=prompt,
-            system_prompt=(
-                "You are a keyword research assistant for Amazon KDP "
-                "(Kindle Direct Publishing). You understand book niches, "
-                "reader search behaviour, and Amazon search algorithms. "
-                "Respond ONLY with the requested JSON."
-            ),
-            config=ModelConfig(
-                temperature=0.4,
-                max_tokens=1024,
-                skip_cache=False,
-                skip_quality_check=True,
-            ),
-        )
-
-        response = await service.complete(request)
-
-        if not response.succeeded or not response.content:
-            return []
-
-        # Parse the JSON from the LLM response
-        raw = response.content.strip()
-        # Strip markdown code fences if present
-        if raw.startswith("```"):
-            raw = re.sub(r"^```(?:json)?\s*", "", raw)
-            raw = re.sub(r"\s*```$", "", raw)
-
         items = json.loads(raw)
+        if not isinstance(items, list):
+            raise ValueError("expected a JSON array")
         results: list[RelatedKeyword] = []
         for item in items:
             if isinstance(item, dict) and "keyword" in item:
@@ -544,13 +567,11 @@ async def _generate_related_keywords_via_llm(
                     )
                 )
         return results
-
-    except (ImportError, json.JSONDecodeError, KeyError, ValueError, OSError, RuntimeError) as exc:
-        logger.debug(
-            "LLM-based keyword generation unavailable (%s: %s), falling back to " "local analysis",
+    except (json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
+        logger.warning(
+            "LLM keyword reply was not the requested JSON (%s: %s); using corpus suggestions only",
             type(exc).__name__,
             exc,
-            exc_info=True,
         )
         return []
 
@@ -635,16 +656,17 @@ async def _generate_related_keywords(
     """Produce related keyword suggestions.
 
     Strategy:
-      1. Attempt LLM-based generation (richer, more creative).
-      2. If that fails or returns nothing, fall back to corpus
-         frequency analysis from stored product data.
+      1. LLM-based generation through the orchestration factory. With no
+         provider configured this raises a 503 rather than quietly
+         returning nothing (P-21).
+      2. Corpus frequency analysis from stored product data.
       3. Merge results, de-duplicate, and cap at 20 entries.
     """
     if not keywords:
         return []
 
     # Try LLM first
-    llm_keywords = await _generate_related_keywords_via_llm(keywords)
+    llm_keywords = await _generate_related_keywords_via_llm(keywords, org_id)
 
     # Always run local analysis for data-backed suggestions
     corpus_keywords = await _generate_related_keywords_from_corpus(db, org_id, keywords)

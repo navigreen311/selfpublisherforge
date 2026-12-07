@@ -39,6 +39,14 @@ class BookReview(TenantModel):
     helpful_count: Mapped[int] = mapped_column(Integer, default=0)
     is_competitor: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
+    # Author-side triage (P-07). ``widget_published`` is the per-review opt-in
+    # for the public embeddable widget: nothing is shown publicly unless the
+    # author ticked it AND the book has an enabled widget.
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    is_flagged: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    flag_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    widget_published: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+
     # Sentiment analysis results
     sentiment: Mapped[str | None] = mapped_column(String(20), nullable=True)  # positive, negative, neutral, mixed
     sentiment_score: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -49,8 +57,12 @@ class BookReview(TenantModel):
         Index("ix_book_reviews_book_source", "book_id", "source"),
         Index("ix_book_reviews_org_book", "org_id", "book_id"),
         Index("ix_book_reviews_review_date", "review_date"),
+        # Unique per org (P-07): it used to be global, so one org importing a
+        # store review id another org already had failed with a conflict that
+        # revealed the other org's data.
         Index(
-            "ix_book_reviews_source_id",
+            "ix_book_reviews_org_source_id",
+            "org_id",
             "source",
             "source_review_id",
             unique=True,
@@ -80,6 +92,26 @@ class ReviewAlert(TenantModel):
         Index("ix_review_alerts_org_active", "org_id", "is_acknowledged"),
         Index("ix_review_alerts_book_type", "book_id", "alert_type"),
     )
+
+
+class ReviewAlertRule(TenantModel):
+    """An author-configured alert rule (P-07).
+
+    ``ReviewAlert`` rows are the alerts that fired; a rule says which checks
+    run for the org (or one book) and with which thresholds. The checker in
+    ``alerts.run_all_checks`` reads the active rules.
+    """
+
+    __tablename__ = "review_alert_rules"
+
+    book_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True, index=True)
+    alert_type: Mapped[str] = mapped_column(String(50))
+    config: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    delivery_channels: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+
+    __table_args__ = (Index("ix_review_alert_rules_org_type", "org_id", "alert_type"),)
 
 
 class ReviewVelocitySnapshot(TenantModel):

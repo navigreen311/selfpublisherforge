@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,18 +27,6 @@ from app.modules.agent_system.models import (
 # ---------------------------------------------------------------------------
 
 
-def _make_fake_llm_response(*, content: str = "Generated text.", total_tokens: int = 42, model_id: str = "test-model"):
-    """Return a mock object that behaves like an ``LLMResponse``."""
-    resp = MagicMock()
-    resp.succeeded = True
-    resp.content = content
-    resp.total_tokens = total_tokens
-    resp.model_id = model_id
-    resp.finish_reason = "end_turn"
-    resp.metadata = {}
-    return resp
-
-
 def _make_fake_call_llm_result(
     *, text: str = "Generated text.", tokens_used: int = 42, cost_usd: float = 0.000126, model: str = "test-model"
 ):
@@ -56,46 +44,79 @@ def _make_fake_call_llm_result(
 # ---------------------------------------------------------------------------
 
 
-class TestCallLLM:
-    @pytest.mark.asyncio
-    @patch("app.modules.agent_system.executor.AnthropicProvider")
-    async def test_returns_expected_keys(self, mock_provider_cls):
-        """_call_llm should return the expected dict keys when the provider succeeds."""
-        mock_provider = mock_provider_cls.return_value
-        mock_provider.generate = AsyncMock(
-            return_value=_make_fake_llm_response(model_id="test-model", total_tokens=50),
-        )
+class _FakeProvider:
+    """Stands in for a factory-built provider; records the request it got."""
 
+    provider_name = "anthropic"
+
+    def __init__(self, response):
+        self.response = response
+        self.requests = []
+
+    async def generate(self, request):
+        self.requests.append(request)
+        return self.response
+
+
+def _fake_llm_response(*, content: str = "Generated text.", input_tokens: int = 30, output_tokens: int = 20):
+    from app.modules.llm_orchestration.providers.base import LLMResponse
+
+    return LLMResponse(
+        model_id="claude-sonnet-5-5",
+        content=content,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=input_tokens + output_tokens,
+        finish_reason="end_turn",
+    )
+
+
+class TestCallLLM:
+    """P-02: _call_llm goes through the orchestrator over the factory's providers."""
+
+    @pytest.mark.asyncio
+    async def test_returns_expected_keys(self):
+        from app.modules.llm_orchestration.router_config import ProviderName
+
+        provider = _FakeProvider(_fake_llm_response())
         result = await _call_llm(
-            model_id="test-model",
+            model_id="claude-sonnet-5-5",
             system_prompt="You are a test.",
             user_prompt="Hello world",
             max_tokens=100,
             temperature=0.5,
+            providers={ProviderName.ANTHROPIC: provider},
         )
-        assert "text" in result
-        assert "tokens_used" in result
-        assert "cost_usd" in result
-        assert "model" in result
-        assert result["model"] == "test-model"
+        assert set(result) >= {"text", "tokens_used", "cost_usd", "model"}
+        assert result["model"] == "claude-sonnet-5-5"
+        assert result["tokens_used"] == 50
+        assert result["cost_usd"] > 0
+        assert provider.requests[0].model_id == "claude-sonnet-5-5"
+        assert provider.requests[0].system_prompt == "You are a test."
 
     @pytest.mark.asyncio
-    @patch("app.modules.agent_system.executor.AnthropicProvider")
-    async def test_tokens_used_bounded_by_max(self, mock_provider_cls):
-        """tokens_used returned by the provider must not exceed max_tokens."""
-        mock_provider = mock_provider_cls.return_value
-        mock_provider.generate = AsyncMock(
-            return_value=_make_fake_llm_response(total_tokens=8),
-        )
+    async def test_no_configured_provider_raises(self, monkeypatch):
+        from app.modules.agent_system import executor
+        from app.modules.llm_orchestration.factory import LLMProviderNotConfiguredError
 
-        result = await _call_llm(
-            model_id="test",
-            system_prompt=None,
-            user_prompt="short",
-            max_tokens=10,
-            temperature=0.7,
-        )
-        assert result["tokens_used"] <= 10
+        monkeypatch.setattr(executor, "build_default_providers", lambda *a, **k: {})
+        with pytest.raises(LLMProviderNotConfiguredError):
+            await _call_llm(model_id="x", system_prompt=None, user_prompt="short", max_tokens=10)
+
+    @pytest.mark.asyncio
+    async def test_failed_generation_raises_instead_of_returning_empty_text(self):
+        from app.modules.llm_orchestration.factory import LLMGenerationFailedError
+        from app.modules.llm_orchestration.router_config import ProviderName
+
+        provider = _FakeProvider(_fake_llm_response(content=""))
+        with pytest.raises(LLMGenerationFailedError):
+            await _call_llm(
+                model_id="claude-sonnet-5-5",
+                system_prompt=None,
+                user_prompt="short",
+                max_tokens=10,
+                providers={ProviderName.ANTHROPIC: provider},
+            )
 
 
 class TestComputeQualityScore:

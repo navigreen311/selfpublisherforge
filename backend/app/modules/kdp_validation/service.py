@@ -7,6 +7,7 @@ results, and manages validation lifecycle (store / retrieve results).
 from __future__ import annotations
 
 import uuid
+from collections import OrderedDict
 
 from app.modules.kdp_validation.compliance_scanner import ComplianceScanner
 from app.modules.kdp_validation.cover_validator import CoverValidator
@@ -24,6 +25,9 @@ from app.modules.kdp_validation.schemas import (
     ValidationStatus,
 )
 
+# Results kept per process; the oldest are dropped past this many.
+MAX_STORED_RESULTS = 1000
+
 
 class ValidationService:
     """Orchestrates KDP validation and manages results."""
@@ -33,14 +37,17 @@ class ValidationService:
         self.ebook_validator = EbookValidator()
         self.cover_validator = CoverValidator()
         self.compliance_scanner = ComplianceScanner()
-        # In-memory store for validation results (replace with DB in production)
-        self._results_store: dict[uuid.UUID, FullValidationResponse] = {}
+        # In-memory, per-process store of recent results, keyed by
+        # (org_id, validation_id) so one organization cannot read another's.
+        self._results_store: OrderedDict[tuple[str | None, uuid.UUID], FullValidationResponse] = OrderedDict()
 
     # ------------------------------------------------------------------
     # Full validation
     # ------------------------------------------------------------------
 
-    def run_full_validation(self, request: FullValidationRequest) -> FullValidationResponse:
+    def run_full_validation(
+        self, request: FullValidationRequest, org_id: uuid.UUID | str | None = None
+    ) -> FullValidationResponse:
         """Run all requested validations and return aggregated response."""
         results: list[ValidationResult] = []
 
@@ -68,8 +75,10 @@ class ValidationService:
             total_warnings=total_warnings,
         )
 
-        # Persist in store
-        self._results_store[response.id] = response
+        # Persist in store (bounded)
+        self._results_store[(self._org_key(org_id), response.id)] = response
+        while len(self._results_store) > MAX_STORED_RESULTS:
+            self._results_store.popitem(last=False)
 
         return response
 
@@ -97,9 +106,15 @@ class ValidationService:
     # Result retrieval
     # ------------------------------------------------------------------
 
-    def get_results(self, validation_id: uuid.UUID) -> FullValidationResponse | None:
-        """Retrieve stored validation results by ID."""
-        return self._results_store.get(validation_id)
+    def get_results(
+        self, validation_id: uuid.UUID, org_id: uuid.UUID | str | None = None
+    ) -> FullValidationResponse | None:
+        """Retrieve stored results by ID -- only for the organization that ran them."""
+        return self._results_store.get((self._org_key(org_id), validation_id))
+
+    @staticmethod
+    def _org_key(org_id: uuid.UUID | str | None) -> str | None:
+        return str(org_id) if org_id is not None else None
 
     # ------------------------------------------------------------------
     # Helpers

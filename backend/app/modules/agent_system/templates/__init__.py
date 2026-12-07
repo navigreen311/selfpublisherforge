@@ -5,7 +5,10 @@ Each template defines a complete agent configuration including workflow steps, t
 and expected outputs.
 """
 
+import copy
 from typing import Any
+
+from app.config import get_settings
 
 from .backlist_analyzer import TEMPLATE as BACKLIST_ANALYZER_TEMPLATE
 from .competitor_tracker import TEMPLATE as COMPETITOR_TRACKER_TEMPLATE
@@ -51,7 +54,7 @@ def list_templates(category: str | None = None, tier: str | None = None) -> list
     if tier:
         templates = [t for t in templates if t.get("tier") == tier]
 
-    return templates
+    return [_with_default_model(t) for t in templates]
 
 
 def get_template(slug: str) -> dict[str, Any] | None:
@@ -65,8 +68,19 @@ def get_template(slug: str) -> dict[str, Any] | None:
     """
     for template in _TEMPLATES:
         if template.get("slug") == slug:
-            return template
+            return _with_default_model(template)
     return None
+
+
+def _with_default_model(template: dict[str, Any]) -> dict[str, Any]:
+    """A copy of ``template`` whose default model is ``settings.DEFAULT_LLM_MODEL``.
+
+    The templates used to hard-code a retired dated model id; the model now
+    follows the platform setting unless a template names one explicitly.
+    """
+    result = copy.deepcopy(template)
+    result["default_config"].setdefault("model", get_settings().DEFAULT_LLM_MODEL)
+    return result
 
 
 def validate_template(template: dict[str, Any]) -> bool:

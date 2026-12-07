@@ -13,7 +13,8 @@ interface RefinementDiffProps {
   diff: DiffSegment[];
   styleMatchScore?: number;
   onAcceptAll: () => void;
-  onAcceptParagraph: (index: number) => void;
+  /** Omit to hide the per-paragraph accept buttons. */
+  onAcceptParagraph?: (index: number) => void;
   onReject: () => void;
   onRevertSentence: (sentenceIndex: number) => void;
 }
@@ -238,7 +239,7 @@ export function RefinementDiff({
       </div>
 
       {/* Per-paragraph accept buttons */}
-      {refinedParagraphs.length > 1 && (
+      {onAcceptParagraph && refinedParagraphs.length > 1 && (
         <div className="flex flex-wrap gap-2 border-t pt-3">
           <span className="self-center text-xs text-muted-foreground">
             Accept by paragraph:

@@ -16,9 +16,11 @@
     "poor": "Poor",
     "reviewVelocity": "Review Velocity",
     "perWeek": "/week",
-    "vsGenreAvg": "vs {value} genre avg",
     "needsAttention": "Needs Attention",
-    "lowRatedReviews": "1-2 star reviews"
+    "lowRatedReviews": "1-2 star reviews",
+    "noLastMonth": "No reviews last month to compare",
+    "notAnalysed": "Run analysis to score sentiment",
+    "perWeekLast4": "per week, last 4 weeks"
   },
   "tabs": {
     "yourBooks": "Your Books",
@@ -31,14 +33,14 @@
     "sentimentTrend": "Sentiment Trend",
     "ratingDistribution": "Rating Distribution",
     "yourScore": "Your Score",
-    "genreAvg": "Genre Average",
     "timeRange": "Time Range",
     "range3m": "3 months",
     "range6m": "6 months",
     "range12m": "12 months",
     "allTime": "All Time",
     "totalReviews": "Total: {count} reviews",
-    "filterByBook": "All Books"
+    "filterByBook": "All Books",
+    "noAnalysedReviews": "No analysed reviews in this period yet. Run analysis from Insights."
   },
   "books": {
     "title": "Your Books",
@@ -55,7 +57,10 @@
     "publishedDate": "Published {date}",
     "reviews": "{count} reviews",
     "noBooks": "No published books yet. Once you publish, your reviews will appear here automatically.",
-    "goToPublishing": "Go to Publishing"
+    "goToPublishing": "Go to Publishing",
+    "untitled": "Untitled book",
+    "notAnalysed": "Not analysed",
+    "other": "Other"
   },
   "feed": {
     "title": "Review Feed",
@@ -63,7 +68,6 @@
     "verifiedPurchase": "Verified Purchase",
     "sentiment": "Sentiment",
     "themes": "Themes",
-    "actionable": "Actionable",
     "markRead": "Mark as Read",
     "markUnread": "Mark as Unread",
     "flag": "Flag for Follow-up",
@@ -80,7 +84,9 @@
     "sortRatingLow": "Lowest Rating",
     "daysAgo": "{count}d ago",
     "hoursAgo": "{count}h ago",
-    "justNow": "Just now"
+    "justNow": "Just now",
+    "showOnWidget": "Show on widget",
+    "removeFromWidget": "Remove from widget"
   },
   "insights": {
     "title": "AI Review Insights",
@@ -95,14 +101,16 @@
     "aiSummary": "AI Summary",
     "velocityChart": "Review Velocity",
     "yourBooks": "Your books",
-    "genreAvg": "Genre average",
-    "applyToUpdates": "Apply to Book Updates",
-    "createRevisionTask": "Create Revision Task",
     "noInsights": "No insights available yet. Click Refresh Analysis to generate.",
     "analyzing": "Analyzing reviews...",
     "yourReviews": "Your reviews",
     "actionItems": "Action Items",
-    "noThemes": "No themes identified yet."
+    "noThemes": "No themes identified yet.",
+    "analyzedCount": "{analyzed} of {total} reviews analysed",
+    "summarize": "Write summary",
+    "summarizing": "Summarising...",
+    "runAnalysisFirst": "Run analysis to get action items from your reviews.",
+    "summaryUnavailable": "The AI summary is unavailable right now."
   },
   "acquisition": {
     "title": "Review Acquisition",
@@ -125,8 +133,6 @@
     "copiesSent": "Sent: {count} copies",
     "reviewsReceived": "Reviews received: {count} ({pct}%)",
     "deadline": "Deadline: {date} ({days} days left)",
-    "viewDetails": "View Details",
-    "sendReminder": "Send Reminder",
     "emailSequences": "Email Sequence Templates",
     "emailSubtitle": "Post-Purchase Email Sequence (for email list subscribers):",
     "emailThankYou": "Thank you (Day 1)",
@@ -136,14 +142,30 @@
     "preview": "Preview",
     "edit": "Edit",
     "generateSequence": "Generate New Sequence",
-    "customizeTiming": "Customize Timing",
     "complianceNote": "Amazon Compliance Note: Never offer incentives for reviews. Never ask for positive reviews. Only ask for honest reviews. These tools are designed to comply with Amazon's review policies.",
     "arcEmptyState": "No ARC campaigns yet. Create one to start collecting advance reviews.",
     "daysRemaining": "{count} days left",
     "pastDeadline": "past deadline",
     "dayLabel": "Day {day}",
     "generatedEmails": "Generated Emails",
-    "complianceTitle": "Amazon Compliance Notice"
+    "complianceTitle": "Amazon Compliance Notice",
+    "recipients": "{count} recipients",
+    "manageInMarketing": "Manage in Marketing",
+    "aiUnavailable": "AI generation is unavailable right now.",
+    "selectBookFirst": "Choose a book above to generate its emails.",
+    "forBook": "Book",
+    "chooseBook": "Choose a book",
+    "status": {
+      "draft": "Draft",
+      "active": "Active",
+      "completed": "Completed"
+    },
+    "emailTemplates": {
+      "thankYou": "Thank you",
+      "howsItGoing": "How's it going?",
+      "reviewRequest": "Review request",
+      "gentleReminder": "Gentle reminder"
+    }
   },
   "alerts": {
     "title": "Review Alerts",
@@ -153,12 +175,10 @@
     "noAlerts": "No active alerts configured.",
     "noNotifications": "No recent notifications.",
     "alertTypes": {
-      "new_review": "New Review",
-      "negative_review": "Negative Review",
-      "rating_drop": "Rating Drop",
-      "velocity_change": "Velocity Change",
-      "fake_review": "Fake Review Detector",
-      "weekly_summary": "Weekly Summary"
+      "negative_spike": "Negative review spike",
+      "velocity_drop": "Review velocity drop",
+      "rating_decline": "Rating decline",
+      "competitor_surge": "Competitor review surge"
     },
     "allBooks": "All books",
     "active": "Active",
@@ -169,7 +189,13 @@
     "timeAgo": "{time}",
     "configure": "Configure",
     "threshold": "Threshold",
-    "notifyImmediately": "Notify immediately when triggered"
+    "notifyImmediately": "Notify immediately when triggered",
+    "alertType": "Alert type",
+    "scope": "Books",
+    "rulesHelp": "Rules choose which checks run and for which books. With no rules, every check runs for every book. Alerts appear here (in-app only).",
+    "pause": "Pause",
+    "resume": "Resume",
+    "error": "Could not update alerts."
   },
   "reviewByBook": "Review by Book",
   "reviewByBookDescription": "Select a book to view detailed review analytics, sentiment trends, and alerts.",
@@ -187,5 +213,33 @@
   "detail": {
     "backToAllReviews": "Back to All Reviews",
     "bookTitle": "Book {id}"
+  },
+  "widget": {
+    "title": "Review widget for your website",
+    "subtitle": "Embed your best reviews on your own site. Only reviews you mark \"Show on widget\" in the review feed are shown, and nothing else about your account.",
+    "book": "Book",
+    "create": "Create widget",
+    "empty": "No widgets yet.",
+    "live": "Live",
+    "paused": "Paused",
+    "publishedCount": "{count} reviews shown",
+    "copyCode": "Copy embed code",
+    "pause": "Pause",
+    "resume": "Resume",
+    "rotate": "New link (old one stops working)",
+    "remove": "Remove",
+    "error": "Could not update the widget."
+  },
+  "import": {
+    "title": "Add reviews",
+    "subtitle": "Paste reviews as CSV (first line is the header; a rating column is required). Store review ids already imported are skipped. There is no automatic store sync.",
+    "book": "Book",
+    "source": "Source",
+    "csv": "CSV",
+    "submit": "Import",
+    "importing": "Importing...",
+    "failed": "Import failed.",
+    "result": "Imported {imported}, skipped {skipped} duplicates, {errors} rows with errors.",
+    "rowError": "Row {row}: {error}"
   }
 }
