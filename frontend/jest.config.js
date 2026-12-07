@@ -17,6 +17,13 @@ const customJestConfig = {
     // runner, so jest collected them and reported four suites that can never run.
     '<rootDir>/e2e/',
   ],
+  // T-059 (P-24B, 2026-12-07): ratchet at the measured floor of the full suite
+  // (30.95% statements, 23.09% branches, 26.34% functions, 31.99% lines).
+  // Raise these as coverage grows; never lower them. Note ci.yml's
+  // `--coverageThreshold` flag overrides this block while it is passed.
+  coverageThreshold: {
+    global: { statements: 30, branches: 23, functions: 26, lines: 31 },
+  },
   collectCoverageFrom: [
     'src/**/*.{ts,tsx}',
     '!src/**/*.d.ts',
