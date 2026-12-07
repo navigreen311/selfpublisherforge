@@ -11,6 +11,46 @@ export type OAuthProvider = "google" | "github";
 /** sessionStorage key holding the provider of an OAuth sign-in in progress. */
 export const OAUTH_PROVIDER_KEY = "spf_oauth_provider";
 
+/**
+ * One literal route per provider. The backend serves exactly these two
+ * (GET /auth/oauth/google, /auth/oauth/github and their /callback), so an
+ * unknown provider name (e.g. a tampered ?provider= on the callback page) is
+ * refused here instead of being sent to a route that does not exist.
+ */
+const OAUTH_ROUTES: Record<OAuthProvider, { start: string; callback: string }> = {
+  google: { start: "/api/v1/auth/oauth/google", callback: "/api/v1/auth/oauth/google/callback" },
+  github: { start: "/api/v1/auth/oauth/github", callback: "/api/v1/auth/oauth/github/callback" },
+};
+
+export function isOAuthProvider(value: string): value is OAuthProvider {
+  return Object.prototype.hasOwnProperty.call(OAUTH_ROUTES, value);
+}
+
+/**
+ * Where to land after signing in: the user's saved default landing page
+ * (Settings > Preferences), or /dashboard. Only same-site paths are accepted
+ * ("/projects", not "//evil.example" or "https://..."), and any failure to
+ * read the preferences falls back to /dashboard rather than blocking sign-in.
+ */
+export async function resolveLandingPage(): Promise<string> {
+  try {
+    const response = await api.get<{ default_landing_page?: unknown }>("/api/v1/preferences");
+    const page = response?.data?.default_landing_page;
+    if (
+      typeof page === "string" &&
+      page.startsWith("/") &&
+      !page.startsWith("//") &&
+      !page.includes("\\") &&
+      page.length <= 200
+    ) {
+      return page;
+    }
+  } catch {
+    // Preferences unavailable: the default landing page still works.
+  }
+  return "/dashboard";
+}
+
 interface LoginCredentials {
   email: string;
   password: string;
@@ -55,7 +95,7 @@ export function useAuth() {
         const { tokens, user: userData } = response.data;
         setTokens(tokens.access_token, tokens.refresh_token);
         setUser(userData as User);
-        router.push("/dashboard");
+        router.push(await resolveLandingPage());
       } catch (error) {
         setLoading(false);
         throw error;
@@ -102,8 +142,11 @@ export function useAuth() {
    * call. (This used to navigate the browser to the JSON endpoint itself.)
    */
   const startOAuth = useCallback(async (provider: OAuthProvider) => {
+    if (!isOAuthProvider(provider)) {
+      throw new Error(`Unsupported sign-in provider: ${String(provider)}`);
+    }
     const response = await api.get<{ authorization_url: string; provider: string }>(
-      `/api/v1/auth/oauth/${provider}`
+      OAUTH_ROUTES[provider].start
     );
     try {
       window.sessionStorage.setItem(OAUTH_PROVIDER_KEY, provider);
@@ -125,9 +168,12 @@ export function useAuth() {
    */
   const handleOAuthCallback = useCallback(
     async (provider: string, code: string, state: string) => {
+      if (!isOAuthProvider(provider)) {
+        throw new Error(`Unsupported sign-in provider: ${provider}`);
+      }
       setLoading(true);
       try {
-        const response = await api.get(`/api/v1/auth/oauth/${provider}/callback`, {
+        const response = await api.get(OAUTH_ROUTES[provider].callback, {
           params: { code, state },
         });
         const { tokens, user: userData } = response.data;
@@ -138,7 +184,7 @@ export function useAuth() {
         } catch {
           // ignore
         }
-        router.push("/dashboard");
+        router.push(await resolveLandingPage());
       } catch (error) {
         setLoading(false);
         throw error;

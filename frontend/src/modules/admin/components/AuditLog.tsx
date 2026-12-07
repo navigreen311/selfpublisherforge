@@ -103,7 +103,7 @@ export function AuditLog() {
         {/* Filter Row */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
           <Select onValueChange={handleActionFilter} defaultValue="all">
-            <SelectTrigger>
+            <SelectTrigger aria-label="Filter by action">
               <SelectValue placeholder="All Actions" />
             </SelectTrigger>
             <SelectContent>
@@ -118,7 +118,7 @@ export function AuditLog() {
           </Select>
 
           <Select onValueChange={handleResourceFilter} defaultValue="all">
-            <SelectTrigger>
+            <SelectTrigger aria-label="Filter by resource">
               <SelectValue placeholder="All Resources" />
             </SelectTrigger>
             <SelectContent>

@@ -1,0 +1,55 @@
+{
+  "toolbar": {
+    "label": "Sammelaktionen",
+    "selected": "{count} ausgewählt",
+    "selectAll": "Alle auswählen",
+    "clear": "Auswahl aufheben",
+    "working": "Wird bearbeitet"
+  },
+  "select": {
+    "project": "Projekt {title} auswählen",
+    "mode": "Auswählen",
+    "done": "Fertig"
+  },
+  "actions": {
+    "status": "Status setzen",
+    "statusPlaceholder": "Status ändern…",
+    "tag": "Taggen",
+    "exportCsv": "CSV exportieren",
+    "exportJson": "JSON exportieren",
+    "delete": "Löschen"
+  },
+  "status": {
+    "draft": "Entwurf",
+    "active": "Aktiv",
+    "completed": "Abgeschlossen",
+    "archived": "Archiviert"
+  },
+  "tagDialog": {
+    "title": "{count} Projekte taggen",
+    "description": "Kommagetrennte Tags zum Hinzufügen oder Entfernen. Tags werden in Kleinbuchstaben gespeichert.",
+    "add": "Tags hinzufügen",
+    "remove": "Tags entfernen",
+    "addPlaceholder": "z. B. Frühjahrsstart, Liebesroman",
+    "removePlaceholder": "z. B. alte Kampagne",
+    "apply": "Anwenden",
+    "cancel": "Abbrechen",
+    "empty": "Gib mindestens einen Tag zum Hinzufügen oder Entfernen ein."
+  },
+  "deleteDialog": {
+    "title": "{count} Projekte löschen?",
+    "description": "Die ausgewählten Projekte werden in den Papierkorb verschoben (vorläufiges Löschen), und das Löschen wird im Audit-Log protokolliert.",
+    "confirm": "Löschen",
+    "cancel": "Abbrechen"
+  },
+  "result": {
+    "summary": "{succeeded} von {requested} erledigt",
+    "failedSome": "{failed} konnten nicht geändert werden:",
+    "not_found": "nicht gefunden oder nicht mehr verfügbar",
+    "forbidden": "für deine Rolle nicht erlaubt",
+    "exported": "{filename} heruntergeladen",
+    "exportedCounts": "{filename} heruntergeladen: {exported} exportiert, {failed} übersprungen",
+    "error": "Die Sammelaktion ist fehlgeschlagen: {message}",
+    "dismiss": "Schließen"
+  }
+}

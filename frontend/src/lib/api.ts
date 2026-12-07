@@ -1,5 +1,6 @@
 import axios from "axios";
 import { useAuthStore } from "@/lib/store";
+import { notifyPlanUpgrade } from "@/lib/plan-upgrade";
 
 export const api = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000",
@@ -63,6 +64,12 @@ api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
+
+    // 402 PLAN_UPGRADE_REQUIRED: one global upgrade prompt (the request still
+    // rejects, so the page's own error state shows too).
+    if (error.response?.status === 402) {
+      notifyPlanUpgrade(error);
+    }
 
     // Only attempt refresh on 401 and if we haven't already retried this request
     if (error.response?.status === 401 && !originalRequest._retry) {

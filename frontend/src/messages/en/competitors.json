@@ -5,7 +5,6 @@
   "addPlaceholder": "Add competitor by ASIN, title, or Amazon URL...",
   "add": "Add",
   "adding": "Adding...",
-  "importFromProject": "Import from Project",
   "tracking": "Tracking {count} competitors across {projects} projects",
   "noTracking": "No competitors tracked yet",
 

@@ -1,3 +1,4 @@
+import { axe, toHaveNoViolations } from "jest-axe";
 import React from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -151,6 +152,8 @@ function setupLoadedState() {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+expect.extend(toHaveNoViolations);
 
 describe("WritingStudioPage", () => {
   beforeEach(() => {
@@ -388,5 +391,12 @@ describe("WritingStudioPage", () => {
     render(<WritingStudioPage />);
 
     expect(screen.getByText("Your Manuscripts")).toBeInTheDocument();
+  });
+
+  // P-24B (T-054): axe over the rendered page with data loaded.
+  it("has no axe accessibility violations", async () => {
+    setupLoadedState();
+    const { container } = render(<WritingStudioPage />);
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

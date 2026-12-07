@@ -58,5 +58,22 @@
       "manualKeyDescription": "MFA-Geheimschlüssel",
       "verifyFieldset": "Authentifizierungs-Einrichtung verifizieren"
     }
+  },
+  "layout": {
+    "title": "Einstellungen",
+    "description": "Verwalte dein Profil, deine Organisation, Sicherheit und Integrationen.",
+    "tabsLabel": "Einstellungsbereiche",
+    "tabs": {
+      "profile": "Profil",
+      "organization": "Organisation",
+      "security": "Sicherheit",
+      "billing": "Abrechnung",
+      "apiKeys": "API-Schlüssel",
+      "notifications": "Benachrichtigungen",
+      "integrations": "Integrationen",
+      "preferences": "Präferenzen",
+      "webhooks": "Webhooks",
+      "privacy": "Datenschutz"
+    }
   }
 }

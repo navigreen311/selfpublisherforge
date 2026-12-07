@@ -109,7 +109,8 @@ export function useUpdatePreferences() {
   const queryClient = useQueryClient();
   return useMutation<NotificationPreference[], Error, NotificationPreferenceUpdate>({
     mutationFn: async (update) => {
-      const { data } = await api.put(`${API_PREFIX}/preferences`, update);
+      // PATCH: the backend serves GET/PATCH /notifications/preferences (no PUT).
+      const { data } = await api.patch(`${API_PREFIX}/preferences`, update);
       return data;
     },
     onSuccess: () => {

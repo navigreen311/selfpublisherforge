@@ -417,7 +417,7 @@ export default function WritingStudioPage() {
           onClick={() => setNewManuscriptOpen(true)}
           className="rounded-lg border bg-card p-3 sm:p-4 hover:border-primary/50 transition-colors text-left w-full"
         >
-          <h3 className="font-medium text-xs sm:text-sm">{t("quickActions.newManuscript.title")}</h3>
+          <h2 className="font-medium text-xs sm:text-sm">{t("quickActions.newManuscript.title")}</h2>
           <p className="text-[10px] sm:text-xs text-muted-foreground mt-1">
             {t("quickActions.newManuscript.description")}
           </p>
@@ -426,7 +426,7 @@ export default function WritingStudioPage() {
           href="/writing/outline"
           className="rounded-lg border bg-card p-3 sm:p-4 hover:border-primary/50 transition-colors"
         >
-          <h3 className="font-medium text-xs sm:text-sm">{t("quickActions.aiOutline.title")}</h3>
+          <h2 className="font-medium text-xs sm:text-sm">{t("quickActions.aiOutline.title")}</h2>
           <p className="text-[10px] sm:text-xs text-muted-foreground mt-1">
             {t("quickActions.aiOutline.description")}
           </p>
@@ -436,7 +436,7 @@ export default function WritingStudioPage() {
           onClick={() => setAnalyticsOpen(true)}
           className="rounded-lg border bg-card p-3 sm:p-4 hover:border-primary/50 transition-colors text-left"
         >
-          <h3 className="font-medium text-xs sm:text-sm">{t("quickActions.analytics.title")}</h3>
+          <h2 className="font-medium text-xs sm:text-sm">{t("quickActions.analytics.title")}</h2>
           <p className="text-[10px] sm:text-xs text-muted-foreground mt-1">
             {t("quickActions.analytics.description")}
           </p>

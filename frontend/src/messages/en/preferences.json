@@ -9,7 +9,7 @@
     "system": "System"
   },
   "language": "Language",
-  "languageNote": "Saved to your profile. The interface is currently shown in English only.",
+  "languageNote": "Saved to your profile and applied to the interface on every device you sign in on.",
   "landingPage": "Default landing page",
   "landingPageNote": "Where you land after signing in.",
   "landingPages": {

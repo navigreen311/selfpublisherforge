@@ -97,5 +97,14 @@
     "loadingWorkflows": "Lade Workflows...",
     "noWorkflows": "Noch keine Workflows erstellt. Klicken Sie auf \"Neuer Workflow\", um zu beginnen.",
     "stepsCount": "{count} Schritte"
-  }
+  },
+  "createAgent": "Neuer Agent",
+  "emergencyStopActiveTitle": "Agenten sind gestoppt",
+  "emergencyStopActiveSince": "Der Notstopp ist seit {time} aktiv.",
+  "emergencyStopActiveBody": "Laufende Agentenarbeit wurde abgebrochen, und neue Agentenaufgaben werden abgelehnt, bis ein Eigentümer oder Administrator sie wieder freigibt.",
+  "resumeAgents": "Agenten fortsetzen",
+  "resumeAgentsLabel": "Notstopp aufheben und neue Agentenarbeit zulassen",
+  "resuming": "Wird fortgesetzt...",
+  "resumeAskAdmin": "Nur ein Eigentümer oder Administrator kann die Agenten fortsetzen.",
+  "resumeFailed": "Die Agenten konnten nicht fortgesetzt werden. Bitte erneut versuchen."
 }

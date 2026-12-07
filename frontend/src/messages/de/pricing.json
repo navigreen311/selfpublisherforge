@@ -10,14 +10,17 @@
     "kuCalculator": "KU-Rechner"
   },
   "stats": {
-    "activeRules": "Aktive Regeln",
+    "activeStrategies": "Aktive Strategien",
     "activeRulesCount": "Für {count} Bücher",
+    "noStrategies": "Noch keine aktiven Strategien",
     "avgPrice": "Durchschnittspreis",
-    "avgPriceChange": "+{percent}% vs. letzten Monat",
+    "avgPriceNote": "Nach Einheiten gewichtet, letzte 30 Tage der Tantiemenberichte",
     "avgRoyaltyRate": "Durchschn. Tantiemenrate",
     "avgRoyaltyRateNote": "Gewichtet nach Umsatz",
-    "nextPriceChange": "Nächste Preisänderung",
-    "nextPriceChangeNote": "Diese Woche geplant"
+    "noRoyaltyData": "Keine Tantiemendaten in den letzten 30 Tagen",
+    "scheduledChanges": "Geplante Änderungen",
+    "nextChangeOn": "Nächste am {date}",
+    "noneScheduled": "Keine geplant"
   },
   "tabs": {
     "overview": "Übersicht",
@@ -27,18 +30,21 @@
   },
   "recentChanges": {
     "title": "Kürzliche Preisänderungen",
-    "revenue": "Umsatz"
+    "revenue": "Umsatz",
+    "empty": "In den letzten 90 Tagen wurden keine Preisänderungen erfasst."
   },
   "recommendations": {
     "title": "Empfehlungen",
-    "expectedImpact": "Erwartete Auswirkung:",
-    "apply": "Anwenden"
+    "subtitle": "Pro Strategie aus der eigenen Tantiemenhistorie jedes Buchs (oder aus beobachteten Konkurrenzpreisen) berechnet. Nichts wird automatisch angewendet.",
+    "empty": "Noch keine aktiven Strategien mit Büchern. Erstelle eine Strategie, um Empfehlungen aus deiner Verkaufshistorie zu erhalten.",
+    "book": "Buch {id}",
+    "method": "Methode:",
+    "state": {
+      "ok": "Empfehlung",
+      "insufficient_data": "Zu wenige Daten",
+      "not_applicable": "Nicht anwendbar",
+      "invalid_book_id": "Ungültiges Buch"
+    }
   },
-  "competitivePricing": {
-    "title": "Wettbewerbspreisanalyse",
-    "subtitle": "Vergleichen Sie Ihre Preise mit ähnlichen Büchern in Ihrem Genre",
-    "marketAverage": "Marktdurchschnitt",
-    "yourAverage": "Ihr Durchschnitt",
-    "recommendation": "Empfehlung"
-  }
+  "loading": "Wird geladen…"
 }

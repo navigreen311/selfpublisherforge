@@ -32,7 +32,9 @@ const CardTitle = React.forwardRef<
   HTMLParagraphElement,
   React.HTMLAttributes<HTMLHeadingElement>
 >(({ className, ...props }, ref) => (
-  <h3
+  // h2: a card is a section directly under the page's h1. As an h3 every
+  // dashboard page skipped a heading level (axe heading-order, P-24B).
+  <h2
     ref={ref}
     className={cn(
       "text-2xl font-semibold leading-none tracking-tight",

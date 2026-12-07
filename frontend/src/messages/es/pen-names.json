@@ -1,0 +1,55 @@
+{
+  "title": "Seudónimos",
+  "subtitle": "Las identidades de autor con las que se publican tus libros",
+  "new": "Nuevo seudónimo",
+  "error": {
+    "title": "No se pudieron cargar los seudónimos",
+    "fallback": "Algo salió mal. Inténtalo de nuevo."
+  },
+  "empty": {
+    "title": "Aún no hay seudónimos",
+    "description": "Crea una identidad de autor con su propia biografía, foto y sitio web, y luego asígnala a proyectos.",
+    "action": "Crear seudónimo"
+  },
+  "card": {
+    "default": "Predeterminado",
+    "photoAlt": "Foto de {name}",
+    "projects": "Proyectos",
+    "books": "Libros",
+    "revenue": "Ingresos",
+    "noRevenue": "Nada registrado"
+  },
+  "actions": {
+    "edit": "Editar",
+    "editNamed": "Editar {name}",
+    "makeDefault": "Hacer predeterminado",
+    "unsetDefault": "Quitar como predeterminado",
+    "delete": "Eliminar",
+    "deleteNamed": "Eliminar {name}"
+  },
+  "revenueBasis": "Cómo se cuentan los ingresos: {basis}",
+  "form": {
+    "createTitle": "Nuevo seudónimo",
+    "editTitle": "Editar seudónimo",
+    "description": "Los proyectos nuevos sin seudónimo reciben el predeterminado.",
+    "name": "Nombre",
+    "bio": "Biografía",
+    "photoUrl": "URL de la foto",
+    "website": "Sitio web",
+    "isDefault": "Usar como predeterminado para proyectos nuevos",
+    "nameRequired": "El nombre es obligatorio.",
+    "cancel": "Cancelar",
+    "save": "Guardar"
+  },
+  "delete": {
+    "title": "¿Eliminar {name}?",
+    "description": "Se elimina el seudónimo. Los proyectos conservan su contenido.",
+    "inUse": "{count} proyecto(s) usan este seudónimo. Muévelos a otro seudónimo o déjalos sin ninguno.",
+    "reassignLabel": "Mover proyectos a",
+    "reassignPlaceholder": "Elige un seudónimo…",
+    "reassign": "Mover y eliminar",
+    "unassign": "Desasignar y eliminar",
+    "confirm": "Eliminar",
+    "cancel": "Cancelar"
+  }
+}

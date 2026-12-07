@@ -14,12 +14,11 @@
   },
   "generator": {
     "title": "Cover-Generator",
-    "subtitle": "Generieren Sie individuelle Buchcover mit KI",
+    "subtitle": "Untertitel",
     "aiGenerator": "KI-Generator",
     "templates": "Vorlagen",
     "linkToProject": "Mit Projekt verknüpfen",
     "bookTitle": "Buchtitel",
-    "subtitle": "Untertitel",
     "authorName": "Autorenname",
     "genre": "Genre",
     "mood": "Stimmung",
@@ -66,7 +65,11 @@
     "font": "Schriftart",
     "size": "Größe",
     "color": "Farbe",
-    "position": "Position"
+    "position": "Position",
+    "saving": "Wird gespeichert...",
+    "saved": "Gespeichert",
+    "saveFailed": "Speichern fehlgeschlagen",
+    "exportFailed": "Export fehlgeschlagen"
   },
   "abTest": {
     "title": "A/B-Test",
@@ -105,5 +108,44 @@
     "aiGenerator": "KI-Generator",
     "templates": "Vorlagen",
     "templatesDescription": "Durchsuchen und wählen Sie aus unseren professionell gestalteten Vorlagen. Sie können sie nach der Auswahl anpassen."
+  },
+  "competitor": {
+    "keywordsPlaceholder": "Keywords eingeben (z. B. romantische Spannung, Dark Fantasy)...",
+    "imageUrlsLabel": "Bild-URLs von Konkurrenzcovern (eine pro Zeile)",
+    "imageUrlsPlaceholder": "https://example.com/cover.jpg",
+    "analyze": "Analysieren",
+    "analyzing": "Wird analysiert...",
+    "help": "Füge die Bild-URLs von Konkurrenzcovern ein, um ihre Farben, Helligkeit und Stimmung zu messen.",
+    "visionUnavailable": "Die Analyse von Typografie, Layout und Bildstil erfordert ein Vision-Modell und ist noch nicht verfügbar.",
+    "keyInsights": "Wichtigste Erkenntnisse",
+    "mood": "Stimmung",
+    "colors": "Farben",
+    "score": "Bewertung",
+    "typography": "Typografie",
+    "layout": "Layout",
+    "imageryStyle": "Bildstil",
+    "unavailable": "Nicht verfügbar",
+    "noCovers": "Keine Konkurrenzcover analysiert. Füge Bild-URLs hinzu, um bestimmte Cover zu analysieren.",
+    "empty": "Gib Keywords ein, um Konkurrenzcover in deiner Nische zu analysieren.",
+    "analyzedOne": "{count} Konkurrenzcover analysiert",
+    "analyzedMany": "{count} Konkurrenzcover analysiert"
+  },
+  "vote": {
+    "loading": "Wird geladen",
+    "notFoundTitle": "Dieser Abstimmungslink ist ungültig",
+    "notFoundBody": "Der Covertest wurde möglicherweise entfernt, oder der Link wurde falsch kopiert.",
+    "errorTitle": "Etwas ist schiefgelaufen",
+    "errorBody": "Dieser Covertest konnte nicht geladen werden. Bitte später erneut versuchen.",
+    "prompt": "Welches Cover würdest du in die Hand nehmen? Tippe eines an, um abzustimmen.",
+    "closed": "Dieser Covertest ist beendet. Danke für dein Interesse.",
+    "thanks": "Danke fürs Abstimmen!",
+    "voteFailed": "Deine Stimme konnte nicht erfasst werden. Bitte erneut versuchen.",
+    "coverAlt": "Cover-Option {index}: {title}",
+    "option": "Option {index}",
+    "sending": "Wird gesendet...",
+    "voteFor": "Für Option {index} stimmen",
+    "percent": "({percent}%)",
+    "voteOne": "{count} Stimme",
+    "voteMany": "{count} Stimmen"
   }
 }

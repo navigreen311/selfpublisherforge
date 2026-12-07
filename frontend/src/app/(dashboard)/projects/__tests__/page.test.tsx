@@ -1,3 +1,4 @@
+import { axe, toHaveNoViolations } from "jest-axe";
 import React from "react";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -181,6 +182,8 @@ const mockProjects = [
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+expect.extend(toHaveNoViolations);
 
 describe("ProjectsPage", () => {
   beforeEach(() => {
@@ -370,5 +373,17 @@ describe("ProjectsPage", () => {
     expect(
       screen.getByText("Manage all your book projects")
     ).toBeInTheDocument();
+  });
+
+  // P-24B (T-054): axe over the rendered page with data loaded.
+  it("has no axe accessibility violations", async () => {
+    mockUseProjects.mockReturnValue({
+      data: mockProjects,
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    const { container } = render(<ProjectsPage />);
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

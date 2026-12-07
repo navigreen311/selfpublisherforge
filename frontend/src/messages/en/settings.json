@@ -58,5 +58,22 @@
       "manualKeyDescription": "MFA secret key",
       "verifyFieldset": "Verify authenticator setup"
     }
+  },
+  "layout": {
+    "title": "Settings",
+    "description": "Manage your profile, organization, security, and integrations.",
+    "tabsLabel": "Settings sections",
+    "tabs": {
+      "profile": "Profile",
+      "organization": "Organization",
+      "security": "Security",
+      "billing": "Billing",
+      "apiKeys": "API Keys",
+      "notifications": "Notifications",
+      "integrations": "Integrations",
+      "preferences": "Preferences",
+      "webhooks": "Webhooks",
+      "privacy": "Privacy"
+    }
   }
 }

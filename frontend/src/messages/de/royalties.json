@@ -1,0 +1,62 @@
+{
+  "title": "Tantiemen",
+  "subtitle": "Importiere Tantiemenberichte der Distributoren und sieh dir den Umsatz pro Buch und pro Plattform an.",
+  "import": {
+    "title": "Tantiemenbericht importieren",
+    "description": "Lade den CSV-Bericht von Amazon KDP, IngramSpark oder Draft2Digital hoch. Ein erneuter Import desselben Berichts ändert nichts.",
+    "platformLabel": "Distributor",
+    "fileLabel": "CSV-Datei",
+    "submit": "Bericht importieren",
+    "importing": "Wird importiert...",
+    "platforms": {
+      "auto": "Aus der Datei erkennen",
+      "kdp": "Amazon KDP",
+      "ingram_spark": "IngramSpark",
+      "draft2digital": "Draft2Digital"
+    },
+    "result": "{rows} Zeilen gelesen: {created} neu, {updated} aktualisiert, {unchanged} unverändert, {skipped} übersprungen.",
+    "skippedRows": "Nicht importierte Zeilen",
+    "failed": "Import fehlgeschlagen: {message}",
+    "readFailed": "Die Datei konnte nicht gelesen werden."
+  },
+  "window": {
+    "start": "Von",
+    "end": "Bis",
+    "basis": "Die Daten sind die von den Distributoren gemeldeten Verkaufszeiträume."
+  },
+  "summary": {
+    "title": "Summen",
+    "byCurrency": "Beträge in verschiedenen Währungen werden getrennt angezeigt und nie addiert.",
+    "monthly": "Nach Monat"
+  },
+  "platforms": {
+    "title": "Nach Plattform",
+    "platform": "Plattform",
+    "books": "Bücher",
+    "records": "Datensätze"
+  },
+  "books": {
+    "title": "Nach Buch",
+    "book": "Buch",
+    "platforms": "Plattformen",
+    "unlinked": "Mit keinem Buch in deinem Katalog verknüpft"
+  },
+  "columns": {
+    "currency": "Währung",
+    "net": "Nettotantiemen",
+    "gross": "Brutto",
+    "units": "Nettoeinheiten",
+    "month": "Monat"
+  },
+  "platformNames": {
+    "kdp": "Amazon KDP",
+    "ingram_spark": "IngramSpark",
+    "draft2digital": "Draft2Digital"
+  },
+  "empty": {
+    "title": "Noch keine Tantiemendaten",
+    "description": "Importiere oben einen Tantiemenbericht, um deinen Umsatz pro Buch und pro Plattform zu sehen."
+  },
+  "loading": "Tantiemen werden geladen...",
+  "error": "Tantiemen konnten nicht geladen werden."
+}

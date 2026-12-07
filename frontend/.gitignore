@@ -1,0 +1,3 @@
+# Playwright artefacts (the config writes them under e2e/)
+e2e/test-results/
+e2e/playwright-report/

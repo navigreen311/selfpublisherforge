@@ -1,0 +1,78 @@
+{
+  "title": "Webhooks",
+  "subtitle": "Envía notificaciones HTTP firmadas a tus propios sistemas cuando ocurran cosas en tu organización.",
+  "docsHint": "Cada solicitud lleva una cabecera X-SPF-Signature (HMAC-SHA256 de la marca de tiempo y el cuerpo). Verifícala con el secreto de tu endpoint.",
+  "loading": "Cargando webhooks…",
+  "loadError": "No se pudieron cargar los webhooks. Necesitas el rol de propietario o administrador.",
+  "empty": "Aún no hay endpoints. Añade uno para empezar a recibir eventos.",
+  "create": {
+    "heading": "Añadir endpoint",
+    "url": "URL del endpoint",
+    "urlPlaceholder": "https://example.com/webhooks/spf",
+    "description": "Descripción (opcional)",
+    "events": "Eventos",
+    "allEvents": "Todos los eventos (*)",
+    "submit": "Añadir endpoint",
+    "submitting": "Añadiendo…",
+    "urlRequired": "Introduce la URL a la que enviar los eventos.",
+    "eventsRequired": "Elige al menos un evento.",
+    "failed": "No se pudo añadir el endpoint: {error}"
+  },
+  "secret": {
+    "createdTitle": "Endpoint añadido: copia ahora su secreto de firma",
+    "rotatedTitle": "Nuevo secreto de firma: cópialo ahora",
+    "warning": "Esta es la única vez que se muestra el secreto. Guárdalo en tu gestor de secretos.",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "dismiss": "Ya lo he guardado"
+  },
+  "table": {
+    "url": "URL",
+    "events": "Eventos",
+    "status": "Estado",
+    "lastDelivery": "Última entrega",
+    "actions": "Acciones",
+    "never": "Nunca"
+  },
+  "status": {
+    "active": "Activo",
+    "inactive": "Apagado",
+    "disabled": "Deshabilitado"
+  },
+  "disabledReason": "Desactivado automáticamente: {reason}. Vuelve a activarlo para reanudar.",
+  "actions": {
+    "toggle": "Habilitado",
+    "sendTest": "Enviar evento de prueba",
+    "testQueued": "Evento de prueba en cola: consulta el registro de entregas para ver el resultado.",
+    "rotate": "Rotar secreto",
+    "rotateConfirm": "¿Emitir un nuevo secreto? El anterior seguirá firmando junto al nuevo durante 24 horas.",
+    "deliveries": "Entregas",
+    "hideDeliveries": "Ocultar entregas",
+    "delete": "Eliminar",
+    "deleteConfirm": "¿Eliminar este endpoint y su registro de entregas?"
+  },
+  "deliveries": {
+    "heading": "Registro de entregas",
+    "empty": "Aún no hay entregas.",
+    "event": "Evento",
+    "status": "Estado",
+    "attempts": "Intentos",
+    "code": "HTTP",
+    "created": "Creado",
+    "view": "Detalles",
+    "test": "prueba",
+    "nextAttempt": "Próximo intento {time}",
+    "filterAll": "Todas",
+    "attemptHeading": "Intentos",
+    "latency": "{ms} ms",
+    "noResponse": "Sin respuesta",
+    "payload": "Contenido",
+    "close": "Cerrar"
+  },
+  "deliveryStatus": {
+    "pending": "Pendiente",
+    "succeeded": "Entregado",
+    "failed": "Fallido",
+    "cancelled": "Cancelado"
+  }
+}

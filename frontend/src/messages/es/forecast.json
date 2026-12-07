@@ -1,0 +1,37 @@
+{
+  "title": "Previsión de ingresos",
+  "subtitle": "Regalías netas proyectadas a partir de tu historial de regalías importado.",
+  "controls": {
+    "currency": "Moneda",
+    "window": "Ventana histórica (meses)",
+    "horizon": "Meses por delante"
+  },
+  "basis": {
+    "title": "Base",
+    "method": "Método: {method}",
+    "window": "Ventana de datos: de {start} a {end} ({months} meses)",
+    "noWindow": "Ventana de datos: ninguna (sin historial de regalías)",
+    "trend": "Tendencia ajustada: {amount} al mes"
+  },
+  "portfolio": {
+    "title": "Cartera",
+    "projectedTotal": "Total proyectado, próximos {months} meses"
+  },
+  "books": {
+    "title": "Por libro",
+    "book": "Libro",
+    "status": "Proyección",
+    "window": "Ventana",
+    "windowEnd": "La ventana de cada libro termina en {month}, el último mes con regalías importadas."
+  },
+  "columns": {
+    "month": "Mes",
+    "history": "Real",
+    "projected": "Proyectado"
+  },
+  "notEnoughData": "Datos insuficientes",
+  "notEnoughDataShort": "Datos insuficientes ({months} de {needed} meses)",
+  "otherCurrencies": "También tienes regalías en: {currencies}.",
+  "loading": "Cargando previsión...",
+  "error": "No se pudo cargar la previsión."
+}

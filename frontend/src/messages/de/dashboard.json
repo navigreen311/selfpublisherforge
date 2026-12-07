@@ -1,31 +1,114 @@
 {
   "title": "Dashboard",
+  "subtitle": "Willkommen zurück! Hier ist ein Überblick über deine Veröffentlichungsaktivitäten.",
   "welcomeMessage": "Willkommen zurück! Hier ist eine Übersicht über Ihre Publishing-Aktivitäten.",
   "newProject": "Neues Projekt",
   "viewProjects": "Projekte anzeigen",
   "viewAnalytics": "Analysen anzeigen",
   "viewAll": "Alle anzeigen",
+  "stats": {
+    "totalRevenue": "Gesamtumsatz",
+    "unitsSold": "Verkaufte Einheiten",
+    "avgRevenuePerUnit": "Ø Umsatz/Einheit",
+    "royaltyRecords": "Tantiemendatensätze",
+    "activeProjects": "Aktive Projekte",
+    "wordsWrittenToday": "Wörter heute",
+    "booksPublished": "Veröffentlichte Bücher",
+    "aiCreditsUsed": "Verbrauchte KI-Credits",
+    "noKpiData": "Noch keine KPI-Daten verfügbar. Importieren Sie Tantieme-Daten, um loszulegen."
+  },
+  "recentActivity": {
+    "title": "Letzte Aktivität",
+    "subtitle": "Ihre neuesten Tantiemen-Aktivitäten",
+    "noActivity": "Keine aktuelle Aktivität. Importieren Sie Ihren ersten Tantieme-Bericht, um hier Daten zu sehen.",
+    "viewAll": "Alle Aktivitäten ansehen",
+    "royalty": "Tantieme"
+  },
   "quickActions": {
     "title": "Schnellaktionen",
     "subtitle": "Häufige Aufgaben auf einen Blick",
     "newProject": "Neues Projekt",
     "viewProjects": "Projekte anzeigen",
     "aiAgents": "KI-Agenten",
-    "analytics": "Analysen"
-  },
-  "recentActivity": {
-    "title": "Letzte Aktivität",
-    "subtitle": "Ihre neuesten Tantiemen-Aktivitäten",
-    "noActivity": "Keine aktuelle Aktivität. Importieren Sie Ihren ersten Tantieme-Bericht, um hier Daten zu sehen.",
-    "royalty": "Tantieme"
+    "analytics": "Analysen",
+    "marketResearch": "Marktforschung",
+    "writingStudio": "Schreibstudio"
   },
   "topBooks": {
     "title": "Top-Bücher",
     "subtitle": "Ihre leistungsstärksten Titel",
-    "noData": "Noch keine Buchdaten verfügbar. Importieren Sie Tantieme-Daten, um Ihre Top-Performer zu sehen."
+    "viewAnalytics": "Analysen ansehen",
+    "noBooks": "Noch keine veröffentlichten Bücher. Deine erfolgreichsten Titel erscheinen hier.",
+    "noData": "Noch keine Buchdaten verfügbar. Importieren Sie Tantieme-Daten, um Ihre Top-Performer zu sehen.",
+    "revenue": "Umsatz",
+    "unitsSold": "Verkaufte Einheiten",
+    "rating": "Bewertung",
+    "bsr": "BSR"
   },
-  "stats": {
-    "noKpiData": "Noch keine KPI-Daten verfügbar. Importieren Sie Tantieme-Daten, um loszulegen."
+  "writingProgress": {
+    "title": "Schreibfortschritt",
+    "subtitle": "Verfolge deine täglichen Schreibziele",
+    "dailyGoal": "Tagesziel",
+    "wordsToday": "Wörter heute",
+    "streak": "Tage in Folge",
+    "weeklyTotal": "Diese Woche",
+    "setGoal": "Ziel festlegen",
+    "noGoal": "Lege ein tägliches Wortziel fest, um deinen Fortschritt zu verfolgen.",
+    "words": "Wörter",
+    "goalModal": {
+      "title": "Tägliches Wortziel festlegen",
+      "description": "Wähle ein tägliches Schreibziel, um deinen Fortschritt zu verfolgen.",
+      "custom": "Benutzerdefiniert",
+      "save": "Ziel speichern",
+      "cancel": "Abbrechen"
+    }
+  },
+  "upcomingDeadlines": {
+    "title": "Anstehende Termine",
+    "subtitle": "Projekte mit nahenden Fälligkeitsterminen",
+    "noDeadlines": "Keine anstehenden Termine. Füge deinen Projekten Zieltermine hinzu.",
+    "daysLeft": "Tage übrig",
+    "overdue": "Überfällig",
+    "dueToday": "Heute fällig",
+    "viewCalendar": "Kalender ansehen"
+  },
+  "publishingPipeline": {
+    "title": "Veröffentlichungs-Pipeline",
+    "subtitle": "Bücher in Arbeit über alle Phasen",
+    "drafting": "Entwurf",
+    "editing": "Lektorat",
+    "formatting": "Formatierung",
+    "publishing": "Veröffentlichung",
+    "published": "Veröffentlicht",
+    "noProjects": "Starte ein Projekt, um deine Veröffentlichungs-Pipeline zu sehen.",
+    "viewAll": "Alle Projekte ansehen"
+  },
+  "agentActivity": {
+    "title": "KI-Agenten-Aktivität",
+    "subtitle": "Aktuelle KI-gestützte Aufgaben",
+    "noActivity": "Noch keine Agentenaktivität. Nutze KI-Agenten, um Recherche-, Schreib- und Marketingaufgaben zu automatisieren.",
+    "viewAll": "Alle Aufgaben ansehen",
+    "running": "Läuft",
+    "completed": "Abgeschlossen",
+    "failed": "Fehlgeschlagen"
+  },
+  "onboarding": {
+    "title": "Erste Schritte",
+    "subtitle": "Schließe diese Schritte ab, um deinen Veröffentlichungsbereich einzurichten",
+    "step1Title": "Konto erstellen",
+    "step1Description": "Du bist schon hier! Dein Konto ist eingerichtet und bereit.",
+    "step2Title": "Erstes Projekt erstellen",
+    "step2Description": "Lege ein Buchprojekt mit Titel, Genre und Zielgruppe an.",
+    "step3Title": "Markt recherchieren",
+    "step3Description": "Nutze die Marktforschung, um profitable Nischen und Keywords zu finden.",
+    "step4Title": "Mit KI-Unterstützung schreiben",
+    "step4Description": "Öffne das Schreibstudio und erstelle die Gliederung deines ersten Kapitels.",
+    "step5Title": "Stilprofil einrichten",
+    "step5Description": "Lade Schreibproben hoch, damit die KI deine unverwechselbare Stimme trifft.",
+    "dismiss": "Ausblenden",
+    "complete": "Erledigt",
+    "start": "Starten",
+    "stepsComplete": "{completed} von {total} erledigt"
   },
   "error": {
     "title": "Dashboard-Daten konnten nicht geladen werden",

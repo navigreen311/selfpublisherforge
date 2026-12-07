@@ -58,7 +58,7 @@ export default function ForgotPasswordPage() {
             <button
               type="button"
               onClick={() => setSubmitted(false)}
-              className="text-primary hover:underline min-h-[44px] inline-flex items-center"
+              className="text-primary underline underline-offset-2 min-h-[44px] inline-flex items-center"
             >
               {t("tryAgain")}
             </button>
@@ -94,7 +94,7 @@ export default function ForgotPasswordPage() {
           </Button>
           <p className="text-sm sm:text-base text-muted-foreground text-center">
             {t("rememberPassword")}{" "}
-            <Link href="/login" className="text-primary hover:underline min-h-[44px] inline-flex items-center">
+            <Link href="/login" className="text-primary underline underline-offset-2 min-h-[44px] inline-flex items-center">
               {t("signIn")}
             </Link>
           </p>
