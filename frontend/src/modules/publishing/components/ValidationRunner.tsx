@@ -157,10 +157,11 @@ export function ValidationRunner({ bookId, onRun, isRunning }: ValidationRunnerP
           <h4 className="text-sm font-semibold text-gray-900 mb-3">Print Settings</h4>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-gray-700 mb-1" htmlFor="validation-runner-trim-size">
                 Trim Size
               </label>
               <select
+                id="validation-runner-trim-size"
                 value={trimSize}
                 onChange={(e) => setTrimSize(e.target.value)}
                 className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
@@ -173,10 +174,11 @@ export function ValidationRunner({ bookId, onRun, isRunning }: ValidationRunnerP
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-gray-700 mb-1" htmlFor="validation-runner-page-count">
                 Page Count
               </label>
               <input
+                id="validation-runner-page-count"
                 type="number"
                 value={pageCount}
                 onChange={(e) => setPageCount(Number(e.target.value))}
@@ -184,10 +186,11 @@ export function ValidationRunner({ bookId, onRun, isRunning }: ValidationRunnerP
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-gray-700 mb-1" htmlFor="validation-runner-inside-margin-in">
                 Inside Margin (in)
               </label>
               <input
+                id="validation-runner-inside-margin-in"
                 type="number"
                 step="0.1"
                 value={insideMargin}
@@ -196,10 +199,11 @@ export function ValidationRunner({ bookId, onRun, isRunning }: ValidationRunnerP
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-gray-700 mb-1" htmlFor="validation-runner-outside-margin-in">
                 Outside Margin (in)
               </label>
               <input
+                id="validation-runner-outside-margin-in"
                 type="number"
                 step="0.1"
                 value={outsideMargin}
@@ -216,10 +220,11 @@ export function ValidationRunner({ bookId, onRun, isRunning }: ValidationRunnerP
         <div className="mb-6 rounded-lg border border-gray-200 bg-gray-50 p-4">
           <h4 className="text-sm font-semibold text-gray-900 mb-3">Ebook Settings</h4>
           <div>
-            <label className="block text-xs font-medium text-gray-700 mb-1">
+            <label className="block text-xs font-medium text-gray-700 mb-1" htmlFor="validation-runner-file-size-bytes">
               File Size (bytes)
             </label>
             <input
+                id="validation-runner-file-size-bytes"
               type="number"
               value={fileSize}
               onChange={(e) => setFileSize(Number(e.target.value))}
@@ -235,10 +240,11 @@ export function ValidationRunner({ bookId, onRun, isRunning }: ValidationRunnerP
           <h4 className="text-sm font-semibold text-gray-900 mb-3">Cover Settings</h4>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-gray-700 mb-1" htmlFor="validation-runner-width-inches">
                 Width (inches)
               </label>
               <input
+                id="validation-runner-width-inches"
                 type="number"
                 step="0.1"
                 value={coverWidth}
@@ -247,10 +253,11 @@ export function ValidationRunner({ bookId, onRun, isRunning }: ValidationRunnerP
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-gray-700 mb-1" htmlFor="validation-runner-height-inches">
                 Height (inches)
               </label>
               <input
+                id="validation-runner-height-inches"
                 type="number"
                 step="0.1"
                 value={coverHeight}
@@ -259,10 +266,11 @@ export function ValidationRunner({ bookId, onRun, isRunning }: ValidationRunnerP
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-gray-700 mb-1" htmlFor="validation-runner-dpi">
                 DPI
               </label>
               <input
+                id="validation-runner-dpi"
                 type="number"
                 value={coverDpi}
                 onChange={(e) => setCoverDpi(Number(e.target.value))}
@@ -270,10 +278,11 @@ export function ValidationRunner({ bookId, onRun, isRunning }: ValidationRunnerP
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-gray-700 mb-1" htmlFor="validation-runner-format">
                 Format
               </label>
               <select
+                id="validation-runner-format"
                 value={coverFormat}
                 onChange={(e) => setCoverFormat(e.target.value)}
                 className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"

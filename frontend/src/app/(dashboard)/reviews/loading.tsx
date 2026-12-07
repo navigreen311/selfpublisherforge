@@ -2,7 +2,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 export default function ReviewsLoading() {
   return (
-    <div className="space-y-6" aria-busy="true" aria-label="Loading review intelligence">
+    <div className="space-y-6" aria-busy="true" role="status" aria-label="Loading review intelligence">
       <h1 className="text-2xl font-bold text-foreground">Review Intelligence</h1>
 
       {/* KPI Cards Skeleton */}
@@ -29,8 +29,8 @@ export default function ReviewsLoading() {
 
       {/* Charts Skeleton */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Skeleton className="h-80 w-full" aria-label="Loading sentiment chart" />
-        <Skeleton className="h-80 w-full" aria-label="Loading velocity tracker" />
+        <Skeleton className="h-80 w-full" role="status" aria-label="Loading sentiment chart" />
+        <Skeleton className="h-80 w-full" role="status" aria-label="Loading velocity tracker" />
       </div>
 
       {/* Reviews List Skeleton */}

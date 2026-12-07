@@ -92,7 +92,7 @@ function ResetPasswordForm() {
           </Button>
           <p className="text-sm text-muted-foreground text-center">
             {t("rememberPassword")}{" "}
-            <Link href="/login" className="text-primary hover:underline">
+            <Link href="/login" className="text-primary underline underline-offset-2">
               {t("signIn")}
             </Link>
           </p>
@@ -221,7 +221,7 @@ function ResetPasswordForm() {
           </Button>
           <p className="text-sm text-muted-foreground text-center">
             {t("rememberPassword")}{" "}
-            <Link href="/login" className="text-primary hover:underline">
+            <Link href="/login" className="text-primary underline underline-offset-2">
               {t("signIn")}
             </Link>
           </p>

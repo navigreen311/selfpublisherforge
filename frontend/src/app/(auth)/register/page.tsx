@@ -251,9 +251,9 @@ export default function RegisterPage() {
           />
 
           <div className="space-y-1.5">
-            <label className="text-sm font-medium">{t("plan")}</label>
+            <label id="register-plan-label" className="text-sm font-medium">{t("plan")}</label>
             <Select value={plan} onValueChange={setPlan}>
-              <SelectTrigger>
+              <SelectTrigger aria-labelledby="register-plan-label">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -335,7 +335,7 @@ export default function RegisterPage() {
 
           <p className="text-sm sm:text-base text-muted-foreground text-center">
             {t("haveAccount")}{" "}
-            <Link href="/login" className="text-primary hover:underline min-h-[44px] inline-flex items-center">
+            <Link href="/login" className="text-primary underline underline-offset-2 min-h-[44px] inline-flex items-center">
               {t("signIn")}
             </Link>
           </p>

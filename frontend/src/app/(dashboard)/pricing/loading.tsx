@@ -2,7 +2,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 export default function PricingLoading() {
   return (
-    <div className="space-y-6" aria-busy="true" aria-label="Loading pricing dashboard">
+    <div className="space-y-6" aria-busy="true" role="status" aria-label="Loading pricing dashboard">
       {/* Header Skeleton */}
       <div className="flex items-center justify-between">
         <div>

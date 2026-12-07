@@ -265,7 +265,7 @@ export function AccountsTab() {
           <div
             className="grid grid-cols-1 gap-3 sm:gap-4 sm:grid-cols-2 lg:grid-cols-3"
             aria-busy="true"
-            aria-label="Loading publishing accounts"
+            role="status" aria-label="Loading publishing accounts"
           >
             {[...Array(3)].map((_, i) => (
               <Skeleton key={i} className="h-28 sm:h-32" />

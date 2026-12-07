@@ -88,9 +88,10 @@ export default function LoginPage() {
           />
 
           <div className="space-y-1.5">
-            <label className="text-sm font-medium">{t("password")}</label>
+            <label htmlFor="login-password" className="text-sm font-medium">{t("password")}</label>
             <div className="relative">
               <input
+                id="login-password"
                 type={showPassword ? "text" : "password"}
                 placeholder={t("passwordPlaceholder")}
                 value={password}
@@ -138,7 +139,7 @@ export default function LoginPage() {
             </div>
             <Link
               href="/forgot-password"
-              className="text-sm sm:text-base text-primary hover:underline min-h-[44px] flex items-center"
+              className="text-sm sm:text-base text-primary underline underline-offset-2 min-h-[44px] flex items-center"
             >
               {t("forgotPassword")}
             </Link>
@@ -204,7 +205,7 @@ export default function LoginPage() {
 
           <p className="text-sm sm:text-base text-muted-foreground text-center">
             {t("noAccount")}{" "}
-            <Link href="/register" className="text-primary hover:underline min-h-[44px] inline-flex items-center">
+            <Link href="/register" className="text-primary underline underline-offset-2 min-h-[44px] inline-flex items-center">
               {t("createAccount")}
             </Link>
           </p>

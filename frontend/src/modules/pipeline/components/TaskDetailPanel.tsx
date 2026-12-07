@@ -69,7 +69,6 @@ export function TaskDetailPanel({
   useEffect(() => {
     setTitle(task.title);
     setDescription(task.description ?? "");
-    setShowDeleteConfirm(false);
   }, [task.id, task.title, task.description]);
 
   const taskActivity = (activity ?? []).filter((a) => a.task_id === task.id);

@@ -40,7 +40,8 @@
     "allTime": "Desde siempre",
     "totalReviews": "Total: {count} reseñas",
     "filterByBook": "Todos los libros",
-    "noAnalysedReviews": "Aún no hay reseñas analizadas en este periodo. Ejecuta el análisis desde Conclusiones."
+    "noAnalysedReviews": "Aún no hay reseñas analizadas en este periodo. Ejecuta el análisis desde Conclusiones.",
+    "filterByBookLabel": "Filtrar el gráfico por libro"
   },
   "books": {
     "title": "Tus libros",
@@ -86,7 +87,13 @@
     "hoursAgo": "hace {count} h",
     "justNow": "Ahora mismo",
     "showOnWidget": "Mostrar en el widget",
-    "removeFromWidget": "Quitar del widget"
+    "removeFromWidget": "Quitar del widget",
+    "labels": {
+      "book": "Filtrar por libro",
+      "rating": "Filtrar por valoración",
+      "sentiment": "Filtrar por sentimiento",
+      "sort": "Ordenar reseñas"
+    }
   },
   "insights": {
     "title": "Conclusiones de reseñas con IA",

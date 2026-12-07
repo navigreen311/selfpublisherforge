@@ -515,7 +515,7 @@ function FilterBar({
     <div className="flex flex-wrap items-center gap-2">
       {/* Book filter */}
       <Select value={bookFilter} onValueChange={onBookFilterChange}>
-        <SelectTrigger className="h-8 w-[160px] text-xs">
+        <SelectTrigger className="h-8 w-[160px] text-xs" aria-label={t("feed.labels.book")}>
           <SelectValue placeholder={t("feed.filterBook")} />
         </SelectTrigger>
         <SelectContent>
@@ -535,7 +535,7 @@ function FilterBar({
           onRatingFilterChange(v === "all" ? null : Number(v))
         }
       >
-        <SelectTrigger className="h-8 w-[140px] text-xs">
+        <SelectTrigger className="h-8 w-[140px] text-xs" aria-label={t("feed.labels.rating")}>
           <SelectValue placeholder={t("feed.filterRating")} />
         </SelectTrigger>
         <SelectContent>
@@ -555,7 +555,7 @@ function FilterBar({
           onSentimentFilterChange(v === "all" ? null : v)
         }
       >
-        <SelectTrigger className="h-8 w-[160px] text-xs">
+        <SelectTrigger className="h-8 w-[160px] text-xs" aria-label={t("feed.labels.sentiment")}>
           <SelectValue placeholder={t("feed.filterSentiment")} />
         </SelectTrigger>
         <SelectContent>
@@ -568,7 +568,7 @@ function FilterBar({
 
       {/* Sort */}
       <Select value={sortBy} onValueChange={onSortChange}>
-        <SelectTrigger className="h-8 w-[150px] text-xs">
+        <SelectTrigger className="h-8 w-[150px] text-xs" aria-label={t("feed.labels.sort")}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

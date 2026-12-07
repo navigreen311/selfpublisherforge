@@ -40,7 +40,8 @@
     "allTime": "Gesamter Zeitraum",
     "totalReviews": "Gesamt: {count} Rezensionen",
     "filterByBook": "Alle Bücher",
-    "noAnalysedReviews": "In diesem Zeitraum gibt es noch keine analysierten Rezensionen. Starte die Analyse unter „Erkenntnisse“."
+    "noAnalysedReviews": "In diesem Zeitraum gibt es noch keine analysierten Rezensionen. Starte die Analyse unter „Erkenntnisse“.",
+    "filterByBookLabel": "Diagramm nach Buch filtern"
   },
   "books": {
     "title": "Deine Bücher",
@@ -86,7 +87,13 @@
     "hoursAgo": "vor {count} Std.",
     "justNow": "Gerade eben",
     "showOnWidget": "Im Widget anzeigen",
-    "removeFromWidget": "Aus dem Widget entfernen"
+    "removeFromWidget": "Aus dem Widget entfernen",
+    "labels": {
+      "book": "Nach Buch filtern",
+      "rating": "Nach Bewertung filtern",
+      "sentiment": "Nach Stimmung filtern",
+      "sort": "Rezensionen sortieren"
+    }
   },
   "insights": {
     "title": "KI-Erkenntnisse aus Rezensionen",
