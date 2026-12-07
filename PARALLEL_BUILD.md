@@ -560,6 +560,12 @@ Ivan's decision: **ratchet.** `--cov-fail-under=62` in `ci.yml`, target 75.
 Note: measure locally with `COVERAGE_CORE=sysmon` as CI does; the default
 tracer under-counts async code by ~0.8 points.
 
+**Raised to 69 on 2026-12-03** (69.49% after P-00, PR #37), **77 on 2026-12-07**
+(77.48% on the P-24A branch, PR #64), and **80 on 2026-12-07** (80.04% on `main`
+7f12f60 after the closing wave Q-01 … Q-05, PRs #66–#70). The margin is 0.04
+points (about 22 lines), so a PR that adds untested code will now fail the gate:
+that is the ratchet working, not a flake.
+
 Largest uncovered areas today: `app/modules/specialty/*` services and schemas,
 `app/tasks/*`, `app/modules/ai_writing/*` export/import.
 
