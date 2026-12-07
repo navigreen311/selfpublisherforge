@@ -516,7 +516,10 @@ One coordinator merged one PR at a time (`--match-head-commit`), each brought up
 | 25 | #61 | P-23 Celery reliability | `a996fe9` | 77.39% | critical path, 1 failure: registry test saw another test's probe task; fixed |
 | 26 | #62 | P-24B frontend finisher | `99559c3` | 77.39% | es/de parity, axe a11y, real E2E smoke specs, contract check 10 → 0 findings, jest floor 30/23/26/31 |
 
-Still to merge: P-24A (backend finisher: end-to-end proof, contract check enforcing, coverage gate to the measured floor).
+| 27 | #63 | coordinator merge log | `d688560` | 77.39% | this table, rows 1–26 |
+| 28 | #64 | P-24A backend finisher | `6e9c707` | 77.47% | end-to-end platform proof (`tests/e2e/test_p24_platform_proof.py`, incl. Postgres audit-trigger check), API contract check enforcing (4 specialty calls in KNOWN_DEAD), CodeQL #12, migration 046 (ASIN unique per org), coverage gate 69 → 77; Integration Tests 27 → 14.5 min with `-n auto` |
+
+All packages P-00 … P-24 are merged (2026-12-07). Every package was merged by the coordinator, one at a time; no merge into main ran in parallel with another, and main was never force-pushed.
 
 ---
 
@@ -529,7 +532,7 @@ Still to merge: P-24A (backend finisher: end-to-end proof, contract check enforc
 | P-18 … P-26 (April specs) | superseded by the platform sprint packages | — | — |
 | Platform sprint P-00 … P-23 | merged, PRs #37–#61 (see the merge log) | — | `ai-feature/p-NN-*` |
 | Platform sprint P-24B | merged, PR #62 | — | `ai-feature/p-24b-finisher-frontend` |
-| Platform sprint P-24A | in progress | — | `ai-feature/p-24a-finisher-backend` |
+| Platform sprint P-24A | merged | #64 `6e9c707` | `ai-feature/p-24a-finisher-backend` |
 
 ### Coverage gate — ratchet (decided 2026-12-02)
 
