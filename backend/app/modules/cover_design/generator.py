@@ -1,7 +1,7 @@
 """AI cover generation module.
 
-Builds prompts from genre/mood/elements, calls the OpenAI DALL-E 3
-image-generation API, and post-processes the result (resize, thumbnail,
+Builds prompts from genre/mood/elements, generates the image through the LLM
+factory (OpenAI DALL-E 3), and post-processes the result (resize, thumbnail,
 upload to S3).
 
 Enhanced with support for multiple formats (ebook, paperback, audiobook),
@@ -11,10 +11,7 @@ variable variations, art style presets, reference images, and spine calculation.
 from __future__ import annotations
 
 import logging
-import os
-from typing import Any, cast
-
-import openai
+from typing import Any
 
 from app.config import get_settings
 from app.modules.cover_design.schemas import (
@@ -330,12 +327,12 @@ _GENRE_PROMPT_FRAGMENTS: dict[CoverGenre, str] = {
 # ---------------------------------------------------------------------------
 
 
-def _get_openai_api_key() -> str | None:
-    """Return the OpenAI API key if it is configured, else ``None``."""
-    key = getattr(settings, "OPENAI_API_KEY", None) or os.getenv("OPENAI_API_KEY")
-    if key and key not in ("", "YOUR_OPENAI_API_KEY_HERE"):
-        return key
-    return None
+def _current_org_id() -> str | None:
+    """The org of the request being served (set by get_current_user), if any."""
+    from app.core.tenant import get_current_org
+
+    org = get_current_org()
+    return str(org) if org is not None else None
 
 
 async def generate_cover_image(
@@ -344,16 +341,30 @@ async def generate_cover_image(
     platform: CoverPlatform = CoverPlatform.AMAZON_KDP,
     cover_format: str = CoverFormat.EBOOK,
 ) -> dict[str, Any]:
-    """Call the OpenAI DALL-E 3 API and return image metadata.
+    """Generate a cover image through the LLM factory (DALL-E 3 via OpenAI).
+
+    The image goes through ``llm_orchestration.factory.generate_image`` (Q-03),
+    so the org's budget is checked and the image's price is recorded against
+    the org. This module no longer builds an SDK client.
 
     Returns a dict with keys:
-        - image_url: str â€” URL of the generated image
-        - thumbnail_url: str | None â€” URL of a smaller preview
-        - prompt_used: str â€” the prompt actually sent (or DALL-E revised prompt)
-        - width_px, height_px, dpi: int â€” final dimensions
-        - status: str â€” "success" or "error"
-        - error: str | None â€” error message when status is "error"
+        - image_url: str -- URL of the generated image
+        - thumbnail_url: str | None -- URL of a smaller preview
+        - prompt_used: str -- the prompt actually sent (or DALL-E revised prompt)
+        - width_px, height_px, dpi: int -- final dimensions
+        - status: str -- "success" or "error"
+        - error: str | None -- error message when status is "error"
+
+    A missing key, a provider error or a refused budget is a result with
+    ``status="error"`` and no image, never a placeholder.
     """
+    from app.modules.llm_orchestration.factory import (
+        ImageProviderNotConfiguredError,
+        LLMGenerationFailedError,
+        generate_image,
+    )
+    from app.modules.llm_orchestration.providers.base import ImageGenerationError
+
     if dimensions is None:
         if cover_format in FORMAT_DIMENSIONS:
             dimensions = FORMAT_DIMENSIONS[cover_format]
@@ -363,13 +374,7 @@ async def generate_cover_image(
     # Map our desired dimensions to a DALL-E 3 supported size string
     dalle_size = _pick_dalle_size(dimensions.width_px, dimensions.height_px)
 
-    # Verify the API key is available
-    api_key = _get_openai_api_key()
-    if api_key is None:
-        logger.warning(
-            "OPENAI_API_KEY is not configured â€” cannot generate cover image. "
-            "Set the key in your .env file or environment variables."
-        )
+    def _failed(error: str) -> dict[str, Any]:
         return {
             "image_url": None,
             "thumbnail_url": None,
@@ -378,99 +383,50 @@ async def generate_cover_image(
             "height_px": dimensions.height_px,
             "dpi": dimensions.dpi,
             "status": "error",
-            "error": "OPENAI_API_KEY is not configured.",
+            "error": error,
         }
 
     try:
-        client = openai.AsyncOpenAI(api_key=api_key)
-        response = await client.images.generate(
-            model="dall-e-3",
-            prompt=prompt,
-            size=cast(Any, dalle_size),  # dalle_size is validated to be one of the correct sizes
-            quality="hd",
-            n=1,
+        image = await generate_image(prompt, size=dalle_size, quality="hd", org_id=_current_org_id())
+    except ImageProviderNotConfiguredError:
+        logger.warning(
+            "OPENAI_API_KEY is not configured -- cannot generate cover image. "
+            "Set the key in your .env file or environment variables."
         )
-
-        image_url = response.data[0].url
-        revised_prompt = response.data[0].revised_prompt or prompt
-
-        # Use the same URL for the thumbnail for now; downstream
-        # post-processing (S3 upload / resize) can produce a real thumbnail.
-        thumbnail_url = image_url
-
-        logger.info("Generated DALL-E 3 cover image successfully.")
-
-        return {
-            "image_url": image_url,
-            "thumbnail_url": thumbnail_url,
-            "prompt_used": revised_prompt,
-            "width_px": dimensions.width_px,
-            "height_px": dimensions.height_px,
-            "dpi": dimensions.dpi,
-            "status": "success",
-            "error": None,
-        }
-
-    except openai.AuthenticationError:
-        logger.warning("OpenAI authentication failed â€” check your OPENAI_API_KEY.")
-        return {
-            "image_url": None,
-            "thumbnail_url": None,
-            "prompt_used": prompt,
-            "width_px": dimensions.width_px,
-            "height_px": dimensions.height_px,
-            "dpi": dimensions.dpi,
-            "status": "error",
-            "error": "OpenAI authentication failed. Please verify your API key.",
-        }
-    except openai.RateLimitError:
-        logger.warning("OpenAI rate limit reached while generating cover image.")
-        return {
-            "image_url": None,
-            "thumbnail_url": None,
-            "prompt_used": prompt,
-            "width_px": dimensions.width_px,
-            "height_px": dimensions.height_px,
-            "dpi": dimensions.dpi,
-            "status": "error",
-            "error": "Rate limit reached. Please try again later.",
-        }
-    except openai.BadRequestError as exc:
-        logger.warning("OpenAI rejected the cover prompt: %s", exc)
-        return {
-            "image_url": None,
-            "thumbnail_url": None,
-            "prompt_used": prompt,
-            "width_px": dimensions.width_px,
-            "height_px": dimensions.height_px,
-            "dpi": dimensions.dpi,
-            "status": "error",
-            "error": f"Image generation request was rejected: {exc}",
-        }
-    except openai.APIError as exc:
-        logger.exception("OpenAI API error during cover generation: %s", exc)
-        return {
-            "image_url": None,
-            "thumbnail_url": None,
-            "prompt_used": prompt,
-            "width_px": dimensions.width_px,
-            "height_px": dimensions.height_px,
-            "dpi": dimensions.dpi,
-            "status": "error",
-            "error": f"OpenAI API error: {exc}",
-        }
+        # "not configured" is what specialty.shared.image_gen maps to its 503.
+        return _failed("OPENAI_API_KEY is not configured.")
+    except LLMGenerationFailedError as exc:
+        logger.warning("Cover image refused: %s", exc.message)
+        return _failed(exc.message)
+    except ImageGenerationError as exc:
+        if exc.kind == "auth":
+            logger.warning("OpenAI authentication failed -- check your OPENAI_API_KEY.")
+            return _failed("OpenAI authentication failed. Please verify your API key.")
+        if exc.kind == "rate_limit":
+            logger.warning("OpenAI rate limit reached while generating cover image.")
+            return _failed("Rate limit reached. Please try again later.")
+        if exc.kind == "rejected":
+            logger.warning("OpenAI rejected the cover prompt: %s", exc.detail)
+            return _failed(f"Image generation request was rejected: {exc.detail}")
+        logger.error("OpenAI API error during cover generation: %s", exc.detail)
+        return _failed(f"OpenAI API error: {exc.detail}")
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         logger.exception("Unexpected error during cover image generation: %s", exc)
-        return {
-            "image_url": None,
-            "thumbnail_url": None,
-            "prompt_used": prompt,
-            "width_px": dimensions.width_px,
-            "height_px": dimensions.height_px,
-            "dpi": dimensions.dpi,
-            "status": "error",
-            "error": f"Unexpected error: {exc}",
-        }
+        return _failed(f"Unexpected error: {exc}")
+
+    logger.info("Generated DALL-E 3 cover image successfully.")
+    return {
+        "image_url": image.url,
+        # Use the same URL for the thumbnail for now; downstream
+        # post-processing (S3 upload / resize) can produce a real thumbnail.
+        "thumbnail_url": image.url,
+        "prompt_used": image.revised_prompt or prompt,
+        "width_px": dimensions.width_px,
+        "height_px": dimensions.height_px,
+        "dpi": dimensions.dpi,
+        "status": "success",
+        "error": None,
+    }
 
 
 def _pick_dalle_size(width: int, height: int) -> str:

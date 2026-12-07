@@ -14,6 +14,11 @@ string, which the specialty book services then stored and returned with a
   is raised (HTTP 503 through the global ``AppException`` handler);
 * when providers are registered but produce no text, :class:`LLMGenerationFailedError`
   is raised (also 503), so empty content never reaches a response.
+
+Images (Q-03) go through :func:`generate_image`: the first configured
+provider that implements ``BaseLLMProvider.generate_image`` serves it (today
+only OpenAI); no such provider means :class:`ImageProviderNotConfiguredError`
+(503), never a placeholder image.
 """
 
 from __future__ import annotations
@@ -24,7 +29,12 @@ from typing import Any
 
 from app.config import get_settings
 from app.core.exceptions import AppException
-from app.modules.llm_orchestration.providers.base import BaseLLMProvider
+from app.modules.llm_orchestration.providers.base import (
+    BaseLLMProvider,
+    ImageGenerationUnsupportedError,
+    ImageRequest,
+    ImageResponse,
+)
 from app.modules.llm_orchestration.router_config import ProviderName
 from app.modules.llm_orchestration.schemas import CompletionRequest, ModelConfig, TaskTypeEnum
 from app.modules.llm_orchestration.service import LLMOrchestrationService
@@ -83,6 +93,17 @@ class ImageGenerationNotConfiguredError(AppException):
                 "AI illustration generation is not available: no image-generation "
                 "provider is integrated for specialty books. Upload an illustration instead."
             ),
+        )
+
+
+class ImageProviderNotConfiguredError(AppException):
+    """No configured provider can generate images (503)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=503,
+            code="IMAGE_GENERATION_NOT_CONFIGURED",
+            message="AI image generation is not configured. Set OPENAI_API_KEY in the server environment.",
         )
 
 
@@ -212,3 +233,96 @@ async def generate_text(
         raise LLMGenerationFailedError(reason)
 
     return response.content
+
+
+# ---------------------------------------------------------------------------
+# One-call image generation (Q-03)
+# ---------------------------------------------------------------------------
+
+IMAGE_TASK_TYPE = "image_generation"
+
+# USD per image, by (model, quality, size): OpenAI's published DALL-E 3 prices.
+# CostTracker prices tokens only, so the image price is charged to the org's
+# spend here (see generate_image).
+IMAGE_PRICING_USD: dict[tuple[str, str, str], float] = {
+    ("dall-e-3", "standard", "1024x1024"): 0.040,
+    ("dall-e-3", "standard", "1024x1792"): 0.080,
+    ("dall-e-3", "standard", "1792x1024"): 0.080,
+    ("dall-e-3", "hd", "1024x1024"): 0.080,
+    ("dall-e-3", "hd", "1024x1792"): 0.120,
+    ("dall-e-3", "hd", "1792x1024"): 0.120,
+}
+
+
+def image_cost_usd(model_id: str, quality: str, size: str) -> float:
+    """Price of one image, or 0.0 (with a warning) for an unpriced combination."""
+    price = IMAGE_PRICING_USD.get((model_id, quality, size))
+    if price is None:
+        logger.warning("No image pricing for model=%s quality=%s size=%s, cost = 0", model_id, quality, size)
+        return 0.0
+    return price
+
+
+async def generate_image(
+    prompt: str,
+    *,
+    size: str = "1024x1024",
+    quality: str = "standard",
+    model_id: str = "",
+    org_id: str | None = None,
+    settings: Any | None = None,
+    factories: Mapping[ProviderName, ProviderFactory] | None = None,
+    cost_tracker: Any | None = None,
+) -> ImageResponse:
+    """Generate one image through the first configured provider that can.
+
+    Checks the org's budget first and, on success, records the usage and the
+    image's price for *org_id* through :class:`CostTracker`, as the text path
+    does.
+
+    Raises
+    ------
+    ImageProviderNotConfiguredError
+        No configured provider implements image generation (503).
+    LLMGenerationFailedError
+        The org's budget refuses the image's price (503).
+    ImageGenerationError
+        The provider tried and failed (bad key, rate limit, refused prompt...).
+    """
+    from app.modules.llm_orchestration.cost_tracker import CostTracker
+
+    providers = build_default_providers(settings, factories=factories)
+    request = ImageRequest(prompt=prompt, model_id=model_id, size=size, quality=quality)
+    tracker = cost_tracker if cost_tracker is not None else CostTracker()
+
+    if org_id and not tracker.check_budget(org_id, image_cost_usd(model_id or "dall-e-3", quality, size)):
+        logger.warning("Image generation refused: budget exceeded for org %s", org_id)
+        raise LLMGenerationFailedError("monthly_budget_exceeded")
+
+    for name, provider in providers.items():
+        try:
+            response = await provider.generate_image(request)
+        except ImageGenerationUnsupportedError:
+            continue
+
+        response.cost_usd = image_cost_usd(response.model_id, response.quality, response.size)
+        if org_id:
+            await tracker.record_usage(
+                org_id=org_id,
+                model_id=response.model_id,
+                task_type=IMAGE_TASK_TYPE,
+                input_tokens=0,
+                output_tokens=0,
+            )
+            if response.cost_usd:
+                await tracker.record_spend(org_id, response.cost_usd)
+        logger.info(
+            "Image generated: provider=%s model=%s size=%s cost=$%.3f",
+            name.value,
+            response.model_id,
+            response.size,
+            response.cost_usd,
+        )
+        return response
+
+    raise ImageProviderNotConfiguredError()

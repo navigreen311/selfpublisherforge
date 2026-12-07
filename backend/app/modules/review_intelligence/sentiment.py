@@ -4,6 +4,7 @@ theme extraction, complaint categorization (AI-powered via LLM).
 
 import json
 import logging
+from typing import Any
 
 from app.config import get_settings
 from app.modules.review_intelligence.schemas import (
@@ -180,12 +181,48 @@ def _keyword_sentiment(text: str) -> SentimentAnalysisResult:
     )
 
 
-async def analyze_sentiment_llm(review_text: str, star_rating: float | None = None) -> SentimentAnalysisResult:
-    """Analyze sentiment using LLM (with keyword fallback).
+def _current_org_id() -> str | None:
+    """The org of the request being served (set by get_current_user), if any."""
+    from app.core.tenant import get_current_org
 
-    Attempts to call Anthropic API for sophisticated sentiment analysis.
-    Falls back to keyword-based analysis if LLM is unavailable.
+    org = get_current_org()
+    return str(org) if org is not None else None
+
+
+def _llm_service() -> Any | None:
+    """An orchestration service from the shared factory, or None when no LLM is configured."""
+    from app.modules.llm_orchestration.factory import LLMProviderNotConfiguredError, get_llm_service
+
+    try:
+        return get_llm_service()
+    except LLMProviderNotConfiguredError:
+        logger.info("No LLM provider configured, using keyword-based sentiment analysis")
+    except ImportError:
+        logger.info("LLM provider SDK not available, using keyword-based sentiment analysis")
+    return None
+
+
+async def analyze_sentiment_llm(
+    review_text: str,
+    star_rating: float | None = None,
+    *,
+    service: Any | None = None,
+) -> SentimentAnalysisResult:
+    """Analyze sentiment using the LLM factory (with keyword fallback).
+
+    The call goes through ``llm_orchestration.factory.generate_text`` (Q-03):
+    routing on the ``review_sentiment`` chain, the org's budget and cost
+    record. When no provider is configured, or the provider fails or answers
+    with something that is not the requested JSON, the keyword analysis is
+    used instead. *service* lets a batch share one orchestration service.
     """
+    from app.modules.llm_orchestration.factory import (
+        LLMGenerationFailedError,
+        LLMProviderNotConfiguredError,
+        generate_text,
+    )
+    from app.modules.llm_orchestration.schemas import TaskTypeEnum
+
     if not review_text or not review_text.strip():
         return SentimentAnalysisResult(
             sentiment=SentimentLabel.NEUTRAL,
@@ -196,15 +233,13 @@ async def analyze_sentiment_llm(review_text: str, star_rating: float | None = No
             praise=[],
         )
 
-    # Try LLM-based analysis
-    try:
-        import anthropic
+    svc = service if service is not None else _llm_service()
+    if svc is None:
+        return _keyword_sentiment(review_text)
 
-        client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
+    rating_context = f"\nStar rating: {star_rating}/5" if star_rating is not None else ""
 
-        rating_context = f"\nStar rating: {star_rating}/5" if star_rating is not None else ""
-
-        prompt = f"""Analyze the sentiment of this book review. Return a JSON object with these fields:
+    prompt = f"""Analyze the sentiment of this book review. Return a JSON object with these fields:
 - "sentiment": one of "positive", "negative", "neutral", "mixed"
 - "score": float from -1.0 (most negative) to 1.0 (most positive)
 - "themes": list of up to 5 theme strings (e.g. "plot", "characters", "writing_style")
@@ -217,16 +252,15 @@ Review:{rating_context}
 
 Return ONLY valid JSON, no other text."""
 
-        message = await client.messages.create(
-            model=settings.DEFAULT_LLM_MODEL,
+    try:
+        response_text = await generate_text(
+            prompt,
+            task_type=TaskTypeEnum.REVIEW_SENTIMENT,
             max_tokens=500,
-            messages=[{"role": "user", "content": prompt}],
+            org_id=_current_org_id(),
+            service=svc,
         )
-
-        content_block = message.content[0]
-        response_text = content_block.text.strip() if hasattr(content_block, "text") else str(content_block)  # type: ignore[union-attr]
-        # Parse JSON from LLM response
-        result_data = json.loads(response_text)
+        result_data = json.loads(response_text.strip())
 
         return SentimentAnalysisResult(
             sentiment=SentimentLabel(result_data.get("sentiment", "neutral")),
@@ -236,12 +270,12 @@ Return ONLY valid JSON, no other text."""
             complaints=result_data.get("complaints", [])[:5],
             praise=result_data.get("praise", [])[:5],
         )
-    except ImportError:
-        logger.info("Anthropic SDK not available, using keyword-based sentiment analysis")
-    except (json.JSONDecodeError, KeyError, ValueError) as e:
+    except LLMProviderNotConfiguredError:
+        logger.info("No configured LLM provider serves review_sentiment, using keyword-based sentiment analysis")
+    except LLMGenerationFailedError as e:
+        logger.warning("LLM sentiment generation failed, falling back to keywords: %s", e.message)
+    except (json.JSONDecodeError, KeyError, ValueError, TypeError, AttributeError) as e:
         logger.warning("LLM sentiment response parsing failed, falling back to keywords: %s", e)
-    except OSError as e:
-        logger.warning("LLM sentiment network request failed, falling back to keywords: %s", e)
 
     return _keyword_sentiment(review_text)
 
@@ -257,11 +291,17 @@ async def analyze_sentiment_batch(
     Returns:
         List of SentimentAnalysisResult, one per review.
     """
+    if not reviews:
+        return []
+    service = _llm_service()
     results = []
     for review in reviews:
         text = review.get("text", review.get("body", ""))
         rating = review.get("star_rating")
-        result = await analyze_sentiment_llm(text, rating)
+        if service is None:
+            result = await analyze_sentiment_llm(text, rating)
+        else:
+            result = await analyze_sentiment_llm(text, rating, service=service)
         results.append(result)
     return results
 

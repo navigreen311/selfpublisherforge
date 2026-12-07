@@ -38,26 +38,32 @@ def _fake_dalle_response():
 
 @pytest.fixture(autouse=True)
 def _mock_openai_dalle(monkeypatch):
-    """Patch the OpenAI DALL-E call so no real API request is made.
+    """Serve images from a real OpenAIProvider whose SDK client is a mock.
 
-    This fixture:
-    1. Makes ``_get_openai_api_key`` return a fake key so the early-return
-       "not configured" branch is skipped.
-    2. Replaces ``openai.AsyncOpenAI`` with a mock whose
-       ``images.generate`` coroutine returns a fake response.
+    Since Q-03 the generator goes through ``llm_orchestration.factory``:
+    a fake OpenAI key is configured, the factory's OpenAI constructor builds
+    an ``OpenAIProvider`` whose ``images.generate`` coroutine returns a fake
+    response, and Redis is off for the cost tracker. No API request is made.
     """
-    monkeypatch.setattr(
-        "app.modules.cover_design.generator._get_openai_api_key",
-        lambda: "sk-fake-test-key",
-    )
+    from app.config import get_settings
+    from app.modules.llm_orchestration import factory
+    from app.modules.llm_orchestration.cost_tracker import CostTracker
+    from app.modules.llm_orchestration.providers.openai import OpenAIProvider
+    from app.modules.llm_orchestration.router_config import ProviderName
 
-    mock_client_instance = MagicMock()
-    mock_client_instance.images.generate = AsyncMock(return_value=_fake_dalle_response())
-    mock_client_cls = MagicMock(return_value=mock_client_instance)
-    monkeypatch.setattr(
-        "app.modules.cover_design.generator.openai.AsyncOpenAI",
-        mock_client_cls,
-    )
+    async def _no_redis(self):
+        return None
+
+    def _provider(api_key: str) -> OpenAIProvider:
+        provider = OpenAIProvider(api_key=api_key)
+        provider._client = MagicMock()
+        provider._client.images.generate = AsyncMock(return_value=_fake_dalle_response())
+        return provider
+
+    monkeypatch.setattr(get_settings(), "OPENAI_API_KEY", "sk-fake-test-key")
+    monkeypatch.setattr(get_settings(), "ANTHROPIC_API_KEY", "")
+    monkeypatch.setattr(CostTracker, "_get_redis", _no_redis)
+    monkeypatch.setitem(factory.DEFAULT_PROVIDER_FACTORIES, ProviderName.OPENAI, _provider)
 
 
 # ---------------------------------------------------------------------------
