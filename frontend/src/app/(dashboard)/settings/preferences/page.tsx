@@ -11,7 +11,6 @@ import { ErrorState } from "@/components/shared/ErrorState";
 import { extractApiError } from "@/hooks/use-api";
 import { useTranslations } from "@/hooks/use-translations";
 import { useUIStore } from "@/lib/store";
-import { PreferencesSync } from "@/modules/preferences/components/PreferencesSync";
 import {
   usePreferences,
   useUpdatePreferences,
@@ -45,6 +44,7 @@ const selectClass =
 export default function PreferencesSettingsPage() {
   const t = useTranslations("preferences");
   const setTheme = useUIStore((s) => s.setTheme);
+  const setLocale = useUIStore((s) => s.setLocale);
   const { data, isLoading, error, refetch } = usePreferences();
   const update = useUpdatePreferences();
   const [form, setForm] = useState<Form | null>(null);
@@ -66,6 +66,7 @@ export default function PreferencesSettingsPage() {
     try {
       const saved = await update.mutateAsync(form);
       setTheme(saved.theme);
+      setLocale?.(saved.language);
       toast.success(t("saved"));
     } catch (err) {
       toast.error(extractApiError(err));
@@ -78,7 +79,6 @@ export default function PreferencesSettingsPage() {
 
   return (
     <div className="space-y-6">
-      <PreferencesSync />
       <div>
         <h2 id="preferences-heading" className="text-lg font-semibold">
           {t("heading")}
