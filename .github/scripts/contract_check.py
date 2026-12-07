@@ -51,12 +51,11 @@ SKIP_PARTS = ("__tests__", "__mocks__", ".test.", ".spec.", "/e2e/", "test-utils
 # in specialty frontend code (also listed by P-24B in PR #62): features the
 # frontend offers and the backend never had. Fix = remove the UI or build the
 # route; then delete the entry.
-KNOWN_DEAD: dict[tuple[str, str], str] = {
-    ("GET", "/api/v1/specialty/childrens-books/{x}/validate-translation"): "specialty frontend (BilingualEditor)",
-    ("POST", "/api/v1/specialty/childrens-books/{x}/sync-translations"): "specialty frontend (BilingualEditor)",
-    ("POST", "/api/v1/specialty/childrens-books/{x}/fix-rhymes"): "specialty frontend (TextAnalysisPanel)",
-    ("POST", "/api/v1/specialty/shared/review-feedback/analyze"): "specialty frontend (useAnalyzeFeedback)",
-}
+#
+# Emptied 2026-12-07 (Q-05): all four specialty calls now have backend routes.
+# The mechanism stays so a future exception has to be written down here, with
+# an owner, instead of the check being loosened.
+KNOWN_DEAD: dict[tuple[str, str], str] = {}
 
 
 def backend_operations() -> set[tuple[str, str]]:

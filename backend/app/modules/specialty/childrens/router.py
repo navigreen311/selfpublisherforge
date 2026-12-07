@@ -488,6 +488,48 @@ async def translate_book(
     return SuccessResponse(data=result)
 
 
+@router.get(
+    "/{book_id}/validate-translation",
+    response_model=SuccessResponse[dict],
+    summary="Validate the stored translation against the original (readability, missing pages, word ratios)",
+)
+async def validate_translation(
+    book_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    result = await service.validate_book_translation(db, current_user["org_id"], book_id)
+    return SuccessResponse(data=result)
+
+
+@router.post(
+    "/{book_id}/sync-translations",
+    response_model=SuccessResponse[dict],
+    summary="Re-translate only the pages whose original text changed since translation",
+)
+async def sync_translations(
+    book_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    result = await service.sync_translations(db, current_user["org_id"], book_id)
+    return SuccessResponse(data=result)
+
+
+@router.post(
+    "/{book_id}/fix-rhymes",
+    response_model=SuccessResponse[dict],
+    summary="AI rhyme and meter fix suggestions for pages with rhyme issues (not saved)",
+)
+async def fix_rhymes(
+    book_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    result = await service.fix_rhymes(db, current_user["org_id"], book_id)
+    return SuccessResponse(data=result)
+
+
 # ---------------------------------------------------------------------------
 # Export / Preflight endpoints
 # ---------------------------------------------------------------------------

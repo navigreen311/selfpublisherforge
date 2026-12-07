@@ -8,7 +8,26 @@ Blueprint refs: 12.6
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import NotFoundError
+from app.database import TenantModel
+from app.modules.specialty.models.childrens import ChildrensBook
+from app.modules.specialty.models.coloring import ColoringBook
+from app.modules.specialty.models.puzzles import PuzzleBook
+
+# The URL-segment book types the review panel is mounted on, and their models.
+BOOK_MODELS: dict[str, type[TenantModel]] = {
+    "childrens-books": ChildrensBook,
+    "coloring-books": ColoringBook,
+    "puzzle-books": PuzzleBook,
+}
 
 # ---------------------------------------------------------------------------
 # Data classes
@@ -280,3 +299,35 @@ def analyze_feedback(complaints: list[str]) -> list[FeedbackAction]:
             )
 
     return results
+
+
+async def analyze_book_feedback(
+    db: AsyncSession,
+    org_id: UUID,
+    book_type: str,
+    book_id: UUID,
+    complaints: list[str],
+) -> dict[str, Any]:
+    """Map reader complaints about one of the org's books to actionable fixes.
+
+    The book must be a live book of the caller's org (404 otherwise, the same
+    answer for "another org's book" as for "no such book"). The mapping itself
+    is deterministic: ``analyze_feedback`` over ``COMPLAINT_MAP``.
+    """
+    model = BOOK_MODELS.get(book_type)
+    if model is None:
+        raise NotFoundError("Book", f"Unknown book type '{book_type}'")
+    stmt = select(model.id).where(
+        model.id == book_id,
+        model.org_id == org_id,
+        model.deleted_at.is_(None),
+    )
+    if (await db.execute(stmt)).scalar_one_or_none() is None:
+        raise NotFoundError("Book", f"Book {book_id} not found")
+
+    actions = analyze_feedback(complaints)
+    return {
+        "book_type": book_type,
+        "book_id": str(book_id),
+        "actions": [dataclasses.asdict(a) for a in actions],
+    }

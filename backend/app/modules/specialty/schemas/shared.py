@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -535,3 +535,24 @@ class TemplateResponse(BaseModel):
     settings: dict[str, Any] = Field(default_factory=dict, description="Pre-filled wizard settings")
     tags: list[str] = Field(default_factory=list)
     is_premium: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Review Feedback Loop (12.6)
+# ---------------------------------------------------------------------------
+
+
+class ReviewFeedbackBookType(str, Enum):
+    """The book types the review-feedback panel is mounted on (URL segment form)."""
+
+    CHILDRENS = "childrens-books"
+    COLORING = "coloring-books"
+    PUZZLE = "puzzle-books"
+
+
+class ReviewFeedbackAnalyzeRequest(BaseModel):
+    complaints: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]] = Field(
+        ..., min_length=1, max_length=50, description="Reader complaints, one per entry"
+    )
+    book_type: ReviewFeedbackBookType
+    book_id: UUID
