@@ -78,6 +78,8 @@ TASK_ROUTES = {
     "app.tasks.audiobook_tasks.*": _AI,
     "app.tasks.specialty_tasks.*": _AI,
     "mastering.*": _FILE,
+    # Q-02: audio assembly + upload is file work (an exact name beats the glob above)
+    "app.tasks.audiobook_tasks.export_audiobook": _FILE,
     # Email / notification delivery
     "notifications.*": _EMAIL,
     "marketing.send_*": _EMAIL,

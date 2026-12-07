@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException, NotFoundError
+from app.modules.audiobook import storage as ab_storage
 from app.modules.audiobook.schemas_generation import (
     ChapterApproveRequest,
     ChapterAudioFileResponse,
@@ -20,6 +23,7 @@ from app.modules.audiobook.schemas_generation import (
     GenerationJobResponse,
     RegenerateSegmentRequest,
 )
+from app.modules.publishing_ops.storage import ExportStorageError
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +263,34 @@ async def generate_all_chapters(
 # ---------------------------------------------------------------------------
 
 
+async def _chapter_audio_link(chapter) -> str:
+    """A fresh presigned link to a chapter's stored audio.
+
+    The row holds a storage key (``audiobooks/...``). A row written before
+    audio went to storage holds ``s3://<worker-local path>``, which no browser
+    can open: that is a 409 saying to regenerate, not a dead link.
+    """
+    value = chapter.audio_url or ""
+    if ab_storage.is_legacy_location(value) or not ab_storage.is_storage_key(value):
+        raise AppException(
+            status_code=409,
+            code="AUDIO_NOT_IN_STORAGE",
+            message=(
+                "This chapter's audio was recorded by an older version as a file on the worker "
+                "and was never stored. Regenerate the chapter to store it."
+            ),
+        )
+    filename = f"chapter_{chapter.chapter_number}{Path(value).suffix}"
+    try:
+        return await asyncio.to_thread(ab_storage.get_audiobook_storage().download_url, value, filename)
+    except ExportStorageError as exc:
+        raise AppException(
+            status_code=503,
+            code="STORAGE_UNAVAILABLE",
+            message="File storage could not sign a download link; try again later.",
+        ) from exc
+
+
 async def get_chapter_audio(
     db: AsyncSession,
     project_id: UUID,
@@ -279,13 +311,12 @@ async def get_chapter_audio(
             message="Audio has not been generated for this chapter yet.",
         )
 
-    # ASSUMPTION: audio_url is already a pre-signed S3 URL or storage URL.
-    # A storage service would generate fresh pre-signed URLs here.
+    audio_url = await _chapter_audio_link(chapter)
     return ChapterAudioFileResponse(
         chapter_id=chapter.id,
         chapter_number=chapter.chapter_number,
         chapter_title=chapter.chapter_title,
-        audio_url=chapter.audio_url,
+        audio_url=audio_url,
         duration_seconds=chapter.duration_seconds or 0,
         file_size_bytes=chapter.file_size_bytes or 0,
         format=project.output_format if project else "mp3",
