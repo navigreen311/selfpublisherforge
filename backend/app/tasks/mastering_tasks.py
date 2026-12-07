@@ -147,15 +147,12 @@ def master_audiobook_task(self, job_id: str, project_id: str, org_id: str | None
             )
 
             processor = AudioProcessor()
-            chapter_paths = [
-                Path(
-                    ch.audio_url.replace(
-                        "s3://",
-                        "/tmp/",  # noqa: S108  # stub: pending real S3 download
-                    )
-                )
-                for ch in chapters
-            ]
+            # Chapter audio lives in storage (Q-02); legacy s3://<local path>
+            # rows are used in place when the file exists on this worker, else
+            # LegacyAudioUnavailableError fails the job with a clear message.
+            from app.modules.audiobook import storage as ab_storage
+
+            chapter_paths = [ab_storage.fetch_to_local(ch.audio_url) for ch in chapters]
 
             # Apply mastering chain to each chapter
             params = job.input_params or {}
@@ -211,8 +208,12 @@ def master_audiobook_task(self, job_id: str, project_id: str, org_id: str | None
                 "mastering_progress",
                 {"percent": 95, "stage": "uploading"},
             )
-            master_url = f"s3://{merged.audio_path}"  # TODO: actual S3 upload
-            sample_url = f"s3://{sample.audio_path}"
+            out_fmt = (project.output_format or "mp3").lower()
+            base_key = f"{ab_storage.KEY_PREFIX}{org_id}/{project_id}/master/{job_id}"
+            master_url = f"{base_key}.{out_fmt}"
+            sample_url = f"{base_key}-sample.{out_fmt}"
+            ab_storage.store_file(master_url, Path(merged.audio_path), ab_storage.content_type_for(out_fmt))
+            ab_storage.store_file(sample_url, Path(sample.audio_path), ab_storage.content_type_for(out_fmt))
 
             # Update records
             project.status = "complete"
@@ -354,11 +355,20 @@ def validate_audiobook_task(self, project_id: str, org_id: str | None = None) ->
 
             processor = AudioProcessor()
             all_results = []
+            unavailable: list[int] = []
 
             for ch in chapters:
                 if not ch.audio_url:
                     continue
-                result = processor.validate_acx(Path(ch.audio_url.replace("s3://", "/tmp/")))  # noqa: S108  # stub: s3:// URL treated as a local path pending real S3 download
+                from app.modules.audiobook import storage as ab_storage
+
+                try:
+                    local = ab_storage.fetch_to_local(ch.audio_url)
+                except (ab_storage.LegacyAudioUnavailableError, FileNotFoundError) as exc:
+                    logger.warning("validate_audiobook: chapter %s audio unavailable: %s", ch.chapter_number, exc)
+                    unavailable.append(ch.chapter_number)
+                    continue
+                result = processor.validate_acx(local)
                 all_results.append(
                     {
                         "chapter": ch.chapter_number,
@@ -367,7 +377,8 @@ def validate_audiobook_task(self, project_id: str, org_id: str | None = None) ->
                     }
                 )
 
-            overall_pass = all(r["result"].overall_pass for r in all_results)
+            # A chapter whose audio cannot be read is not a pass.
+            overall_pass = not unavailable and all(r["result"].overall_pass for r in all_results)
 
             _publish_event(
                 project_id,
